@@ -1,5 +1,73 @@
 # 版本改动记录
 
+## V2.17.3（2026-11-14）SN 传给 PLC：默认路由改回 Plc（现场"PLC 读不到扫码信息"根治）
+
+> 现场反馈"PLC 现在需要我把扫码信息传给它，之前好像是没有传"。核查后确认：写 PLC 的代码
+> **V2.15.17 就有了**（`40013~40024`），但**默认被开关挡在门外**——`sn.target` 默认 `Mes`，
+> 而现场 `sn.mesUrl` 未配置 → `MesService` 首行即 return，**SN 哪儿也没去**（PLC 读该区恒为全 0）。
+> 本次把默认方向改回 `Plc`，现场**不做任何配置**即可把 SN 写给 PLC。
+
+### 改动范围
+
+- **默认路由（核心）**：`SnRouteConfig.Target` 默认值 `Mes` → `Plc`；`SerialNumberTargets.Normalize()` 的回落值（空串/null/非法值）`Mes` → `Plc`——即"配置缺失或被手改脏"一律走 PLC，不再走那条实际发不出包的 MES 路（`IrisVision/Models/AppConfig.cs`）。
+- **语义保持**：仍是**二选一互斥**（`Plc` 写 40013~40024 不传 MES / `Mes` 传 MES 不写 PLC 区），未改成"双传"（用户明确选择保持二选一，MES 暂不启用）；40004 结果 1/2 握手、人工补录覆盖流程**一行未动**。
+- **补日志（现场可自证）**：`PlcService.WriteSerialNumber` 原来**一行日志都没有**，现场无法判断"到底写没写"。现每次写必记一条——写入成功 `SN 已写入 PLC SN 区：xxx（D13 起 12 个寄存器 = 协议 40013~40024，每寄存器 2 字符高字节在前）`、清零场景 `SN 区已清零：本件无有效 SN`、从站未就绪 WARN `PLC 从站未就绪（DataStore 未就绪），SN 未写入 PLC SN 区……`、越界写失败 WARN `SN 写入 PLC SN 区失败（地址越界或 DataStore 异常）`。
+- **写成功判定修正**：`WriteLocalMulti` 由 `void` 改为返回 `bool`（原先吞掉越界异常 → 会"谎报已写入"），三个调用点（`WriteProductModel`/`WriteSerialNumber`/`ResetResultRegisters`）不受影响。
+- **运行时配置**：`bin\Debug\Config\appconfig.json` 的 `sn.target` 改为 `"Plc"`。
+
+### 设置页入口恢复（同批改动）
+
+- **为什么恢复**：V2.15.20 删界面是因为"客户说改纯配置变量"，但结果是**每台现场机器都得手改 `appconfig.json`**，漏改一台就漏一台（本次现场问题的根因正是默认 Mes + URL 空）。有界面入口后，管理员在系统设置里点两下即可，全场一致。
+- **界面**：设置窗体 PLC 区行尾加"SN 传往"下拉（`写 PLC 寄存器` / `上传 MES`，二选一）、显示窗口行尾加"MES 地址"框。
+- **交互**：选【写 PLC 寄存器】时 MES 地址框与标签**自动置灰**（二者互斥，防"填了地址以为会发"）；悬停气泡写清两条去向的协议后果与"40004 握手不受影响"。
+- **映射收口**：下拉索引 ↔ 配置值统一走 `SettingsForm.SnTargetValueToIndex` / `SnTargetIndexToValue` 两个方法（加载与保存共用，禁止各写一套字符串比较）；脏值兜底落 Plc。
+- **生效方式**：点【保存】→ `SettingsForm.OnSave` 回写 `_cfg.Sn` → `ConfigStore.Save` 写盘 → `MainForm.ApplyRuntimeConfig` **重建协调器与 MES 服务** → 热生效，**无需重启软件**。
+- **双语**：下拉项与标签纳入 `ApplyLanguage`（改 `Items` 会重置 `SelectedIndex`，刷新时先记索引、改完再恢复——否则切语言会把用户刚选的去向清掉）。
+- **权限**：系统设置需管理员登录才可进入，SN 去向属通讯关键配置，权限层级不变。
+
+### 测试
+
+- **回归用例（+2 条，共 614 条）**：`.opencode\skills\irisvision-test\scripts\TestRunner.cs`——⑨ 组断言随默认方向翻转（`Normalize(null/空串/垃圾值/BOTH)` → `Plc`；`SnRouteConfig.Target` 默认 → `Plc`；`ApplyDefaults` 脏值归一 → `Plc`）；⑰ 组**新增两条核心回归**（防默认回落值被改回去）：`默认配置(不填Target)即写PLC SN区`、`默认配置_MES为null不崩(不误走MES)`，原 `null配置兜底Mes（区全0）` 改为 `null配置兜底Plc（写入SN区）`。
+- **UI 交互回归（+11 条，共 91 条）**：`.opencode\skills\irisvision-test\scripts\UiProbe.cs` 新增 `⑥ 设置窗体 SN 去向` 组——下拉项数=2、默认 target=Plc→选中第 0 项、选 Plc 时地址框置灰、切 Mes 时解禁、保存写回 `target`/`mesUrl`、`target=Mes` 打开即选中第 1 项且地址回填、脏值兜底落 Plc 且保存后归一。
+- **界面实拍**：DocShot harness 重拍 `docs/images/settings.png`（11 张全 PASS，像素校验通过），目检确认"SN 传往"下拉显示完整不截断、MES 地址框在选【写 PLC 寄存器】时正确置灰；其余 4 张重拍仅有运行时抖动（状态灯/示例路径），比对像素后恢复原版，diff 只留真变的那张。
+
+### 为什么这么改
+
+- **根因是"默认方向"而不是"功能缺失"**：`WriteSerialNumber` 一直可用，只是 `sn.target` 默认值
+  把调用挡在 `WritesPlc(target)` 之外；而 `Mes` 那条路因 `mesUrl` 空**一个包都发不出去**——
+  两个默认值叠加，结果就是"SN 哪儿也没去"。改默认方向即可解决，不需要新增功能。
+- **改默认 + 恢复界面，双保险**：光改默认只能覆盖"没配过 sn 段"的机器；现场那些**已经写着
+  `"target": "Mes"`** 的旧配置仍需改——有界面入口后，管理员在系统设置里改一次即可，
+  不再依赖"谁记得去翻 json"。
+- **日志是排查前提**：本次现场问题之所以拖到现在，正是因为写入路径没有日志、无法自证。
+  补上后，下一次同类问题看日志一行即可定位。
+
+### 验证
+
+- 构建：MSBuild Debug **零 error**（`IrisVision -> bin\Debug\IrisVision.exe`）。
+- 回归用例：**614 条全通过**（原 612 + 新增 2），其中 ⑨/⑰ 两组 SN 路由相关断言逐条核对 PASS。
+- UI 交互回归：**91 条全通过**（原 80 + 新增 11，新组"⑥ 设置窗体 SN 去向"全 PASS）。
+- 进程级冒烟：**两轮全通过**（进程存活 + "PLC 从站监听已启动" / "上电初始化" 日志命中）。
+- 界面实拍：DocShot harness 重拍 `docs/images/settings.png`（11 张全 PASS，像素校验通过），
+  目检确认"SN 传往"下拉显示完整不截断、MES 地址框在选【写 PLC 寄存器】时正确置灰。
+- 文档同步：`docs/IrisVision.md`（§5.2/§5.5 寄存器表 + 版本演进）、`docs/MES对接说明.md`、
+  `docs/上位机PLC通信接口定义文档.md`（给 PLC 工程师：地址/编码/读取方式**均不变**，
+  仅上位机默认行为由"默认不写"改为"默认写入"，§2.5 开头已加说明与"读到全 0 时的排查顺序"）、
+  `docs/光阑视界客户技术手册.md`、`README.md`、`AGENTS.md`。
+
+### 现场落地须知
+
+- **现场机器有两种改法，任选其一**：
+  ① **界面（推荐）**：登录管理员 →【系统设置】→ PLC 区行尾"SN 传往"选【写 PLC 寄存器】
+  →【保存】（写盘 + 热生效，无需重启）；
+  ② **改配置文件**：现场 exe 同级 `Config\appconfig.json` 的 `sn.target` 手动改为 `"Plc"`
+  （或直接删掉整个 `sn` 段，走代码默认值）→ 重启上位机。
+  ⚠️ 已存在的旧配置文件里显式写着 `"target": "Mes"` 的机器**不会自动改**——必须走 ① 或 ②。
+- **SN 容量 24 字符**：`plc.scanSerialNumberLen` 默认 12 个寄存器 = 24 字符，超长截断并记 WARN，
+  需与 PLC 侧读取长度对齐。
+- **MES 后续接入**：客户 MES 协议定稿后，在系统设置里把"SN 传往"选【上传 MES】+ 填 MES 地址即可
+  （届时 SN 不写 PLC 区，二者互斥；若 PLC 与 MES 都要，需另做"双传"改造）。
+
 ## V2.17.2（2026-10-31）README 全文重写（对齐 V2.15.21 后点位现状 + 图片资产重拍）
 
 > 纯文档改动，产品代码零变化；README 是对外门户，按图文标准流程整体重排并修正过时数字。

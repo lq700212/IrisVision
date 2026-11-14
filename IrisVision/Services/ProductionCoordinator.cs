@@ -66,9 +66,10 @@ namespace IrisVision.Services
         private readonly ImageStore _imageStore;
         private readonly List<bool> _windowEnabled;         // 窗口→是否启用（V1.12.28）
         private readonly string _productModel;              // 固定产品型号（V2.7，每次扫码写入 PLC）
-        /// <summary>SN 去向配置（V2.15.19，V2.15.20 起二选一，sn 段）：Target 决定扫码 SN 上传 MES
-        /// （默认）还是写 PLC 寄存器区（判定走 SerialNumberTargets，见 DeliverSerialNumber）；
-        /// MesUrl/MesTimeoutMs 由 MesService 自己读取。可为 null（未传时按 Target=Mes 兜底）。</summary>
+        /// <summary>SN 去向配置（V2.15.19，V2.17.3 起默认 "Plc"，sn 段）：Target 决定扫码 SN 写 PLC
+        /// 寄存器区（40013~40024，默认）还是经 MesService 后台 HTTP 上传 MES
+        /// （判定走 SerialNumberTargets，见 DeliverSerialNumber）；
+        /// MesUrl/MesTimeoutMs 由 MesService 自己读取。可为 null（未传时按 Target=Plc 兜底）。</summary>
         private readonly SnRouteConfig _snRoute;
         /// <summary>MES 上传服务（V2.15.19）：target 为 Mes 时 SN 经它后台 HTTP 上传；
         /// 归 MainForm 所有（BuildServices 创建/释放），协调器只调用不 Dispose。可为 null（未传时
@@ -622,10 +623,11 @@ namespace IrisVision.Services
         }
 
         /// <summary>
-        /// 扫码 SN 去向分流（V2.15.19，V2.15.20 起二选一）：本协调器内所有"把 SN 交给外部"的动作【唯一收口】，
+        /// 扫码 SN 去向分流（V2.15.19，V2.17.3 起默认 "Plc"）：本协调器内所有"把 SN 交给外部"的动作【唯一收口】，
         /// 按 sn.target 二选一路由——
-        ///   - "Mes"（默认）：不再写 PLC SN 区（保持全 0），SN 经 MesService 后台 HTTP 上传；
-        ///   - "Plc"：写 PLC SN 寄存器区（协议 40013 起，既有流程，含传 "" 整区清 0），不上传 MES。
+        ///   - "Plc"（【V2.17.3 起默认】）：写 PLC SN 寄存器区（协议 40013~40024，既有流程，
+        ///     含传 "" 整区清 0），不上传 MES。现场 PLC 要扫码信息、且不做任何配置即生效；
+        ///   - "Mes"：不写 PLC SN 区（保持全 0），SN 经 MesService 后台 HTTP 上传。
         /// 配置无界面入口，只改 appconfig.json 的 sn.target（见 SnRouteConfig 与 docs/MES对接说明.md）。
         /// 【时序红线】PLC 目标的写入是同步的——调用点保证在 WriteScanResult(1) 之前完成，
         /// "SN 先于结果落地"（PLC 读到 40004=1 时 SN 区必已就绪）；MES 上传是后台异步的，
@@ -637,7 +639,7 @@ namespace IrisVision.Services
         /// MES 侧没有"空 SN"上报的概念，不会发送。</param>
         private void DeliverSerialNumber(string serial)
         {
-            // 配置为空按 "Mes" 兜底（Normalize 同时把非法脏值归一到规范值，json 手改不崩流程）
+            // 配置为空按 "Plc" 兜底（Normalize 同时把非法脏值归一到规范值，json 手改不崩流程）
             string target = Models.SerialNumberTargets.Normalize(_snRoute?.Target);
 
             // PLC 侧：Plc 写 SN 区（serial="" 即整区清 0，防旧件残留被 PLC 误读——既有语义）；Mes 跳过

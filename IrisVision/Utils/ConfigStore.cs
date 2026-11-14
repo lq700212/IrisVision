@@ -108,8 +108,10 @@ namespace IrisVision.Utils
             if (string.IsNullOrWhiteSpace(cfg.Language)) cfg.Language = "zh-CN";
             // V2.16.2：界面主题兜底——非法值一律回落浅色（与历史外观一致，json 手改脏也不崩）。
             cfg.Theme = AppTheme.Normalize(cfg.Theme);
-            // V2.15.19：SN 去向配置兜底——sn 段缺失 new 出默认实例（V2.15.20 起 Target 默认 "Mes"），
-            // Target 脏值经 Normalize 归一（非法值回落默认 "Mes"，绝不因手改 json 让扫码主流程走偏）。
+            // V2.15.19：SN 去向配置兜底——sn 段缺失 new 出默认实例，
+            // V2.17.3 起 Target 默认 "Plc"（SN 写 PLC 的 40013~40024 区；现场 PLC 要扫码信息，
+            // 旧默认 "Mes" + mesUrl 为空 = SN 哪儿也没去、PLC 永远读到全 0），
+            // Target 脏值经 Normalize 归一（非法值回落默认 "Plc"，绝不因手改 json 让扫码主流程走偏）。
             if (cfg.Sn == null) cfg.Sn = new Models.SnRouteConfig();
             cfg.Sn.Target = Models.SerialNumberTargets.Normalize(cfg.Sn.Target);
 

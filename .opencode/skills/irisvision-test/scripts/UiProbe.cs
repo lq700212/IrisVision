@@ -72,6 +72,97 @@ internal static class UiProbe
         TestModelIndexForm();
         TestSerialDialogs();
         TestActivationForm();
+        TestSettingsSnRoute();
+    }
+
+    // ─────────── 设置窗体 SN 去向（V2.17.3 恢复的界面入口）───────────
+    /// <summary>
+    /// V2.17.3 新增覆盖：设置窗体的"SN 传往"下拉 + "MES 地址"框（V2.15.19 加过、V2.15.20 删、
+    /// V2.17.3 因现场"PLC 要扫码信息"恢复）。
+    /// 【为什么要有这一层】纯逻辑用例（TestRunner ⑨ 组）只验证 SerialNumberTargets 的判定，
+    /// 测不到"界面下拉 ↔ 配置值"的映射与"选 Plc 时地址框置灰"这两处最容易出错的地方——
+    /// 映射写反 = 现场选了"写 PLC 寄存器"却把 SN 发去 MES；置灰漏了 = 用户填了地址以为会发。
+    /// 【红线】配置全在内存 new，不碰 ConfigStore.Load/Save（不落盘、不覆盖开发机配置）。
+    /// </summary>
+    private static void TestSettingsSnRoute()
+    {
+        Console.WriteLine();
+        Console.WriteLine("── ⑥ 设置窗体 SN 去向：下拉↔配置映射 + MES 地址联动置灰 + 保存写回 ──");
+
+        // ① 默认配置（target 缺省=V2.17.3 起默认 Plc）→ 下拉选第 0 项、MES 地址框置灰
+        var cfg1 = new AppConfig();
+        cfg1.Sn = new SnRouteConfig();          // Target 默认 Plc
+        cfg1.Sn.MesUrl = "";
+        using (var f1 = new SettingsForm(cfg1, "U171"))
+        {
+            f1.StartPosition = FormStartPosition.Manual;
+            f1.Location = new Point(-3000, -3000);
+            f1.Show();
+            Application.DoEvents();
+            try
+            {
+                var cmb = (ComboBox)f1.Controls.Find("cmbSnTarget", true)[0];
+                var txt = (TextBox)f1.Controls.Find("txtMesUrl", true)[0];
+                var lbl = (Label)f1.Controls.Find("lblMesUrl", true)[0];
+
+                Eq("下拉项数=2（Plc/Mes 二选一）", 2, cmb.Items.Count);
+                Eq("默认 target=Plc → 下拉选中第0项", 0, cmb.SelectedIndex);
+                Check("选 Plc 时 MES 地址框置灰", !txt.Enabled && !lbl.Enabled);
+
+                // 切到【上传 MES】→ 地址框解禁（联动生效）
+                cmb.SelectedIndex = 1;
+                Application.DoEvents();
+                Check("切到 Mes 后 MES 地址框解禁", txt.Enabled && lbl.Enabled);
+
+                // 填地址 → 调 OnSave（私有）→ 断言写回配置
+                txt.Text = "http://19.87.6.50:8080/api/sn";
+                f1.GetType().GetMethod("OnSave", BindingFlags.NonPublic | BindingFlags.Instance)
+                    .Invoke(f1, new object[] { null, EventArgs.Empty });
+                Eq("保存写回 target=Mes", "Mes", cfg1.Sn.Target);
+                Eq("保存写回 mesUrl", "http://19.87.6.50:8080/api/sn", cfg1.Sn.MesUrl);
+            }
+            finally { f1.Close(); }
+        }
+
+        // ② 配置为 Mes → 打开即选中第 1 项、地址框有值且可编辑
+        var cfg2 = new AppConfig();
+        cfg2.Sn = new SnRouteConfig { Target = "Mes", MesUrl = "http://x/api/sn" };
+        using (var f2 = new SettingsForm(cfg2, "U171"))
+        {
+            f2.StartPosition = FormStartPosition.Manual;
+            f2.Location = new Point(-3000, -3000);
+            f2.Show();
+            Application.DoEvents();
+            try
+            {
+                var cmb = (ComboBox)f2.Controls.Find("cmbSnTarget", true)[0];
+                var txt = (TextBox)f2.Controls.Find("txtMesUrl", true)[0];
+                Eq("target=Mes → 下拉选中第1项", 1, cmb.SelectedIndex);
+                Eq("MES 地址回填", "http://x/api/sn", txt.Text);
+                Check("选 Mes 时地址框可编辑", txt.Enabled);
+            }
+            finally { f2.Close(); }
+        }
+
+        // ③ 脏值/空值 → 兜底落到 Plc（第0项），且保存后写回规范值 Plc
+        var cfg3 = new AppConfig();
+        cfg3.Sn = new SnRouteConfig { Target = "bogus" };
+        using (var f3 = new SettingsForm(cfg3, "U171"))
+        {
+            f3.StartPosition = FormStartPosition.Manual;
+            f3.Location = new Point(-3000, -3000);
+            f3.Show();
+            Application.DoEvents();
+            try
+            {
+                var cmb = (ComboBox)f3.Controls.Find("cmbSnTarget", true)[0];
+                Eq("脏 target → 下拉兜底第0项(Plc)", 0, cmb.SelectedIndex);
+                f3.GetType().GetMethod("OnSave", BindingFlags.NonPublic | BindingFlags.Instance)
+                    .Invoke(f3, new object[] { null, EventArgs.Empty });
+                Eq("脏 target 保存后归一为 Plc", "Plc", cfg3.Sn.Target);
+            }
+            finally { f3.Close(); }
+        }
     }
 
     // ─────────── 窗口/点位与相机程序配置（WindowPointForm.dgvPrograms）───────────

@@ -542,13 +542,14 @@ internal static class TestRunner
     // ───────────────────────── ⑨ SN 去向路由（V2.15.20 二选一）─────────────────────────
     private static void TestSnRoute()
     {
-        Group("⑨ SN 去向路由 SerialNumberTargets / sn 配置段 / MES 报文（V2.15.20 二选一，默认 Mes）");
+        Group("⑨ SN 去向路由 SerialNumberTargets / sn 配置段 / MES 报文（V2.17.3 二选一，默认 Plc）");
 
-        // Normalize（V2.15.20 二选一）：null/空串/非法值/已废弃的 "Both" 一律回落规范 "Mes"（默认 SN 传 MES）
-        Eq("Normalize(null)=Mes", "Mes", SerialNumberTargets.Normalize(null));
-        Eq("Normalize(空串)=Mes", "Mes", SerialNumberTargets.Normalize(""));
-        Eq("Normalize(垃圾值)=Mes", "Mes", SerialNumberTargets.Normalize("xxx"));
-        Eq("Normalize(废弃值 BOTH)=Mes", "Mes", SerialNumberTargets.Normalize("BOTH"));
+        // Normalize（V2.17.3 起默认回落 "Plc"——SN 写 PLC 的 40013~40024 区）：
+        // null/空串/非法值/已废弃的 "Both" 一律回落规范 "Plc"；显式配 "Mes"（大小写不敏感）才走 MES。
+        Eq("Normalize(null)=Plc", "Plc", SerialNumberTargets.Normalize(null));
+        Eq("Normalize(空串)=Plc", "Plc", SerialNumberTargets.Normalize(""));
+        Eq("Normalize(垃圾值)=Plc", "Plc", SerialNumberTargets.Normalize("xxx"));
+        Eq("Normalize(废弃值 BOTH)=Plc", "Plc", SerialNumberTargets.Normalize("BOTH"));
         Eq("Normalize(mes 小写)=Mes", "Mes", SerialNumberTargets.Normalize("mes"));
         Eq("Normalize(PLC 大写)=Plc", "Plc", SerialNumberTargets.Normalize("PLC"));
 
@@ -558,12 +559,12 @@ internal static class TestRunner
         Check("Plc → 写 PLC", SerialNumberTargets.WritesPlc("Plc"));
         Check("Plc → 不传 MES", !SerialNumberTargets.SendsMes("Plc"));
         // 脏值按 Normalize 语义判定（协调器内部就是 Normalize 后再判定，两条路径同一实现）
-        Check("脏值 → 按 Mes 判定（传 MES、不写 PLC）",
-            SerialNumberTargets.SendsMes("junk") && !SerialNumberTargets.WritesPlc("junk"));
+        Check("脏值 → 按 Plc 判定（写 PLC、不传 MES）",
+            SerialNumberTargets.WritesPlc("junk") && !SerialNumberTargets.SendsMes("junk"));
 
-        // 默认值：target 默认 Mes（V2.15.20 起默认传 MES）、MES 地址空、超时 3000
+        // 默认值：target 默认 Plc（V2.17.3 起默认把 SN 写给 PLC，现场不配 sn 段也能传）、MES 地址空、超时 3000
         var sn = new SnRouteConfig();
-        Eq("SnRouteConfig.Target 默认 Mes", "Mes", sn.Target);
+        Eq("SnRouteConfig.Target 默认 Plc", "Plc", sn.Target);
         Eq("SnRouteConfig.MesUrl 默认空", "", sn.MesUrl);
         Eq("SnRouteConfig.MesTimeoutMs 默认 3000", 3000, sn.MesTimeoutMs);
         var app = new AppConfig();
@@ -590,10 +591,10 @@ internal static class TestRunner
         // json 手写脏值：反序列化原样进来，由 ApplyDefaults 归一（与运行时 Load 路径一致）
         var dirty = new AppConfig(); dirty.Sn.Target = "bogus";
         InvokePrivateStatic(typeof(ConfigStore), "ApplyDefaults", dirty);
-        Eq("ApplyDefaults 归一脏 target→Mes", "Mes", dirty.Sn.Target);
+        Eq("ApplyDefaults 归一脏 target→Plc", "Plc", dirty.Sn.Target);
         var nulled = new AppConfig(); nulled.Sn = null;
         InvokePrivateStatic(typeof(ConfigStore), "ApplyDefaults", nulled);
-        Check("ApplyDefaults 补 sn=null 段", nulled.Sn != null && nulled.Sn.Target == "Mes");
+        Check("ApplyDefaults 补 sn=null 段", nulled.Sn != null && nulled.Sn.Target == "Plc");
 
         // MES 报文（通用占位格式，客户协议定稿后只改 BuildPayload）：小驼峰字段 + 时间格式
         string payload = MesService.BuildPayload("SN12345", "U171", new DateTime(2026, 8, 30, 12, 0, 0));
@@ -1429,7 +1430,7 @@ internal static class TestRunner
         Group("⑰ SN分流 DeliverSerialNumber / ResolveModelIndex / len钳位 / 零地址 / 站号透传");
         var cams = CameraConfig.DefaultCameras();
 
-        // —— DeliverSerialNumber 分流（private）：Mes 不写区 / Plc 写区 / 空串清区 / null配置兜底Mes ——
+        // —— DeliverSerialNumber 分流（private）：Mes 不写区 / Plc 写区 / 空串清区 / null配置兜底Plc ——
         NModbus.Data.PointSource<ushort> regs;
         var plcCfg = new PlcConfig();
         var plc = NewPlcWithStore(plcCfg, out regs);
@@ -1460,12 +1461,31 @@ internal static class TestRunner
                     Check("空串清区", regs.ReadPoints((ushort)plcCfg.ScanSerialNumberAddress, (ushort)plcCfg.ScanSerialNumberLen).All(x => x == 0));
                 }
                 finally { cPlc.Dispose(); }
-                // _snRoute=null → 按Mes兜底（SN区全0，不崩）
+                // ★ V2.17.3 默认配置回归：不显式配 Target（用 SnRouteConfig 默认值）也应写 PLC SN 区——
+                // 这是本次改动的核心承诺（"现场不做任何配置也能把 SN 给 PLC"），防默认回落值被改回去。
+                var cDef = new ProductionCoordinator(plc, null, cams, null, null, "U171", null, 21,
+                    new SnRouteConfig(), mesEmpty);
+                try
+                {
+                    InvokePrivateInstance(cDef, "DeliverSerialNumber", "SN7");
+                    Check("默认配置(不填Target)即写PLC SN区", regs.ReadPoints((ushort)plcCfg.ScanSerialNumberAddress, (ushort)plcCfg.ScanSerialNumberLen)[0] == 0x534E);
+                    // 默认配置下不得走 MES（互斥）：MES 服务为空指针也不应崩/不上传
+                    var cDefNoMes = new ProductionCoordinator(plc, null, cams, null, null, "U171", null, 21,
+                        new SnRouteConfig(), null);
+                    try
+                    {
+                        InvokePrivateInstance(cDefNoMes, "DeliverSerialNumber", "SN8");
+                        Check("默认配置_MES为null不崩(不误走MES)", regs.ReadPoints((ushort)plcCfg.ScanSerialNumberAddress, (ushort)plcCfg.ScanSerialNumberLen)[0] == 0x534E);
+                    }
+                    finally { cDefNoMes.Dispose(); }
+                }
+                finally { cDef.Dispose(); }
+                // _snRoute=null → 按Plc兜底（SN区写入，不崩）——V2.17.3 起默认方向是 Plc
                 var cNull = new ProductionCoordinator(plc, null, cams, null, null, "U171", null, 21, null, mesEmpty);
                 try
                 {
                     InvokePrivateInstance(cNull, "DeliverSerialNumber", "SN9");
-                    Check("null配置兜底Mes（区全0）", regs.ReadPoints((ushort)plcCfg.ScanSerialNumberAddress, (ushort)plcCfg.ScanSerialNumberLen).All(x => x == 0));
+                    Check("null配置兜底Plc（写入SN区）", regs.ReadPoints((ushort)plcCfg.ScanSerialNumberAddress, (ushort)plcCfg.ScanSerialNumberLen)[0] == 0x534E);
                 }
                 finally { cNull.Dispose(); }
                 // Mes目标但_mes=null → Warn 不崩（SN区仍全0）

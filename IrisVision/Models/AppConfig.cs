@@ -111,7 +111,7 @@ namespace IrisVision.Models
         public string Theme { get; set; } = "Light";
 
         /// <summary>
-        /// 扫码 SN 序列号去向配置（V2.15.19，V2.15.20 起二选一默认 Mes，JSON 段 `sn`，见 SnRouteConfig）。
+        /// 扫码 SN 序列号去向配置（V2.15.19，V2.17.3 起二选一默认 Plc，JSON 段 `sn`，见 SnRouteConfig）。
         /// 【为什么独立成顶层段而不放进 PlcConfig】SN 去向（上传 MES / 写 PLC 寄存器）
         /// 是"扫码数据流到哪去"的业务路由决策，不是 PLC 通讯参数——放进 PlcConfig 会把
         /// "PLC 连接/寄存器地址"与"SN 路由"两个不相关的关注点搅在一起；独立成段后，
@@ -1237,13 +1237,13 @@ namespace IrisVision.Models
     ///
     /// 【背景】客户提出后续 SN 可能改为"上位机直接传 MES、不再写 PLC 寄存器区（40013 起）"，
     /// 但 MES 对接方案未最终定稿。为两头都不堵死，"SN 到哪去"做成二选一路由：
-    /// Mes = SN 走 HTTP 上传（Services/MesService，默认）；Plc = 走既有 PLC 寄存器写入。
+    /// Mes = SN 走 HTTP 上传（Services/MesService）；Plc = 走既有 PLC 寄存器写入（协议 40013~40024）。
     /// 客户 MES 协议定稿后只改 MesService 的报文格式，配置结构与路由架构不再动。
     ///
     /// 【配置方式（V2.15.20，重要）】本段【没有界面入口】——设置页不提供下拉/输入框，
     /// 只通过配置变量（appconfig.json 的 `sn` 段）控制，手改后重启软件生效：
     /// <code>
-    /// "sn": { "target": "Mes", "mesUrl": "http://19.87.x.x:8080/api/sn", "mesTimeoutMs": 3000 }
+    /// "sn": { "target": "Plc", "mesUrl": "", "mesTimeoutMs": 3000 }
     /// </code>
     /// 对接要点与代码修改位置见 docs/MES对接说明.md。
     ///
@@ -1256,11 +1256,14 @@ namespace IrisVision.Models
     /// </summary>
     public class SnRouteConfig
     {
-        /// <summary>SN 去向目标（V2.15.20 二选一，默认 "Mes"）：'Mes'=SN 后台 HTTP POST 上传给 MES
-        /// （不写 PLC SN 寄存器区）；"Plc"=写 PLC SN 寄存器区（协议 40013 起，不传 MES）。
+        /// <summary>SN 去向目标（V2.17.3 起默认 "Plc"）：'Plc'=写 PLC SN 寄存器区
+        /// （协议 40013 起，PLC 读到 40004=1 后读本区即得本件 SN）——【当前默认】：
+        /// 现场 PLC 需要扫码信息，默认直接写 PLC，不配 sn 段也能传；
+        /// 'Mes'=SN 后台 HTTP POST 上传给 MES（不写 PLC SN 寄存器区）。
         /// 无界面入口，只改 appconfig.json 的 sn.target（大小写不敏感）；
-        /// 空/非法值由 ConfigStore.ApplyDefaults 归一为 "Mes"（见 SerialNumberTargets.Normalize）。</summary>
-        public string Target { get; set; } = SerialNumberTargets.Mes;
+        /// 空/非法值由 ConfigStore.ApplyDefaults 归一为 "Plc"（见 SerialNumberTargets.Normalize）。
+        /// 【注意】二者互斥：Target=Plc 时不传 MES；Target=Mes 时不写 PLC SN 区。</summary>
+        public string Target { get; set; } = SerialNumberTargets.Plc;
 
         /// <summary>MES 接收 SN 的完整 URL（V2.15.19，如 http://19.87.x.x:8080/api/sn）。
         /// 仅 Target 为 "Mes" 时生效；MesService 以 HTTP POST JSON 提交。</summary>
@@ -1277,26 +1280,29 @@ namespace IrisVision.Models
     /// 测试用例两处都要用——收敛到这里统一维护，禁止各处再各写一套字符串比较
     /// （改目标名/改默认值时漏一处就是隐性 bug）。
     /// 存储值大小写不敏感（json 手写 "plc" 也能识别），但落盘统一用常量规范值。
-    /// 【默认方向】默认目标 = Mes（SN 传 MES）——空/非法值一律归一到 Mes；
-    /// 要走既有 PLC 寄存器流程需显式把 sn.target 配成 "Plc"。
+    /// 【默认方向】默认目标 = Plc（SN 传 PLC 的 40013~40024 区）——空/非法值一律归一到 Plc；
+    /// 【V2.17.3 变更】原默认是 Mes（V2.15.20 起），现场 PLC 需要扫码信息且现场配置没有 sn 段时
+    ///  SN 会因"默认 Mes + mesUrl 为空"而**哪儿也没去**（PLC 永远读 40013~40024 全 0），
+    ///  故把默认方向改回 Plc：不做任何配置即默认把 SN 写给 PLC。
+    /// 要改走 MES 只需把 sn.target 显式配成 "Mes" 并配好 sn.mesUrl。
     /// </summary>
     public static class SerialNumberTargets
     {
-        /// <summary>上传 MES（HTTP POST，见 Services/MesService）——默认目标</summary>
+        /// <summary>上传 MES（HTTP POST，见 Services/MesService）——需显式配置才走</summary>
         public const string Mes = "Mes";
 
-        /// <summary>写 PLC SN 寄存器区（协议 40013 起，既有流程，不传 MES）</summary>
+        /// <summary>写 PLC SN 寄存器区（协议 40013 起）——【V2.17.3 起默认目标】</summary>
         public const string Plc = "Plc";
 
         /// <summary>
-        /// 把任意输入归一成规范目标值：空串/ null /非法值一律回落 "Mes"（默认 SN 传 MES；
-        /// 曾在 V2.15.19 回落 Plc，V2.15.20 按客户最新口径默认改为 Mes）。
+        /// 把任意输入归一成规范目标值：空串/ null /非法值一律回落 "Plc"（V2.17.3 起默认 SN 传 PLC；
+        /// V2.15.19 曾回落 Plc、V2.15.20~V2.17.2 回落 Mes）。显式配 "Mes"（含大小写变体）才走 MES。
         /// ConfigStore.ApplyDefaults 统一走本方法，json 手改脏值不会让流程崩溃。
         /// </summary>
         public static string Normalize(string target)
         {
-            if (string.Equals(target, Plc, StringComparison.OrdinalIgnoreCase)) return Plc;
-            return Mes;   // "Mes"（含大小写变体）与一切非法值都归一到规范 Mes（默认 MES）
+            if (string.Equals(target, Mes, StringComparison.OrdinalIgnoreCase)) return Mes;
+            return Plc;   // "Plc"（含大小写变体）与一切非法/空值都归一到规范 Plc（默认写 PLC）
         }
 
         /// <summary>该目标下是否要写 PLC SN 寄存器区（Plc 为 true；Mes 为 false）。

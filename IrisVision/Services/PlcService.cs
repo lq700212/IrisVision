@@ -424,6 +424,9 @@ namespace IrisVision.Services
         /// 【调用时机】① 扫码 OK / 人工补录覆盖时写实际 SN；② 扫码失败/超时清空；③ 从站建站成功
         /// 回写缓存（EnsureConnected，与 SetCurrentModel 同设定）。每次成功写入都刷新 `_currentSerial`
         /// 缓存供断线重建后回写。
+        /// 【V2.17.3 补日志】现场"PLC 读不到扫码信息"排查需要直接证据——本方法原来一行日志都没有，
+        /// 只能靠猜。这里补三条：写入成功（带实际地址与协议号，便于对表核对）、清零、从站未就绪。
+        /// 写入成功与否以 WriteLocalMulti 的真实返回值为准（越界写会被吞掉，不再谎报"已写入"）。
         /// </summary>
         /// <param name="serial">序列号 SN（如 "Z12120260820001"），超长自动截断并记 WARN</param>
         /// <returns>从站就绪(true)/未就绪(false)</returns>
@@ -431,7 +434,12 @@ namespace IrisVision.Services
         {
             lock (_lock)
             {
-                if (_dataStore?.HoldingRegisters == null) return false;
+                if (_dataStore?.HoldingRegisters == null)
+                {
+                    LogHelper.Warn("PLC 从站未就绪（DataStore 未就绪），SN 未写入 PLC SN 区——" +
+                        "PLC 侧读该区仍是旧值/全 0，请检查从站监听是否已启动");
+                    return false;
+                }
 
                 // 寄存器数钳位 1~50 防异常配置（50 寄存器=100 字符，远超常见条码长度）
                 int len = Math.Max(1, Math.Min(50, _cfg.ScanSerialNumberLen));
@@ -439,7 +447,17 @@ namespace IrisVision.Services
                 byte[] bytes = Encoding.ASCII.GetBytes(serial ?? "");
                 if (bytes.Length > len * 2)
                     LogHelper.Warn($"SN 超 SN 区容量已截断：{bytes.Length} 字符 > {len * 2}（可调大 plc.scanSerialNumberLen），写入前 {len * 2} 字符");
-                WriteLocalMulti(_cfg.ScanSerialNumberAddress, PackAsciiToRegisters(serial, len));
+                bool ok = WriteLocalMulti(_cfg.ScanSerialNumberAddress, PackAsciiToRegisters(serial, len));
+
+                // 日志里的地址同时给"DataStore 索引"与"协议号（索引+40000）"两种写法：
+                // PLC 工程师按协议号对表，运维看索引与汇川 D 区习惯一致，两边都不用换算。
+                int addr = _cfg.ScanSerialNumberAddress;
+                if (!ok)
+                    LogHelper.Warn($"SN 写入 PLC SN 区失败（地址越界或 DataStore 异常）：D{addr} 起 {len} 个寄存器");
+                else if (string.IsNullOrEmpty(serial))
+                    LogHelper.Info($"SN 区已清零：本件无有效 SN（D{addr} 起 {len} 个寄存器 = 协议 {addr + 40000}~{addr + 40000 + len - 1}）");
+                else
+                    LogHelper.Info($"SN 已写入 PLC SN 区：{serial}（D{addr} 起 {len} 个寄存器 = 协议 {addr + 40000}~{addr + 40000 + len - 1}，每寄存器 2 字符高字节在前）");
 
                 _currentSerial = serial ?? "";   // 刷新缓存（含清零场景），建站即写用它回写最近状态
                 return true;
@@ -551,17 +569,19 @@ namespace IrisVision.Services
             }
         }
 
-        private void WriteLocalMulti(ushort address, ushort[] values)
+        private bool WriteLocalMulti(ushort address, ushort[] values)
         {
             var regs = _dataStore?.HoldingRegisters;
-            if (regs == null) return;
+            if (regs == null) return false;
             try
             {
                 regs.WritePoints(address, values);
+                return true;
             }
             catch
             {
-                // 越界：吞掉
+                // 越界：吞掉，不崩（返回 false 让调用方决定要不要记日志）
+                return false;
             }
         }
 

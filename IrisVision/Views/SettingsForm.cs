@@ -11,8 +11,8 @@ namespace IrisVision.Views
     /// 系统设置窗体：直接编辑 AppConfig（引用同一实例，保存由上层 ConfigStore 完成）。
     ///
     ///     ┌─────────────────────────────────────────────────────────────┐
-    /// │ PLC IP:  [19.87.6.1]  端口:[502] [产品型号配置…] [SN 传往:▾]    │
-    /// │ 显示窗口: 行[4] 列[7] [√自适应]   MES 地址:[http://…]（V2.15.19）│
+    /// │ PLC IP:  [19.87.6.1]  端口:[502] [产品型号配置…]  SN 传往:[▾]     │
+    /// │ 显示窗口: 行[4] 列[7] [√自适应]        MES 地址:[http://…]      │
     /// │ 图片保存根目录: [E:\Images]                                    │
     /// │ 目录结构: [配置目录结构...] {年月日}/{SN}/{OKNG}             │
     /// │           ↑ 下方与文件名模板行留 12px 空隙（上下一致）      │
@@ -52,9 +52,12 @@ namespace IrisVision.Views
     /// 界面说明统一用悬停气泡，见 SettingsForm.Designer.cs 的 tip）。
     /// "窗口/点位配置..."按钮打开 WindowPointForm，可视化设置每个窗口的存图点位
     /// （默认点位=窗口编号，可自定义、可交换窗口位置，见 DisplayConfig.WindowStationMap）。
-    /// V2.15.19 曾在设置页摆"SN 传往"下拉与"MES 地址"框，V2.15.20 起删除——SN 去向
-    /// （二选一 Mes/Plc，默认 Mes）改为纯配置变量控制（appconfig.json 的 sn 段），
-    /// 无界面入口，对接说明见 docs/MES对接说明.md。
+    /// V2.15.19 曾在设置页摆"SN 传往"下拉与"MES 地址"框，V2.15.20 起删除（SN 去向
+    /// 改纯配置变量控制），**V2.17.3 恢复**（现场"PLC 需要扫码信息"，而 sn 段无界面入口 →
+    /// 每台现场机器都得手改 appconfig.json，漏改一台就漏一台）：cmbSnTarget 放 PLC 区行尾
+    /// （SN 去向二选一：写 PLC 的 40013~40024 / 上传 MES），txtMesUrl 放显示窗口行尾
+    /// （MES 接收地址）；选【MES 上传】时地址框才可编辑，选【PLC 寄存器】自动置灰（二者互斥）。
+    /// 保存后由上层写盘并热生效（ApplyRuntimeConfig 重建协调器与 MES 服务，无需重启）。
     /// </summary>
     public partial class SettingsForm : Form
     {
@@ -118,7 +121,13 @@ namespace IrisVision.Views
             // PLC 基础参数
             txtPlcIp.Text = _cfg.Plc.IpAddress;
             nudPlcPort.Value = _cfg.Plc.Port;
-            // V2.15.20：SN 去向（sn 段）不再在设置页加载/保存——纯配置变量控制（appconfig.json），见类注释。
+            // V2.17.3 恢复 SN 去向界面（V2.15.19 加过、V2.15.20 删除；现场"PLC 要扫码信息"，
+            // sn 段无界面入口 → 现场改 json 易漏改，故 V2.17.3 把入口放回设置页）：
+            // 下拉 = SN 去向二选一（Plc 写 PLC 的 40013~40024 / Mes 传 MES），地址框 = MES 接收 URL。
+            // 下拉索引与 target 值的映射见 SnTargetIndexToValue / SnTargetValueToIndex（禁止各写一套）。
+            cmbSnTarget.SelectedIndex = SnTargetValueToIndex(_cfg.Sn?.Target);
+            txtMesUrl.Text = _cfg.Sn?.MesUrl ?? "";
+            UpdateMesUrlEnabled();   // 联动：选【MES 上传】才允许编辑地址框
             // 显示窗口行列（V2.12.0 自适应开关：勾选后行/列输入框置灰，行列按相机点位表自动算）
             chkAutoFit.Checked = _cfg.Display.AutoFit;
             UpdateAutoFitUi();
@@ -177,6 +186,42 @@ namespace IrisVision.Views
             }
             // V2.13：点位编辑已放开（两模式都可编辑，见 WindowPointForm），ToolTip 说明可编辑能力
             tip.SetToolTip(btnEditPoints, AutoFitPointsButtonTipText());
+        }
+
+        /// <summary>
+        /// SN 去向下拉索引 ↔ 配置值 target 的映射（V2.17.3）。
+        /// 下拉第 0 项 = 写 PLC 的 SN 区（40013~40024），第 1 项 = 上传 MES。
+        /// 【为什么抽成两个方法】"下拉顺序"是界面表现（可调整），"配置值"是稳定契约
+        /// （SerialNumberTargets.Plc/Mes，对应 appconfig.json 的 sn.target）。加载与保存两处
+        /// 必须用同一套映射，禁止各写一套字符串比较（漏一处=保存后去向与显示对不上）。
+        /// </summary>
+        /// <param name="target">配置里的 sn.target（可能为空/脏值）</param>
+        /// <returns>下拉索引（0=Plc，1=Mes）；空/非法值按 Normalize 口径落到 Plc</returns>
+        private static int SnTargetValueToIndex(string target)
+        {
+            return string.Equals(SerialNumberTargets.Normalize(target), SerialNumberTargets.Plc,
+                StringComparison.OrdinalIgnoreCase) ? 0 : 1;
+        }
+
+        /// <summary>
+        /// 下拉索引 → 配置值 target（SnTargetValueToIndex 的逆映射，保存时用）。
+        /// </summary>
+        /// <param name="index">下拉索引（0=Plc，1=Mes；越界一律当 Plc）</param>
+        /// <returns>规范配置值 "Plc" 或 "Mes"</returns>
+        private static string SnTargetIndexToValue(int index)
+        {
+            return index == 1 ? SerialNumberTargets.Mes : SerialNumberTargets.Plc;
+        }
+        /// <summary>
+        /// SN 去向下拉与 MES 地址框的联动（V2.17.3）：
+        /// 选【上传 MES】才允许编辑 MES 地址；选【写 PLC 寄存器】时地址框与标签置灰——
+        /// 二者互斥（target=Plc 时 SN 只写 PLC 区、不传 MES），不置灰会让人误以为"填了地址就会发"。
+        /// </summary>
+        private void UpdateMesUrlEnabled()
+        {
+            bool mes = SnTargetIndexToValue(cmbSnTarget.SelectedIndex) == SerialNumberTargets.Mes;
+            txtMesUrl.Enabled = mes;
+            lblMesUrl.Enabled = mes;
         }
 
         /// <summary>勾选"自适应"后弹出的提示文案：明示自适下的行为（V2.12.1 统一模型说明；V2.13 更新；V2.14.18 非自适=行列乘积；V2.15.0 国际化改方法按语言返回）。</summary>
@@ -535,6 +580,10 @@ namespace IrisVision.Views
                     tip.Show(AutoFitDisabledHintText(), chkAutoFit, 150, 28, 9000);
             };
 
+            // V2.17.3：SN 去向下拉 → MES 地址框联动。选【MES 上传】才允许编辑地址，
+            // 选【PLC 寄存器】时置灰（地址填了也不会生效，二者互斥——避免现场误解）。
+            cmbSnTarget.SelectedIndexChanged += (s, e) => UpdateMesUrlEnabled();
+
             // V2.14.14：产品型号配置按钮 → 打开"产品型号配置"弹窗，
             // 表格维护"型号名称 ↔ PLC 序号(40007)"映射（确定才写回 _cfg，见 ModelIndexEditForm）。
             btnModelConfig.Click += (s, e) =>
@@ -711,6 +760,17 @@ namespace IrisVision.Views
             lblPlcIp.Text = I18n.T("PLC IP:", "PLC IP:");
             lblPlcPort.Text = I18n.T("端口:", "Port:");
             btnModelConfig.Text = I18n.T("产品型号配置…", "Model Config…");
+            // V2.17.3：SN 去向下拉 + MES 地址标签/输入框（含下拉项文案）。
+            // ⚠️ 改 ComboBox 的 Items 会把 SelectedIndex 重置为 -1——必须先记住索引、
+            //    改完再恢复，否则切语言会把用户刚选的去向清掉（现场表现为"保存后去向变回默认"）。
+            lblSnTarget.Text = I18n.T("SN 传往:", "SN Route:");
+            lblMesUrl.Text = I18n.T("MES 地址:", "MES URL:");
+            int keepIdx = cmbSnTarget.SelectedIndex;
+            cmbSnTarget.Items.Clear();
+            cmbSnTarget.Items.Add(I18n.T("写 PLC 寄存器", "PLC registers"));
+            cmbSnTarget.Items.Add(I18n.T("上传 MES", "Upload to MES"));
+            cmbSnTarget.SelectedIndex = keepIdx >= 0 ? keepIdx : 0;   // -1（尚未加载）时兜底选第 0 项
+            UpdateMesUrlEnabled();
             lblRows.Text = I18n.T("显示窗口行:", "Display Rows:");
             lblCols.Text = I18n.T("列:", "Columns:");
             lblDir.Text = I18n.T("图片保存根目录:", "Image Root Dir:");
@@ -881,7 +941,13 @@ namespace IrisVision.Views
 
             _cfg.Plc.IpAddress = txtPlcIp.Text.Trim();
             _cfg.Plc.Port = (int)nudPlcPort.Value;
-            // V2.15.20：SN 去向（sn 段）不再在设置页保存——纯配置变量控制（appconfig.json），见类注释。
+            // V2.17.3 恢复 SN 去向的界面保存（V2.15.19 加过、V2.15.20 删掉改纯配置变量）：
+            // 下拉 → sn.target（Plc/Mes 二选一），地址框 → sn.mesUrl。
+            // 写盘与热生效由上层（MainForm.OpenSettings → ApplyRuntimeConfig）统一处理：
+            // 热更会重建协调器与 MES 服务，故改完保存即生效、无需重启软件。
+            if (_cfg.Sn == null) _cfg.Sn = new SnRouteConfig();
+            _cfg.Sn.Target = SnTargetIndexToValue(cmbSnTarget.SelectedIndex);
+            _cfg.Sn.MesUrl = txtMesUrl.Text.Trim();
             // 固定产品型号（V2.7 协议）：保存后每次扫码上位机把型号写入 PLC 40007~40011；
             // V2.8：型号同时决定"点位→相机程序号"查哪张表。
             // V2.14.24：设置页已删"产品型号"下拉，_currentModel = 打开时主界面标题栏选中值（或

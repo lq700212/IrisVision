@@ -6,7 +6,7 @@
 它派两台基恩士相机切程序开拍，每张图一个 OK/NG 徽标落进大屏窗口矩阵，
 判定立刻写回 PLC 放行，图片按 SN 全量归档。**
 
-![version](https://img.shields.io/badge/version-V2.17.1-blue)
+![version](https://img.shields.io/badge/version-V2.17.3-blue)
 ![framework](https://img.shields.io/badge/-.NET%20Framework%204.7.2%20WinForms-5C2D91?logo=dotnet)
 ![language](https://img.shields.io/badge/language-C%23%207.3-239120?logo=csharp)
 ![platform](https://img.shields.io/badge/platform-Windows-0078D6?logo=windows)
@@ -123,7 +123,7 @@ PLC 写 40001=1（扫码请求）
 │   PlcService              Modbus TCP 从站（请求/结果握手）         │
 │   KeyenceIV4Camera        相机 TCP 触发 + 读判定 + FTP 取图         │
 │   ScannerTcp/SerialService 扫码枪 TCP/串口，连上发 LON + 收码       │
-│   MesService              扫码 SN 后台上传 MES（可选，默认开）       │
+│   MesService              扫码 SN 后台上传 MES（可选，默认关）       │
 ├───────────────────────────────────────────────────────────────┤
 │ 存储    Utils/ Models/                                          │
 │   ConfigStore             appconfig.json 读写 + 旧配置自动补齐     │
@@ -194,7 +194,7 @@ appconfig.json 顶层结构
 ├── display{}         显示矩阵行列/自适应开关/OK NG 颜色与显隐开关
 ├── image{}           存图根目录/目录层级/保留天数/时间戳开关
 ├── scanners[]        扫码枪表（TCP 与串口各自独立成行）
-├── sn{}              扫码 SN 去向（二选一：Mes 默认 / Plc，纯配置变量无界面）
+├── sn{}              扫码 SN 去向（二选一：Plc 默认 / Mes，纯配置变量无界面）
 └── security{}        管理员 + 开发者账号
 ```
 
@@ -249,7 +249,7 @@ modelStationPrograms:
 | 40005 / 40006 | 上位机→PLC | 上/下相机结果 | 1=OK、2=NG、**3=点位禁用跳过** |
 | 40007 | 上位机→PLC | 型号序号 | 查 `plc.modelIndexes`，默认 Z121=1、U171=2 |
 | 40008~40012 | 上位机→PLC | 型号 ASCII 字符串 | 每寄存器 2 字符、高字节在前、最多 10 字符 |
-| 40013~40024 | 上位机→PLC | 扫码 SN 序列号 | ASCII 编码同型号字符串（24 字符）；扫码 OK/人工补录=本件 SN，失败/超时/上电=全 0；PLC 在读到 40004=1 后读取。写不写本区受 `sn.target` 控制（Mes 目标时不写，见下节） |
+| 40013~40024 | 上位机→PLC | 扫码 SN 序列号 | ASCII 编码同型号字符串（24 字符）；扫码 OK/人工补录=本件 SN，失败/超时/上电=全 0；PLC 在读到 40004=1 后读取。写不写本区受 `sn.target` 控制（**默认 Plc=写**；Mes 目标时不写，见下节） |
 
 关键字段：`ipAddress`（监听 IP，`0.0.0.0`=所有网卡）、`port`（502）、`unitId`（1，需与 PLC 主站一致）、
 `scanRequestAddress`/`scanResultAddress`（默认 1/4）、`productModelIndexAddress`（7）/
@@ -263,21 +263,29 @@ modelStationPrograms:
 - **相机结果"判定即写"**：判定一出马上写 40005/40006，**不等** FTP 取图归档；图缺失只影响显示和存图，判定不回退。
 - **通道释放闸门**：相机通道等"PLC 已复位请求 **且** 拍照任务完全结束"才释放，防止下一拍并发取图混图。
 
-### SN 去向（sn{}，二选一，默认传 MES）
+### SN 去向（sn{}，二选一，默认传 PLC）
 
-扫码 SN 的去向由配置变量二选一（**设置页无界面入口**，手改 `Config\appconfig.json` 后重启生效）：
+扫码 SN 的去向由配置变量二选一（**设置页有入口**：系统设置→PLC 区行尾"SN 传往"下拉 +
+显示窗口行尾"MES 地址"框；也可直接手改 `Config\appconfig.json`，保存/重启生效）：
 
 | 字段 | 默认 | 白话说明 |
 | --- | --- | --- |
-| `target` | `Mes` | `Mes`=SN 不写 PLC、后台 HTTP POST 给 MES（**默认**）；`Plc`=写 PLC SN 寄存器区（40013 起，既有流程）。非法值自动回落 `Mes` |
+| `target` | `Plc` | `Plc`=写 PLC SN 寄存器区（40013~40024，**默认**，PLC 读到 40004=1 后读本区即得本件条码）；`Mes`=SN 不写 PLC、后台 HTTP POST 给 MES。非法值自动回落 `Plc` |
 | `mesUrl` | 空 | MES 接收 SN 的完整 URL（http/https），仅 `Mes` 时生效；留空时 SN 不上传并日志 WARN（每进程一次） |
 | `mesTimeoutMs` | 3000 | MES 上传超时。上传走后台线程，**不占用 PLC 握手节拍** |
 
-- **上报内容**：HTTP POST JSON `{"sn":"…","model":"…","time":"…"}`（通用占位格式，客户 MES
-  协议定稿后只需按 `docs/MES对接说明.md` §5 调整报文，配置不变）；成功/失败只记日志不重试
-  （MES 是对账数据，PLC 流程不依赖它）。
+- **上报内容**：`Plc` 目标下 SN 写 PLC 的 `40013~40024`（ASCII，24 字符，每寄存器 2 字符高字节在前、
+  `0x00` 结束；扫码 OK/人工补录写本件 SN，失败/超时整区清 0）；`Mes` 目标下改为 HTTP POST JSON
+  `{"sn":"…","model":"…","time":"…"}`（通用占位格式，客户 MES 协议定稿后只需按
+  `docs/MES对接说明.md` §5 调整报文，配置不变）；成功/失败只记日志不重试（MES 是对账数据，
+  PLC 流程不依赖它）。
 - **握手不受影响**：无论 `target` 配什么，40004 结果 1/2 与人工补录流程完全不变；
-  `Mes`（默认）时 40013~ SN 区保持全 0。
+  `Mes` 时 40013~ SN 区保持全 0（**二者互斥**）。
+- **V2.17.3 变更**：旧默认是 `Mes` 且现场未配 `mesUrl` → SN 既没写 PLC 也没发出去（PLC 读
+  40013~40024 恒为全 0）；现默认改回 `Plc`，不做任何配置即把 SN 写给 PLC。
+- **界面入口（V2.17.3 恢复）**：系统设置窗体（管理员登录后可进）→ PLC 区行尾"SN 传往"下拉
+  （`写 PLC 寄存器` / `上传 MES`）、显示窗口行尾"MES 地址"框。选【写 PLC 寄存器】时地址框
+  自动置灰（二者互斥）；点【保存】即写盘并热生效（协调器与 MES 服务重建，**无需重启**）。
 
 ### 界面语言与主题（language / theme）
 

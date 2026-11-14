@@ -12,7 +12,8 @@ namespace IrisVision.Views
     /// 【重要】整体顺序请参考 SettingsForm.cs 类注释里的 ASCII 布局图。
     ///   ┌──────────────────────────────────────────────────────────┐
     ///   │ PLC IP: [txtPlcIp] 端口:[nudPlcPort] [btnModelConfig 产品型号配置…] │
-    ///   │ 显示窗口行:[nudRows] 列:[nudCols] [√chkAutoFit]          │
+    ///   │                                   SN 传往:[cmbSnTarget▾]（V2.17.3）  │
+    ///   │ 显示窗口行:[nudRows] 列:[nudCols] [√chkAutoFit] MES 地址:[txtMesUrl] │
     ///   │ 图片保存根目录: [txtSaveDir]                               │
     ///   │ 目录结构: [btnEditDirs 配置目录结构…]                     │
     ///   │    （上下各留 12px 空隙，避免与文件名模板行挤在一起）     │
@@ -44,9 +45,11 @@ namespace IrisVision.Views
     ///   - V2.14.14 产品型号配置（btnModelConfig）：弹出 ModelIndexEditForm 表格维护"型号↔PLC序号"
     ///     （40007）映射，取代 V2.14.13 的"型号序号"框 nudModelIndex。确定写回 plc.modelIndexes，
     ///     取消关闭不落盘；前几行预载当前已有型号与序号。
-    ///   - V2.15.19 曾在设置页摆"SN 传往"下拉 + "MES 地址"框，V2.15.20 起删除——SN 去向
-    ///     （默认传 MES）改为纯配置变量控制（appconfig.json 的 sn 段，二选一 Mes/Plc），
-    ///     无界面入口，对接说明见 docs/MES对接说明.md。
+    ///   - V2.15.19 曾在设置页摆"SN 传往"下拉 + "MES 地址"框，V2.15.20 起删除（SN 去向改纯配置变量）；
+    ///     **V2.17.3 恢复**（现场"PLC 需要扫码信息"、sn 段无界面入口导致现场改 json 易漏改）：
+    ///     cmbSnTarget（SN 去向二选一，存 sn.target：Plc=写 PLC 40013~40024 / Mes=传 MES）
+    ///     放 PLC 区行尾、txtMesUrl（MES 接收地址，存 sn.mesUrl）放显示窗口行尾；
+    ///     选【MES 上传】时地址框才可编辑（选【PLC 寄存器】自动置灰），二者互斥。
     ///   - 控件说明不占界面：原常驻灰字标签已删除，统一改为 ToolTip 气泡。
     ///   - 控件的"显示内容"（IP/端口/行列/目录模板/相机行/扫码枪行）由 SettingsForm.cs 运行时
     ///     从 AppConfig 填充（LoadFromConfig），设计器里的值只是可视化参照。
@@ -87,6 +90,10 @@ namespace IrisVision.Views
             this.lblPlcPort = new System.Windows.Forms.Label();
             this.nudPlcPort = new System.Windows.Forms.NumericUpDown();
             this.btnModelConfig = new System.Windows.Forms.Button();
+            this.lblSnTarget = new System.Windows.Forms.Label();
+            this.cmbSnTarget = new System.Windows.Forms.ComboBox();
+            this.lblMesUrl = new System.Windows.Forms.Label();
+            this.txtMesUrl = new System.Windows.Forms.TextBox();
             this.lblRows = new System.Windows.Forms.Label();
             this.nudRows = new System.Windows.Forms.NumericUpDown();
             this.lblCols = new System.Windows.Forms.Label();
@@ -192,6 +199,50 @@ namespace IrisVision.Views
             this.tip.SetToolTip(this.btnModelConfig, "打开【产品型号配置】对话框（V2.14.14）：用表格维护\"型号名称 ↔ PLC 序号(40007)\"映射。\r\n表格两列：序号、型号名称；前几行默认预载当前已有型" +
         "号与序号，可增删改。\r\n【确定】把当前对应关系保存到配置（重启后自动加载），【取消】关闭不保存。\r\n现场默认 Z121=1、U171=2；每次扫码上位机先写 4" +
         "0007=本序号，再写 40008~40012=型号 ASCII 字符串。");
+            //
+            // lblSnTarget（V2.17.3 恢复：SN 去向下拉，放在 PLC 区行尾）
+            //
+            this.lblSnTarget.AutoSize = true;
+            this.lblSnTarget.Location = new System.Drawing.Point(620, 21);
+            this.lblSnTarget.Name = "lblSnTarget";
+            this.lblSnTarget.Size = new System.Drawing.Size(70, 20);
+            this.lblSnTarget.TabIndex = 40;
+            this.lblSnTarget.Text = "SN 传往:";
+            //
+            // cmbSnTarget（V2.17.3 恢复：SN 去向二选一，存 sn.target）
+            //  下拉项文案由 SettingsForm.ApplyLanguage 双语刷新（改 Items 会重置选中项，
+            //  刷新时需先记住索引再恢复——见 ApplyLanguage 里的处理）。
+            //
+            this.cmbSnTarget.DropDownStyle = System.Windows.Forms.ComboBoxStyle.DropDownList;
+            this.cmbSnTarget.FormattingEnabled = true;
+            this.cmbSnTarget.Items.AddRange(new object[] {
+            "写 PLC 寄存器",
+            "上传 MES"});
+            this.cmbSnTarget.Location = new System.Drawing.Point(690, 17);
+            this.cmbSnTarget.Name = "cmbSnTarget";
+            this.cmbSnTarget.Size = new System.Drawing.Size(190, 28);
+            this.cmbSnTarget.TabIndex = 41;
+            this.tip.SetToolTip(this.cmbSnTarget, "扫码 SN 序列号的去向（V2.17.3，配 appconfig.json 的 sn.target）：\r\n【写 PLC 寄存器】SN 写进 PLC 的 SN 区（协议 40013~40024，24 字符 ASCII，高字节在前、0x00 结束）——PLC 读" +
+        "到扫码结果 40004=1 后读本区即得本件条码；\r\n【上传 MES】SN 不写 PLC 区（该区保持全 0），改为后台 HTTP POST 给 MES（地址见下方输入框）；\r\n二者互斥、只能选一个。" +
+        "\r\n无论选哪项，扫码结果 40004 的 1/2 握手与人工补录流程都不变。保存后热生效。");
+            //
+            // lblMesUrl（V2.17.3 恢复：MES 地址标签，放在显示窗口行尾）
+            //
+            this.lblMesUrl.AutoSize = true;
+            this.lblMesUrl.Location = new System.Drawing.Point(520, 63);
+            this.lblMesUrl.Name = "lblMesUrl";
+            this.lblMesUrl.Size = new System.Drawing.Size(74, 20);
+            this.lblMesUrl.TabIndex = 42;
+            this.lblMesUrl.Text = "MES 地址:";
+            //
+            // txtMesUrl（V2.17.3 恢复：MES 接收地址，选【MES 上传】时才生效）
+            //
+            this.txtMesUrl.Location = new System.Drawing.Point(600, 60);
+            this.txtMesUrl.Name = "txtMesUrl";
+            this.txtMesUrl.Size = new System.Drawing.Size(290, 25);
+            this.txtMesUrl.TabIndex = 43;
+            this.tip.SetToolTip(this.txtMesUrl, "MES 接收 SN 的完整地址（http/https），SN 以 HTTP POST JSON（sn/型号/时间）提交。\r\n仅\"SN 传往\"选【上传 MES】时生效；" +
+        "选【写 PLC 寄存器】时本框自动置灰。\r\n留空时 SN 不上传并在日志 WARN 提示（每进程一次）。\r\n客户 MES 协议定稿后由开发者调整报文格式，本地址即客户提供的接口 URL。");
             this.btnModelConfig.UseVisualStyleBackColor = true;
             // 
             // lblRows
@@ -631,6 +682,10 @@ namespace IrisVision.Views
             this.pnlScroll.Controls.Add(this.nudPlcPort);
             this.pnlScroll.Controls.Add(this.lblPlcPort);
             this.pnlScroll.Controls.Add(this.btnModelConfig);
+            this.pnlScroll.Controls.Add(this.cmbSnTarget);
+            this.pnlScroll.Controls.Add(this.lblSnTarget);
+            this.pnlScroll.Controls.Add(this.txtMesUrl);
+            this.pnlScroll.Controls.Add(this.lblMesUrl);
             this.pnlScroll.Controls.Add(this.txtPlcIp);
             this.pnlScroll.Controls.Add(this.lblPlcIp);
             this.pnlScroll.Dock = System.Windows.Forms.DockStyle.Fill;
@@ -694,6 +749,13 @@ namespace IrisVision.Views
         private Label lblPlcPort;
         private NumericUpDown nudPlcPort;
         private Button btnModelConfig;
+        // V2.17.3 恢复（V2.15.19 加过、V2.15.20 删除、V2.17.3 因现场"PLC 要扫码信息"再恢复）：
+        // SN 去向下拉（存 sn.target，Plc/Mes 二选一）与 MES 接收地址框（存 sn.mesUrl）。
+        // 放 PLC 区行尾（SN 写 PLC 的 40013~40024，属 PLC 通讯一部分）+ 显示窗口行尾。
+        private Label lblSnTarget;
+        private ComboBox cmbSnTarget;
+        private Label lblMesUrl;
+        private TextBox txtMesUrl;
         private Label lblRows;
         private NumericUpDown nudRows;
         private Label lblCols;

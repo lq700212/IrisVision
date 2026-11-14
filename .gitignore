@@ -33,3 +33,6 @@ packages/
 
 # ZCode 本地状态（会话计划/临时文件，不入库）
 .zcode/
+
+# CodeGraph 代码索引（本地生成的索引产物，不入库）
+.codegraph/
