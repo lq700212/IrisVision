@@ -67,6 +67,11 @@
       <HintPath>libs\NModbus.dll</HintPath>
       <!-- NuGet: NModbus 3.0.83（git 2023 fork，命名空间 NModbus，工厂方法 CreateMaster） -->
     </Reference>
+    <!-- S7-300 中转（V2.18.0）：西门子 S7 协议，写 DB1 给 MES 读；libs 离线引用（同 NModbus 策略） -->
+    <Reference Include="S7.Net">
+      <HintPath>libs\S7.Net.dll</HintPath>
+      <!-- NuGet: S7netplus 0.12.0（net452 目标，无外部依赖，离线可编译） -->
+    </Reference>
   </ItemGroup>
   <ItemGroup>
     <Compile Include="Program.cs" />
@@ -136,6 +141,13 @@
     <Compile Include="Views\ModelIndexEditForm.Designer.cs">
       <DependentUpon>ModelIndexEditForm.cs</DependentUpon>
     </Compile>
+    <!-- S7RelayConfigForm：S7-300 / MES 中转配置对话框（V2.18.0，编辑 s7Relay 段：IP/Rack/Slot/DB/偏移/周期） -->
+    <Compile Include="Views\S7RelayConfigForm.cs">
+      <SubType>Form</SubType>
+    </Compile>
+    <Compile Include="Views\S7RelayConfigForm.Designer.cs">
+      <DependentUpon>S7RelayConfigForm.cs</DependentUpon>
+    </Compile>
     <Compile Include="Controls\CameraDisplayControl.cs">
       <SubType>UserControl</SubType>
     </Compile>
@@ -151,6 +163,8 @@
     <Compile Include="Services\ScannerTcpService.cs" />
     <Compile Include="Services\ProductionCoordinator.cs" />
     <Compile Include="Services\MesService.cs" />
+    <!-- S7-300 / MES 中转（V2.18.0）：SN/判定/心跳按固定偏移写进 S7-300 的 DB1，MES 只读 DB1 -->
+    <Compile Include="Services\S7RelayService.cs" />
     <Compile Include="Services\ConnectionMonitor.cs" />
     <!-- 软件授权（V2.17.0，与 AgingTestSystem/HJVision 同源同口径，同一套激活工具/脚本通用） -->
     <Compile Include="Services\SoftwareActivation.cs" />

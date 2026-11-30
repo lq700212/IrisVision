@@ -68,6 +68,7 @@ namespace IrisVision.Views
         private ProductionCoordinator _coordinator;
         private ConnectionMonitor _monitor;
         private MesService _mes;                    // MES 上传服务（V2.15.19）：sn.target=Mes 时扫码 SN 经它后台 HTTP 上传；归主窗体所有
+        private S7RelayService _s7Relay;            // S7-300 中转服务（V2.18.0）：SN/判定写 S7 的 DB1 给 MES 读；归主窗体所有
         private List<IScanner> _scanners = new List<IScanner>();   // 扫码枪列表（多台各一个实例，V1.8.1 起支持多台；串口/基恩士 TCP 无协议按各自 Mode 二选一）
         private Label[] _lblCamStatuses;            // 每台相机一个连接指示灯（≤2台模式，按相机下标对齐）
         private ComboBox _cmbCamOverview;           // 相机下拉列表（≥3台模式）：下拉查看每台名字+状态圆点
@@ -188,10 +189,18 @@ namespace IrisVision.Views
             // 与 PlcService 同级归主窗体所有：热更/关窗 Dispose（见 FormClosing/ApplyRuntimeConfig），
             // 切型号只重建协调器、本服务复用同一实例。
             _mes = new MesService(_config.Sn);
-            // 协调器构造尾部两个新参数：SN 去向配置 + MES 服务（分流收口见 DeliverSerialNumber）
+            // V2.18.0：S7-300 / MES 中转服务（s7Relay 段配置）——本件 SN 与判定写进 S7-300 的 DB1，
+            // 客户 MES 只读 DB1（MES 点表不改）。这是现场"MES 拿数据"的正式通路，
+            // 与上面的 sn.target（汇川 SN 区/MES HTTP）互不干扰。Enabled=false 时不建连不刷日志。
+            // 与 PlcService/MesService 同级归主窗体所有：热更/关窗 Dispose（见 FormClosing/ApplyRuntimeConfig），
+            // 切型号只重建协调器、本服务复用同一实例。
+            _s7Relay = new S7RelayService(_config.S7Relay);
+            _s7Relay.Start();
+            // 协调器构造尾部参数：SN 去向配置 + MES 服务 + S7 中转服务
+            // （SN 分流收口见 DeliverSerialNumber，判定中转见 DoCameraShot 的判定即写处）
             _coordinator = new ProductionCoordinator(_plc, _cameras, cams, _imageStore,
                 _config.Display.WindowEnabled, _config.ProductModel, _config.Display.WindowPointMaps,
-                WindowCount(), _config.Sn, _mes);
+                WindowCount(), _config.Sn, _mes, _s7Relay);
 
             // 连接健康监控：后台心跳 + 断连自动重连 + 边沿日志（不影响任何 UI 刷新）
             _monitor = new ConnectionMonitor(_plc, _cameras);
@@ -851,7 +860,7 @@ namespace IrisVision.Views
             _coordinator = new ProductionCoordinator(_plc, _cameras,
                 _config.Cameras ?? new List<CameraConfig>(), _imageStore,
                 _config.Display.WindowEnabled, _config.ProductModel, _config.Display.WindowPointMaps,
-                WindowCount(), _config.Sn, _mes);   // V2.15.19：切型号只重建协调器，_mes 复用同一实例
+                WindowCount(), _config.Sn, _mes, _s7Relay);   // V2.15.19/V2.18.0：切型号只重建协调器，_mes/_s7Relay 复用同一实例
             _coordinator.AttachScanners(_scanners);
             _coordinator.LatestSerialNumber = serial;
             SubscribeCoordinatorEvents();
@@ -1195,6 +1204,9 @@ namespace IrisVision.Views
                 // V2.15.19：MES 上传服务归主窗体所有，关闭时显式释放（协调器不代关）
                 try { _mes?.Dispose(); }
                 catch (Exception ex) { LogHelper.Warn("关闭：MES 服务释放异常 " + ex.Message); }
+                // V2.18.0：S7-300 中转服务归主窗体所有，关闭时显式释放（停定时器 + 关连接）
+                try { _s7Relay?.Dispose(); }
+                catch (Exception ex) { LogHelper.Warn("关闭：S7 中转服务释放异常 " + ex.Message); }
                 foreach (var sc in _scanners)
                 {
                     try { sc?.Dispose(); }
@@ -1771,6 +1783,9 @@ namespace IrisVision.Views
             // V2.15.19：MES 服务随热更重建（BuildServices 用新 sn 段配置 new 新实例），旧实例先释放
             try { _mes?.Dispose(); }
             catch (Exception ex) { LogHelper.Warn("热更：MES 服务释放异常 " + ex.Message); }
+            // V2.18.0：S7 中转服务随热更重建（BuildServices 用新 s7Relay 段配置 new 新实例），旧实例先释放
+            try { _s7Relay?.Dispose(); }
+            catch (Exception ex) { LogHelper.Warn("热更：S7 中转服务释放异常 " + ex.Message); }
             foreach (var sc in _scanners)
             { try { sc?.Dispose(); } catch (Exception ex) { LogHelper.Warn("热更：扫码枪释放异常 " + ex.Message); } }
             foreach (var cam in _cameras ?? new List<KeyenceIV4Camera>())

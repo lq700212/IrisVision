@@ -109,11 +109,25 @@ namespace IrisVision.Utils
             // V2.16.2：界面主题兜底——非法值一律回落浅色（与历史外观一致，json 手改脏也不崩）。
             cfg.Theme = AppTheme.Normalize(cfg.Theme);
             // V2.15.19：SN 去向配置兜底——sn 段缺失 new 出默认实例，
-            // V2.17.3 起 Target 默认 "Plc"（SN 写 PLC 的 40013~40024 区；现场 PLC 要扫码信息，
-            // 旧默认 "Mes" + mesUrl 为空 = SN 哪儿也没去、PLC 永远读到全 0），
-            // Target 脏值经 Normalize 归一（非法值回落默认 "Plc"，绝不因手改 json 让扫码主流程走偏）。
+            // V2.18.0 起 Target 默认 "Off"（不写汇川 PLC 的 40013~40024 区：现场 SN 改由 S7-300
+            // 中转交给 MES，用户明确要求去掉"向汇川 PLC 写 SN"的逻辑；写 PLC 的代码保留、
+            // 把 sn.target 显式配成 "Plc" 即可恢复），
+            // Target 脏值经 Normalize 归一（非法值回落默认 "Off"，绝不因手改 json 让扫码主流程走偏）。
             if (cfg.Sn == null) cfg.Sn = new Models.SnRouteConfig();
             cfg.Sn.Target = Models.SerialNumberTargets.Normalize(cfg.Sn.Target);
+
+            // V2.18.0：S7-300 中转配置兜底——s7Relay 段缺失 new 出默认实例（现场地址/偏移见
+            // docs/S7-300_MES中转_上位机二次开发指南.md）。空 IP 视为"未配置"直接关掉，
+            // 防现场误删 IP 后每 200ms 刷一条"连不上"日志；其余字段的非法值（0/负数）在
+            // S7RelayService 内做钳制，不在这里改（保持配置原样，便于现场排查）。
+            if (cfg.S7Relay == null) cfg.S7Relay = new Models.S7RelayConfig();
+            if (string.IsNullOrWhiteSpace(cfg.S7Relay.IpAddress)) cfg.S7Relay.Enabled = false;
+            // V2.18.1：结果发送粒度归一（空/非法值回落 Aggregate=整件汇总），防手改 json 写错
+            // 导致"一个工件往 MES 发一堆分点位记录"或"永远不结算"。
+            cfg.S7Relay.ResultMode = Models.S7ResultModes.Normalize(cfg.S7Relay.ResultMode);
+            // 空闲超时兜底值钳制：小于 500ms 会让"相邻点位间隔"误触发提前结算，填 0 更会让
+            // 每轮都判超时（等于每拍都发一条，Aggregate 语义失效）。
+            if (cfg.S7Relay.AggregateIdleMs < 500) cfg.S7Relay.AggregateIdleMs = 3000;
 
             // V2.13.4：相机配置升级——补 CameraId（旧配置无此字段=0 → 按行序）与 PLC 通道地址
             // （旧配置 plcRequestAddress=0 曾是"按相机序号自动"，V2.13.4 起改为显式配置，这里把

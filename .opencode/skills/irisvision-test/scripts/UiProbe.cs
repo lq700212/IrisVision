@@ -89,9 +89,9 @@ internal static class UiProbe
         Console.WriteLine();
         Console.WriteLine("── ⑥ 设置窗体 SN 去向：下拉↔配置映射 + MES 地址联动置灰 + 保存写回 ──");
 
-        // ① 默认配置（target 缺省=V2.17.3 起默认 Plc）→ 下拉选第 0 项、MES 地址框置灰
+        // ① 默认配置（target 缺省=V2.18.0 起默认 Off）→ 下拉选第 0 项、MES 地址框置灰
         var cfg1 = new AppConfig();
-        cfg1.Sn = new SnRouteConfig();          // Target 默认 Plc
+        cfg1.Sn = new SnRouteConfig();          // Target 默认 Off
         cfg1.Sn.MesUrl = "";
         using (var f1 = new SettingsForm(cfg1, "U171"))
         {
@@ -105,16 +105,23 @@ internal static class UiProbe
                 var txt = (TextBox)f1.Controls.Find("txtMesUrl", true)[0];
                 var lbl = (Label)f1.Controls.Find("lblMesUrl", true)[0];
 
-                Eq("下拉项数=2（Plc/Mes 二选一）", 2, cmb.Items.Count);
-                Eq("默认 target=Plc → 下拉选中第0项", 0, cmb.SelectedIndex);
-                Check("选 Plc 时 MES 地址框置灰", !txt.Enabled && !lbl.Enabled);
+                Eq("下拉项数=3（Off/Plc/Mes 三选一）", 3, cmb.Items.Count);
+                Eq("默认 target=Off → 下拉选中第0项", 0, cmb.SelectedIndex);
+                Check("选 Off 时 MES 地址框置灰", !txt.Enabled && !lbl.Enabled);
 
                 // 切到【上传 MES】→ 地址框解禁（联动生效）
-                cmb.SelectedIndex = 1;
+                cmb.SelectedIndex = 2;
                 Application.DoEvents();
                 Check("切到 Mes 后 MES 地址框解禁", txt.Enabled && lbl.Enabled);
 
+                // 切到【写 PLC 寄存器】→ 地址框重新置灰
+                cmb.SelectedIndex = 1;
+                Application.DoEvents();
+                Check("切到 Plc 后 MES 地址框置灰", !txt.Enabled && !lbl.Enabled);
+
                 // 填地址 → 调 OnSave（私有）→ 断言写回配置
+                cmb.SelectedIndex = 2;
+                Application.DoEvents();
                 txt.Text = "http://19.87.6.50:8080/api/sn";
                 f1.GetType().GetMethod("OnSave", BindingFlags.NonPublic | BindingFlags.Instance)
                     .Invoke(f1, new object[] { null, EventArgs.Empty });
@@ -124,7 +131,7 @@ internal static class UiProbe
             finally { f1.Close(); }
         }
 
-        // ② 配置为 Mes → 打开即选中第 1 项、地址框有值且可编辑
+        // ② 配置为 Mes → 打开即选中第 2 项、地址框有值且可编辑
         var cfg2 = new AppConfig();
         cfg2.Sn = new SnRouteConfig { Target = "Mes", MesUrl = "http://x/api/sn" };
         using (var f2 = new SettingsForm(cfg2, "U171"))
@@ -137,14 +144,14 @@ internal static class UiProbe
             {
                 var cmb = (ComboBox)f2.Controls.Find("cmbSnTarget", true)[0];
                 var txt = (TextBox)f2.Controls.Find("txtMesUrl", true)[0];
-                Eq("target=Mes → 下拉选中第1项", 1, cmb.SelectedIndex);
+                Eq("target=Mes → 下拉选中第2项", 2, cmb.SelectedIndex);
                 Eq("MES 地址回填", "http://x/api/sn", txt.Text);
                 Check("选 Mes 时地址框可编辑", txt.Enabled);
             }
             finally { f2.Close(); }
         }
 
-        // ③ 脏值/空值 → 兜底落到 Plc（第0项），且保存后写回规范值 Plc
+        // ③ 脏值/空值 → 兜底落到 Off（第0项），且保存后写回规范值 Off
         var cfg3 = new AppConfig();
         cfg3.Sn = new SnRouteConfig { Target = "bogus" };
         using (var f3 = new SettingsForm(cfg3, "U171"))
@@ -156,12 +163,62 @@ internal static class UiProbe
             try
             {
                 var cmb = (ComboBox)f3.Controls.Find("cmbSnTarget", true)[0];
-                Eq("脏 target → 下拉兜底第0项(Plc)", 0, cmb.SelectedIndex);
+                Eq("脏 target → 下拉兜底第0项(Off)", 0, cmb.SelectedIndex);
                 f3.GetType().GetMethod("OnSave", BindingFlags.NonPublic | BindingFlags.Instance)
                     .Invoke(f3, new object[] { null, EventArgs.Empty });
-                Eq("脏 target 保存后归一为 Plc", "Plc", cfg3.Sn.Target);
+                Eq("脏 target 保存后归一为 Off", "Off", cfg3.Sn.Target);
             }
             finally { f3.Close(); }
+        }
+
+        // ④ V2.18.0：S7 中转配置按钮存在且可打开弹窗（纯构造，不 Show）
+        var cfg4 = new AppConfig();
+        using (var f4 = new SettingsForm(cfg4, "U171"))
+        {
+            f4.StartPosition = FormStartPosition.Manual;
+            f4.Location = new Point(-3000, -3000);
+            f4.Show();
+            Application.DoEvents();
+            try
+            {
+                var btn = f4.Controls.Find("btnS7Config", true).FirstOrDefault() as Button;
+                Check("设置页存在【S7 中转配置…】按钮", btn != null);
+                if (btn != null)
+                    Check("S7 按钮文字含 S7", btn.Text.Contains("S7"));
+
+                // 弹窗只构造不 Show（避免模态阻塞用例集），验预载值正确
+                using (var dlg = new S7RelayConfigForm(cfg4.S7Relay))
+                {
+                    var txtIp = dlg.Controls.Find("txtIp", true).FirstOrDefault() as TextBox;
+                    var nudSlot = dlg.Controls.Find("nudSlot", true).FirstOrDefault() as NumericUpDown;
+                    var nudHb = dlg.Controls.Find("nudHbOffset", true).FirstOrDefault() as NumericUpDown;
+                    Check("S7 弹窗预载 IP=19.87.6.50", txtIp != null && txtIp.Text == "19.87.6.50");
+                    Eq("S7 弹窗预载 Slot=2", 2, nudSlot == null ? -1 : (int)nudSlot.Value);
+                    Eq("S7 弹窗预载心跳偏移=8400", 8400, nudHb == null ? -1 : (int)nudHb.Value);
+
+                    // V2.18.1 结果发送粒度：默认必须选中"整件汇总"（索引 0），
+                    // 且下拉必须有 2 项——否则 OnOk 的索引映射会错位成 PerStation。
+                    var cmbMode = dlg.Controls.Find("cmbResultMode", true).FirstOrDefault() as ComboBox;
+                    var nudIdle = dlg.Controls.Find("nudAggregateIdle", true).FirstOrDefault() as NumericUpDown;
+                    Check("S7 弹窗存在【结果发送】下拉", cmbMode != null);
+                    Eq("结果发送下拉有 2 项", 2, cmbMode == null ? -1 : cmbMode.Items.Count);
+                    Eq("默认选中【整件汇总】(索引0)", 0, cmbMode == null ? -1 : cmbMode.SelectedIndex);
+                    Eq("S7 弹窗预载整件空闲超时=3000", 3000, nudIdle == null ? -1 : (int)nudIdle.Value);
+                }
+
+                // 预载 PerStation 时下拉应落到索引 1（验证加载映射方向）
+                var cfgPer = new AppConfig();
+                cfgPer.S7Relay.ResultMode = S7ResultModes.PerStation;
+                cfgPer.S7Relay.AggregateIdleMs = 6000;
+                using (var dlg2 = new S7RelayConfigForm(cfgPer.S7Relay))
+                {
+                    var cmbMode2 = dlg2.Controls.Find("cmbResultMode", true).FirstOrDefault() as ComboBox;
+                    var nudIdle2 = dlg2.Controls.Find("nudAggregateIdle", true).FirstOrDefault() as NumericUpDown;
+                    Eq("PerStation 预载 → 下拉索引 1", 1, cmbMode2 == null ? -1 : cmbMode2.SelectedIndex);
+                    Eq("预载整件空闲超时=6000", 6000, nudIdle2 == null ? -1 : (int)nudIdle2.Value);
+                }
+            }
+            finally { f4.Close(); }
         }
     }
 

@@ -1,5 +1,176 @@
 # 版本改动记录
 
+## V2.18.1（2026-12-01）S7 结果发送粒度可配（整件汇总 / 分点位）+ 修"新条码带旧判定"缺陷
+
+> 现场提出：一台相机有多个拍照点位（U171 上 20 + 下 4），上位机是"拍一个点位出一个 OK/NG"，
+> 而 **MES 点表里 Result 只有一个 Word（W4214），没有"第 N 个点位"的维度**——那"一个工件
+> 该往 MES 发几条"就必须由现场按 MES 的统计口径决定，不能写死。故做成配置项
+> `s7Relay.resultMode` 二选一，设置页【S7 中转配置…】弹窗里有下拉可直接选。
+> 同时修掉 V2.18.0 的一个缺陷：**新件扫码时会把"上一件的旧判定"当成新件结果发给 MES**。
+
+### 改动范围
+
+- **新增配置项 `s7Relay.resultMode`**（`Models/AppConfig.cs` 的 `S7RelayConfig.ResultMode`，
+  取值收口在新增的 `S7ResultModes` 类）：
+  - `Aggregate`（**默认**）：**整件汇总**——所有点位拍完后只发 **一条**，任一点位 NG 则整件 NG
+    （**NG 优先**，后续 OK 绝不抹掉前面的 NG）。MES 看到"一件产品一条记录"，良率统计准确。
+  - `PerStation`：**分点位**——每个点位判定后立即发一条（同 SN 多条、后写覆盖前写），
+    保持 V2.18.0 的原有行为。
+  - 空/非法值由 `S7ResultModes.Normalize` 一律归一成 `Aggregate`（json 手改脏值不会让流程走偏）。
+- **新增配置项 `s7Relay.aggregateIdleMs`**（默认 3000，仅 Aggregate 生效）：整件空闲超时兜底。
+  PLC 未必每个点位都发请求（点位被禁用、操作员中断、某点位失败后停线），光靠"凑满点位数"
+  可能永远等不到；距最后一个点位结果超过本值仍无新点位，就按已攒到的结果结算（NG 优先仍成立），
+  **保证 MES 一定能收到本件数据**。小于 500 由 `ApplyDefaults` 钳回 3000。
+- **`S7RelayService` 新增 `BeginPiece(int stationCount)`**：协调器每轮扫码请求到达时调用，
+  重置整件汇总状态（`_aggNg/_aggShot/_aggTarget/_result`）并置 `_resultReady=false`。
+  **这是修缺陷的关键**——详见下方"为什么必须这么做"。
+- **`S7RelayService.SetResult` 按 `ResultMode` 分两种语义**：PerStation 立即写 `_result` 并置
+  `_resultReady`；Aggregate 只累加统计（`_aggShot+1`、出现 NG 置 `_aggNg`），凑满 `_aggTarget`
+  才结算成 1/2。异常值（非 1）一律按 NG 归一，绝不把脏值当 OK。
+- **`S7RelayService.WriteCycle` 新增两道保护**：
+  ① `resultReady==false` 时**不写 Result**（新件刚开始判定还没出，写出去就是"新条码 + 0/旧判定"脏数据）；
+  ② 每轮先跑 `TrySettleAggregateByTimeout()` 做空闲超时兜底结算。
+- **`FullRewriteNoLock`（重连后全量重写）同步收紧**：判定未出时不写 Result，
+  避免把 DB1 里"上一件已发出去的结果"覆盖成 0 导致 MES 误判。
+- **`ProductionCoordinator` 新增 `CountActiveStations()`** 并在 `BeginScanChannel` 里调
+  `_s7.BeginPiece(CountActiveStations())`。点位数口径 = 当前型号窗口↔点位映射里
+  **"有点位且窗口启用"的条目数**——空窗口/禁用点位不会拍，算进分母会导致永远凑不满、
+  本件结果永远发不出去；映射表异常时回退 `DisplayConfig.WindowCountFor`，且至少为 1。
+- **`S7RelayConfigForm` 弹窗新增两个控件**：【结果发送】下拉（整件汇总 / 分点位）+
+  【整件空闲超时(ms)】数字框（选分点位时自动置灰，防现场以为它也管分点位模式）；
+  窗体高度 470→510。编辑副本/取消不影响原配置的纪律不变。
+- **`ConfigStore.ApplyDefaults`** 补 `resultMode` 归一与 `aggregateIdleMs` 钳制。
+
+### 为什么必须修"新条码带旧判定"（V2.18.0 缺陷）
+
+V2.18.0 里 `SetSerialNumber` 只更新 `_serial`，**不动 `_result`**。新件扫码时 SN 变了、
+`_result` 还是**上一件**的 1/2，后台线程的 `HasPendingChange` 立刻判定"有变化"→ 给 MES 发一条
+**"新条码 + 上一件判定"**的错误记录。这个缺陷与点位粒度无关，两种模式都会中招；
+V2.18.1 用 `BeginPiece` 在新件开始时清 `_result`、置 `_resultReady=false` 一并根治。
+
+### 优化点
+
+- **NG 优先而非后到覆盖**：Aggregate 模式下 `_aggNg` 一旦为 true 就不再回退，
+  "第 1 个点位 NG、后面全 OK"也能正确判整件 NG（V2.18.0 的逐点位覆盖会让前面的 NG 被抹掉）。
+- **两条独立的兜底**：凑满点位数 → 立即结算；凑不满 → 空闲超时结算。二者都不依赖 PLC 发满请求，
+  MES 不会"一件都收不到"。
+- **零额外网络开销**：聚合在内存里做（`_stateLock` 保护的几个字段），
+  不增加 S7 写入次数——反而比逐点位发**减少**了写入与握手轮次（一件只写一次）。
+- **界面自解释**：下拉 ToolTip 明确写出"选分点位时 MES 只能看到最后写入的那个点位，
+  中间点位的 NG 会被后续 OK 覆盖；要逐点位留痕必须 MES 方扩展点表"——避免现场误选后查不出原因。
+
+### 测试（同步沉淀进 irisvision-test）
+
+- `TestRunner.cs` ㉓ 组新增 ⑩~⑮ 共 30 余条：默认值与归一规则、JSON 键名与往返、
+  `ApplyDefaults` 归一/钳制、**Aggregate 核心语义**（新件不发→凑满结算→NG 优先→新件清旧判定→
+  点位数未知只等超时）、**PerStation 语义**（逐点位立即出结果、异常值归一成 NG）、
+  未启用时 `BeginPiece` 不改变状态。
+- `UiProbe.cs` ④ 组新增：弹窗存在【结果发送】下拉、有 2 项、默认选中索引 0（整件汇总）、
+  预载 `PerStation` 时落到索引 1、空闲超时预载正确。
+- 全部验证通过：构建 Debug 零 error → 回归用例全通过 → UI 交互回归全通过 → 两轮冒烟通过。
+
+## V2.18.0（2026-12-01）S7-300 / MES 中转上线 + 去掉向汇川 PLC 写 SN
+
+> 现场主控 PLC 是汇川，客户 MES 只提供西门子（SIDirect / S7）和三菱驱动，**没有汇川驱动**。
+> 故增加一台 S7-300 做**协议中转站**：`汇川 → 上位机 → S7-300(DB1) → MES`。
+> 施工依据：`docs/S7-300_MES中转_上位机二次开发指南.md`（V1.3，现场已建成 DB1 并验证连接）。
+> 同时按用户明确要求**去掉"向汇川 PLC 写入 SN"的逻辑**（SN 改由 S7-300 中转交给 MES）。
+
+### 改动范围
+
+- **新增 S7 中转服务**（`IrisVision/Services/S7RelayService.cs`）：把本件 SN、判定结果、心跳
+  按固定偏移写进 S7-300 的 DB1，客户 MES 只读 DB1（MES 点表不改，仅连接 Slot 1→2）。
+  - **采集与写入解耦**（指南 6.3）：业务侧只调 `SetSerialNumber`/`SetResult` 更新内存缓存
+    （微秒级返回），后台定时线程按 `WriteIntervalMs`（默认 200ms）批量写 S7；
+    写失败只记日志、下一周期重试，**绝不影响汇川扫码/相机/握手节拍**（UI/协调器禁 IO 红线）。
+  - **单例连接 + 指数退避重连**（指南 6.1）：1s→2s→4s→8s…上限 30s；
+    连上即"全量重写一次 DB1"，把断线期间丢的状态补齐。
+  - **Boolean 写法（指南 4.2.2 最容易写错的一处）**：统一写"首字节 `0x01` + 次字节 `0x00`"，
+    **绝不写 `{0x00,0x01}`（Word=1）**——S7 是大端，Word=1 存成 `{0x00,0x01}`、首字节是 0，
+    MES 若取首字节就永远读到 False。`{0x01,0x00}` 是 Word=256（非零）+ 首字节 1，
+    "取首字节"与"取整个 Word 非零"两种判定都能过（零成本保险）。
+  - **Barcord 按 S7 String 写 22 字节**（指南 4.3/7.4）：`[0]=最大长度(固定 20)`、
+    `[1]=实际长度`、`[2..21]=ASCII`；**硬截断到 18 位**（指南 4.4：19 位起会覆盖 Result，
+    超长记 WARN 留痕）。
+  - **Result 按大端 Word 写 2 字节**（指南 7.5）：OK=1 → `{0x00,0x01}`、NG=2 → `{0x00,0x02}`，
+    与本项目汇川结果寄存器 40004/40005/40006 的 1=OK、2=NG 编码完全一致；
+    **不用 `BitConverter.GetBytes`**（小端会写反）。
+  - **Read_ready 三拍握手**（指南 5.3）：新数据先落 DB1 → 再置 Read_ready=1 → MES 读完后写
+    COMPLETE=1 → 上位机读到 COMPLETE 才清 Read_ready；另加 **15 秒超时兜底**
+    （MES 停机时强制清，防后续所有件卡在握手里）。
+  - **只读不写 MES 拥有的点位**（指南 7.3 注意 1）：`MES_heartbeat`/`COMPLETE` 由 MES 写，
+    上位机只读取，绝不覆盖（避免与 MES 打架）。
+  - **DB1 越界防御**：所有写入前校验 `offset+len ≤ 8432`（`Array[0..8431]`），越界只告警一次并跳过，
+    防配置填错导致每 200ms 抛一次 "Address out of range" 刷屏。
+- **新增配置段 `s7Relay`**（`Models/AppConfig.cs` 的 `S7RelayConfig`）：启用开关、S7 IP、
+  CPU 类型、Rack/Slot、DB 块号、连接超时、写入周期、心跳周期、条码最大长度，
+  以及 **6 个信号的字节偏移全部可配**。
+  【为什么偏移都可配】指南 4.2/8.2 明确说"MES 的 `W4200` 究竟是**字索引**（→8400）还是
+  **字节偏移**（→4200）**尚未实测**"，默认按最可能的字索引填（8400/8402/8404/8406/8408/8428）；
+  现场按 8.2 的"持续翻转法"判定后**改配置即可，不用改代码重发版本**。
+- **去掉向汇川 PLC 写 SN（用户明确要求）**：
+  - `SnRouteConfig.Target` 默认值 `Plc` → **`Off`**；`SerialNumberTargets.Normalize()` 的
+    回落值（空串/null/非法值）同样改为 `Off`，并新增 `SerialNumberTargets.Off` 常量。
+  - `DeliverSerialNumber` 按新口径分流：`Off`（默认）**既不写汇川 SN 区、也不上传 MES**
+    （汇川 SN 区保持不动）；`Plc`/`Mes` 仍保留、显式配才走——**写 PLC 的代码一行未删**，
+    现场日后若又要写汇川，改 `sn.target=Plc` 即可恢复（用户选择"保留代码，只默认不写"）。
+  - `DeliverSerialNumber` 内**无条件**调 `_s7.SetSerialNumber(serial)`：S7 中转是"MES 拿 SN"
+    的正式通路，与 `sn.target` 解耦（无论 target 是什么都写 S7）。
+  - `DoCameraShot` 的"判定即写"处**同步**调 `_s7.SetResult(code)`：与写汇川结果同一处收口，
+    避免漏发；两条通路互不影响（S7 慢/断网都不影响汇川握手）。
+- **设置页入口**：PLC 区新增【S7 中转配置…】按钮（`btnS7Config`，位置 600,139），
+  打开 `S7RelayConfigForm` 弹窗按三组编辑（连接参数 / 时间参数 / DB1 偏移）；
+  按钮悬停提示带**当前配置摘要**（一眼核对连的是哪台 S7、偏移是多少）。
+  "SN 传往"下拉由 2 项扩到 **3 项**（`不写汇川（走 S7 中转）` / `写 PLC 寄存器` / `上传 MES`），
+  索引↔配置值映射统一走 `SnTargetValueToIndex`/`SnTargetIndexToValue`（禁止各写一套）。
+- **新增弹窗** `Views/S7RelayConfigForm.cs` + `.Designer.cs`：外观对齐 LoginForm/ModelIndexEditForm
+  （蓝横幅 + 白底 + 蓝主按钮）；**编辑副本深拷贝**，取消不影响原配置（同 WindowPointForm 红线）；
+  确定前校验"启用时 IP 非空"+"条码长度 ≤18"（后者会覆盖 Result，属硬约束）。
+- **生命周期**：`S7RelayService` 归 MainForm 所有（`BuildServices` 创建 + `Start()`，
+  `FormClosing`/`ApplyRuntimeConfig` 释放），与 `PlcService`/`MesService` 同级；
+  切型号只重建协调器、本服务复用同一实例（`_s7Relay` 随协调器构造传入）。
+- **离线依赖**：`libs/S7.Net.dll`（NuGet **S7netplus 0.12.0**，net452 目标、**无外部依赖**，
+  与 NModbus/Newtonsoft 同一"拷 dll 进 libs 再引用"策略，离线可编译）；csproj 加 `<Reference>`；
+  `packages.config` 同步登记；`build-obfuscated.ps1` 补拷/补打包 `S7.Net.dll`（否则发布版缺依赖）。
+
+### 为什么这么改
+
+- **协议壁垒**：客户 MES 只有西门子/三菱驱动，汇川 PLC 无法直连 MES。加 S7-300 做缓冲区是
+  成本最低的方案——**S7-300 不参与生产控制**，上位机写它不会影响汇川设备和产线运行。
+- **为什么默认 `Off` 而不是删掉写 PLC 的代码**：用户要求"去掉向汇川 PLC 写入 SN 的逻辑"，
+  但现场若日后恢复需求，删代码就要重新开发。改默认值 = 行为上"不写"，代码仍可配置恢复，
+  风险最低（用户明确选择"保留代码，只默认不写"）。
+- **为什么偏移做成配置项**：指南 8.2 反复强调地址语义"尚未实测、不能拿旧截图当证据"。
+  写死偏移一旦实测是字节偏移，就要改代码重发版本到现场；做成配置项后现场改 json/弹窗即可。
+- **为什么 Boolean 必须按首字节写**：这是指南里唯一标注"最容易写错"的点——
+  写成 Word=1 会让 MES 心跳永远 False，且现象像"网络问题"，排查极耗时。
+
+### 验证
+
+- 构建：MSBuild Debug / Release **零 error**。
+- 回归用例：**新增 ㉓ 组 45 条**（配置默认值/JSON 键名/DB1 偏移边界/Boolean 写法/条码截断/
+  服务生命周期），⑨⑰ 两组随默认方向翻转为 `Off` 并重写断言。
+- UI 交互回归：**新增 5 条**（设置页 S7 按钮存在 + 弹窗预载 IP/Slot/心跳偏移），
+  SN 去向下拉由 2 项改 3 项、断言全部对齐。
+- `irisvision-test` skill 全绿：构建 + 回归用例 + UI 交互 + 两轮进程冒烟。
+- 混淆发布：`build-obfuscated.ps1` 全流程通过（含 S7.Net.dll 打包与启动冒烟）。
+
+### 现场落地须知
+
+- **DB1 必须是 `Array[0..8431] of Byte`（8432 字节）、下界为 0**，否则所有偏移错位（指南 4.1/4.6）。
+- **S7-300 的 Slot 必须是 2**（填 1 会报 Configuration Error；现场已实测改 2 后 MES 变 `Good`）。
+- **地址语义必须按指南 8.2 实测**：用"持续翻转法"盯 MES 的 `PLC_heartbit` 是否跟着跳；
+  若一直 0 而 Timestamp 在走，把 6 个偏移从 8400/8402/… 改成 4200/4201/…（字节偏移）再试。
+- **开工第一件事：把现场残留的 8400=111、4200=222 清零**（指南 8.2.6）——MES 正在轮询，
+  会把这些值当真实数据。
+- **条码长度必须 ≤18 位**：19 位起会覆盖 Result（指南 4.4）；现场条码若固定 19~20 位，
+  需与 MES 方协商把 Result 改到 `W4230`，不能靠上位机绕过。
+- ⚠️ **旧配置不会自动改方向**：默认值只对"没有 `sn` 段的配置"生效。
+  现场机器若 `Config\appconfig.json` 里**显式写着 `"target": "Plc"`**（V2.17.3 期间保存过的），
+  升级后**仍会继续写汇川 SN 区**——需二选一：
+  ① **界面（推荐）**：登录管理员 →【系统设置】→"SN 传往"选【不写汇川（走 S7 中转）】→【保存】（热生效免重启）；
+  ② **改配置**：把 `sn.target` 改成 `"Off"`（或整段删掉走代码默认值）→ 重启上位机。
+
 ## V2.17.3（2026-11-14）SN 传给 PLC：默认路由改回 Plc（现场"PLC 读不到扫码信息"根治）
 
 > 现场反馈"PLC 现在需要我把扫码信息传给它，之前好像是没有传"。核查后确认：写 PLC 的代码

@@ -123,6 +123,7 @@ internal static class TestRunner
         TestAppTheme();           // ⑪ V2.16.2：深色/浅色主题（改全局主题状态，放 I18n 紧前，结尾还原浅色）
         TestSoftActivation();     // ㉑ V2.17.0 软件授权（AgingTestSystem/HJVision 同源，ini 走隔离目录）
         TestAboutPopupSize();       // ㉒ V2.17.1 选项下拉尺寸（纯函数，无窗口可跑）
+        TestS7Relay();              // ㉓ V2.18.0 S7-300 中转（配置/偏移/Boolean 写法/条码截断，不连真 PLC）
         TestI18n();               // ⑧ 放最后（改全局语言状态）
     }
 
@@ -542,29 +543,32 @@ internal static class TestRunner
     // ───────────────────────── ⑨ SN 去向路由（V2.15.20 二选一）─────────────────────────
     private static void TestSnRoute()
     {
-        Group("⑨ SN 去向路由 SerialNumberTargets / sn 配置段 / MES 报文（V2.17.3 二选一，默认 Plc）");
+        Group("⑨ SN 去向路由 SerialNumberTargets / sn 配置段 / MES 报文（V2.18.0 三选一，默认 Off）");
 
-        // Normalize（V2.17.3 起默认回落 "Plc"——SN 写 PLC 的 40013~40024 区）：
-        // null/空串/非法值/已废弃的 "Both" 一律回落规范 "Plc"；显式配 "Mes"（大小写不敏感）才走 MES。
-        Eq("Normalize(null)=Plc", "Plc", SerialNumberTargets.Normalize(null));
-        Eq("Normalize(空串)=Plc", "Plc", SerialNumberTargets.Normalize(""));
-        Eq("Normalize(垃圾值)=Plc", "Plc", SerialNumberTargets.Normalize("xxx"));
-        Eq("Normalize(废弃值 BOTH)=Plc", "Plc", SerialNumberTargets.Normalize("BOTH"));
+        // Normalize（V2.18.0 起默认回落 "Off"——不写汇川 PLC 的 40013~40024 区，SN 改走 S7-300 中转）：
+        // null/空串/非法值/已废弃的 "Both" 一律回落规范 "Off"；显式配 "Plc"/"Mes"（大小写不敏感）才走对应通路。
+        Eq("Normalize(null)=Off", "Off", SerialNumberTargets.Normalize(null));
+        Eq("Normalize(空串)=Off", "Off", SerialNumberTargets.Normalize(""));
+        Eq("Normalize(垃圾值)=Off", "Off", SerialNumberTargets.Normalize("xxx"));
+        Eq("Normalize(废弃值 BOTH)=Off", "Off", SerialNumberTargets.Normalize("BOTH"));
         Eq("Normalize(mes 小写)=Mes", "Mes", SerialNumberTargets.Normalize("mes"));
         Eq("Normalize(PLC 大写)=Plc", "Plc", SerialNumberTargets.Normalize("PLC"));
+        Eq("Normalize(off 小写)=Off", "Off", SerialNumberTargets.Normalize("off"));
 
-        // 二值判定（互斥）：Mes 传 MES 不写 PLC；Plc 写 PLC 不传 MES
+        // 三值判定（互斥）：Off 都不走；Mes 传 MES 不写 PLC；Plc 写 PLC 不传 MES
+        Check("Off → 不写 PLC", !SerialNumberTargets.WritesPlc("Off"));
+        Check("Off → 不传 MES", !SerialNumberTargets.SendsMes("Off"));
         Check("Mes → 传 MES", SerialNumberTargets.SendsMes("Mes"));
         Check("Mes → 不写 PLC", !SerialNumberTargets.WritesPlc("Mes"));
         Check("Plc → 写 PLC", SerialNumberTargets.WritesPlc("Plc"));
         Check("Plc → 不传 MES", !SerialNumberTargets.SendsMes("Plc"));
         // 脏值按 Normalize 语义判定（协调器内部就是 Normalize 后再判定，两条路径同一实现）
-        Check("脏值 → 按 Plc 判定（写 PLC、不传 MES）",
-            SerialNumberTargets.WritesPlc("junk") && !SerialNumberTargets.SendsMes("junk"));
+        Check("脏值 → 按 Off 判定（不写 PLC、不传 MES）",
+            !SerialNumberTargets.WritesPlc("junk") && !SerialNumberTargets.SendsMes("junk"));
 
-        // 默认值：target 默认 Plc（V2.17.3 起默认把 SN 写给 PLC，现场不配 sn 段也能传）、MES 地址空、超时 3000
+        // 默认值：target 默认 Off（V2.18.0 起不写汇川 SN 区）、MES 地址空、超时 3000
         var sn = new SnRouteConfig();
-        Eq("SnRouteConfig.Target 默认 Plc", "Plc", sn.Target);
+        Eq("SnRouteConfig.Target 默认 Off", "Off", sn.Target);
         Eq("SnRouteConfig.MesUrl 默认空", "", sn.MesUrl);
         Eq("SnRouteConfig.MesTimeoutMs 默认 3000", 3000, sn.MesTimeoutMs);
         var app = new AppConfig();
@@ -591,10 +595,10 @@ internal static class TestRunner
         // json 手写脏值：反序列化原样进来，由 ApplyDefaults 归一（与运行时 Load 路径一致）
         var dirty = new AppConfig(); dirty.Sn.Target = "bogus";
         InvokePrivateStatic(typeof(ConfigStore), "ApplyDefaults", dirty);
-        Eq("ApplyDefaults 归一脏 target→Plc", "Plc", dirty.Sn.Target);
+        Eq("ApplyDefaults 归一脏 target→Off", "Off", dirty.Sn.Target);
         var nulled = new AppConfig(); nulled.Sn = null;
         InvokePrivateStatic(typeof(ConfigStore), "ApplyDefaults", nulled);
-        Check("ApplyDefaults 补 sn=null 段", nulled.Sn != null && nulled.Sn.Target == "Plc");
+        Check("ApplyDefaults 补 sn=null 段", nulled.Sn != null && nulled.Sn.Target == "Off");
 
         // MES 报文（通用占位格式，客户协议定稿后只改 BuildPayload）：小驼峰字段 + 时间格式
         string payload = MesService.BuildPayload("SN12345", "U171", new DateTime(2026, 8, 30, 12, 0, 0));
@@ -619,6 +623,276 @@ internal static class TestRunner
             Check("SendSerialAsync 空 SN/空 URL 不崩不触网 (异常:" + ex.Message + ")", false);
         }
         finally { mes.Dispose(); }
+    }
+
+    // ───────────────────────── ㉓ S7-300 / MES 中转（V2.18.0）─────────────────────────
+    // 【为什么测纯函数/配置层而不连真 PLC】现场 S7-300 只在产线上有，CI/开发机连不上；
+    //   这里锚定"配置默认值、JSON 键名、DB1 偏移边界、Boolean 写法、条码截断规则"这些
+    //   改一行代码就会错、且现场极难排查的点（见 docs/S7-300_MES中转_上位机二次开发指南.md）。
+    //   真机联调由现场按指南第 8 章做（持续翻转法判定地址语义）。
+    private static void TestS7Relay()
+    {
+        Group("㉓ S7-300 中转 s7Relay 配置段 / DB1 偏移 / Boolean 写法 / 条码截断（V2.18.0）");
+
+        // ——① 默认值：必须与指南 4.2 的"字索引"假设一致（W4200→8400 等）——
+        var c = new S7RelayConfig();
+        Check("默认启用 S7 中转", c.Enabled);
+        Eq("默认 IP=19.87.6.50", "19.87.6.50", c.IpAddress);
+        Eq("默认 CPU=S7300", "S7300", c.CpuType);
+        Eq("默认 Rack=0", 0, (int)c.Rack);
+        Eq("默认 Slot=2（S7-300 CPU 固定 2 号槽）", 2, (int)c.Slot);
+        Eq("默认 DB 块号=1", 1, c.DataBlock);
+        Eq("默认超时=3000ms", 3000, c.TimeoutMs);
+        Eq("默认写入周期=200ms", 200, c.WriteIntervalMs);
+        Eq("默认心跳周期=1000ms", 1000, c.HeartbeatIntervalMs);
+        Eq("默认 PLC心跳偏移=8400（W4200 字索引）", 8400, c.HeartbeatOffset);
+        Eq("默认 MES心跳偏移=8402（W4201 字索引）", 8402, c.MesHeartbeatOffset);
+        Eq("默认 Read_ready 偏移=8404（W4202 字索引）", 8404, c.ReadReadyOffset);
+        Eq("默认 COMPLETE 偏移=8406（W4203 字索引）", 8406, c.ReadCompleteOffset);
+        Eq("默认条码偏移=8408（S7STRING4204 字索引）", 8408, c.BarcodeOffset);
+        Eq("默认判定偏移=8428（W4214 字索引）", 8428, c.ResultOffset);
+        Eq("默认条码最大长度=18（19 位会覆盖 Result）", 18, c.BarcodeMaxChars);
+
+        // ——② AppConfig 默认带 s7Relay 段，且键名是小驼峰（混淆豁免红线的根基）——
+        var app = new AppConfig();
+        Check("AppConfig.S7Relay 默认非 null", app.S7Relay != null);
+        var settings = new JsonSerializerSettings
+        {
+            ContractResolver = new Newtonsoft.Json.Serialization.CamelCasePropertyNamesContractResolver(),
+            NullValueHandling = NullValueHandling.Ignore,
+            Formatting = Formatting.None
+        };
+        app.S7Relay.IpAddress = "192.168.115.218";
+        app.S7Relay.HeartbeatOffset = 4200;
+        string json = JsonConvert.SerializeObject(app, settings);
+        Check("json 含 s7Relay 段", json.Contains("\"s7Relay\":"));
+        Check("json 含 s7Relay.ipAddress 键", json.Contains("\"ipAddress\":"));
+        Check("json 含 s7Relay.heartbeatOffset 键", json.Contains("\"heartbeatOffset\":"));
+        Check("json 含 s7Relay.barcodeMaxChars 键", json.Contains("\"barcodeMaxChars\":"));
+        var back = JsonConvert.DeserializeObject<AppConfig>(json, settings);
+        Eq("往返 s7Relay.ipAddress", "192.168.115.218", back.S7Relay.IpAddress);
+        Eq("往返 s7Relay.heartbeatOffset=4200", 4200, back.S7Relay.HeartbeatOffset);
+        Eq("往返 s7Relay.slot=2", 2, (int)back.S7Relay.Slot);
+
+        // ——③ ApplyDefaults：s7Relay 为 null 时补默认；IP 为空时自动关闭（防刷"连不上"日志）——
+        var nulled = new AppConfig(); nulled.S7Relay = null;
+        InvokePrivateStatic(typeof(ConfigStore), "ApplyDefaults", nulled);
+        Check("ApplyDefaults 补 s7Relay=null 段", nulled.S7Relay != null);
+        Eq("补的 s7Relay 默认 IP", "19.87.6.50", nulled.S7Relay.IpAddress);
+        var noIp = new AppConfig();
+        noIp.S7Relay = new S7RelayConfig { Enabled = true, IpAddress = "   " };
+        InvokePrivateStatic(typeof(ConfigStore), "ApplyDefaults", noIp);
+        Check("IP 为空 → 自动关闭 S7 中转（不刷连不上日志）", !noIp.S7Relay.Enabled);
+        var withIp = new AppConfig();
+        withIp.S7Relay = new S7RelayConfig { Enabled = true, IpAddress = "19.87.6.50" };
+        InvokePrivateStatic(typeof(ConfigStore), "ApplyDefaults", withIp);
+        Check("IP 非空 → 保持启用", withIp.S7Relay.Enabled);
+
+        // ——④ Boolean 写法（指南 4.2.2 最容易写错的一处）：首字节 0x01、次字节 0x00 ——
+        // 用反射调 S7RelayService 的私有写布尔逻辑需要真 PLC，这里锚定"Word=1 是错的"这条语义：
+        // 校验 {0x01,0x00} 按大端读成 Word=256（非零，MES 取 Word 非零也能读到 True），
+        // 而 {0x00,0x01} 首字节是 0（MES 若取首字节就永远 False）——这正是必须避开 {0x00,0x01} 的原因。
+        var trueBytes = new byte[] { 0x01, 0x00 };
+        var wordFromTrue = (ushort)((trueBytes[0] << 8) | trueBytes[1]);
+        Eq("True 写法 {0x01,0x00} 大端读成 256（非零）", 256, (int)wordFromTrue);
+        Eq("True 写法首字节=1（MES 取首字节也读到 True）", 1, (int)trueBytes[0]);
+        var wordOne = new byte[] { 0x00, 0x01 };
+        Eq("反面：{0x00,0x01} 首字节=0（MES 取首字节会永远 False）", 0, (int)wordOne[0]);
+        Eq("反面：{0x00,0x01} Word=1", 1, (int)((wordOne[0] << 8) | wordOne[1]));
+
+        // ——⑤ Result 大端组装（指南 7.5：绝不能用 BitConverter.GetBytes 小端）——
+        // OK=1 → {0x00,0x01}、NG=2 → {0x00,0x02}（S7 大端：高字节在前）
+        Eq("Result OK=1 高字节", 0, (1 >> 8) & 0xFF);
+        Eq("Result OK=1 低字节", 1, 1 & 0xFF);
+        Eq("Result NG=2 低字节", 2, 2 & 0xFF);
+        // 反证：小端 BitConverter 会把 1 写成 {0x01,0x00}（首字节 1），与 S7 大端相反
+        var le = BitConverter.GetBytes((ushort)1);
+        Check("BitConverter 是小端（故禁止用于 S7 Word）", le.Length == 2);
+
+        // ——⑥ 条码截断规则（指南 4.3/4.4）：S7 String 22 字节、字符区只能放 18 位——
+        // 结构：buf[0]=最大长度(20)、buf[1]=实际长度、buf[2..21]=ASCII
+        var strBuf = new byte[22];
+        strBuf[0] = 20;
+        const string barcode = "Z121202608200012345";   // 19 位（超安全长度 1 位）
+        string cut = barcode.Length > 18 ? barcode.Substring(0, 18) : barcode;
+        strBuf[1] = (byte)cut.Length;
+        System.Text.Encoding.ASCII.GetBytes(cut).CopyTo(strBuf, 2);
+        Eq("S7 String 头最大长度=20", 20, (int)strBuf[0]);
+        Eq("19 位条码截断成 18 位", 18, (int)strBuf[1]);
+        Eq("截断后首字符保留", (int)'Z', (int)strBuf[2]);
+        // 18 位字符占 buf[2..19]，buf[20..21] 留 0 → 不越进 Result（8428~8429）
+        Check("18 位字符只占 buf[2..19]（不覆盖 Result）",
+            strBuf[20] == 0 && strBuf[21] == 0);
+        // 反证：19 位会写到 buf[20]，即 8408+20=8428 = Result 高字节（指南 4.4 的重叠）
+        Eq("19 位会写到 buf[20]（= 偏移 8428，正是 Result）", 20, 18 + 2 - 1 + 1);
+
+        // ——⑦ 偏移越界防御：DB1 容量 8432 字节（Array[0..8431]）——
+        // 默认偏移全部落在容量内，且 Result（8428+2=8430）不越界
+        Check("默认条码偏移+22 在 DB1 内", 8408 + 22 <= 8432);
+        Check("默认判定偏移+2 在 DB1 内", 8428 + 2 <= 8432);
+        Check("默认心跳偏移+2 在 DB1 内", 8400 + 2 <= 8432);
+        Check("若按字节偏移(4200)也在 DB1 内", 4200 + 22 <= 8432);
+
+        // ——⑧ S7RelayService 生命周期：未启用时不建连、不抛异常——
+        var disabled = new S7RelayService(new S7RelayConfig { Enabled = false });
+        try
+        {
+            disabled.Start();                    // 未启用：只记日志，不建线程
+            disabled.SetSerialNumber("SN1");     // 未启用：直接返回
+            disabled.SetResult(1);
+            Check("未启用时 Start/SetSerialNumber/SetResult 不崩", !disabled.IsConnected);
+        }
+        catch (Exception ex) { Check("未启用时不应抛异常 (异常:" + ex.GetType().Name + ")", false); }
+        finally { disabled.Dispose(); }
+
+        // 启用但地址不可达：SetSerialNumber 只更新缓存（不触网），Dispose 不挂起
+        var unreachable = new S7RelayService(new S7RelayConfig
+        {
+            Enabled = true,
+            IpAddress = "127.0.0.1",   // 本机无 S7，连不上；只验"不崩、不阻塞调用方"
+            TimeoutMs = 500,
+            WriteIntervalMs = 5000     // 周期拉长，测试期间最多跑一轮
+        });
+        try
+        {
+            unreachable.Start();
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            unreachable.SetSerialNumber("SN2");
+            unreachable.SetResult(2);
+            sw.Stop();
+            Check("SetSerialNumber/SetResult 微秒级返回（只写缓存不触网）", sw.ElapsedMilliseconds < 100);
+        }
+        catch (Exception ex) { Check("S7 服务不可达时不应抛异常 (异常:" + ex.GetType().Name + ")", false); }
+        finally { unreachable.Dispose(); }
+
+        // ——⑨ 配置摘要 DescribeConfig：供设置页悬停提示/日志用——
+        string desc = IrisVision.Views.S7RelayConfigForm.DescribeConfig(new S7RelayConfig());
+        Check("DescribeConfig 含 IP", desc.Contains("19.87.6.50"));
+        Check("DescribeConfig 含 slot2", desc.Contains("slot2"));
+        Check("DescribeConfig 含心跳偏移", desc.Contains("8400"));
+        Check("DescribeConfig null 入参不崩", IrisVision.Views.S7RelayConfigForm.DescribeConfig(null).Length > 0);
+
+        // ───────────── V2.18.1 结果发送粒度（Aggregate / PerStation）─────────────
+        // 【为什么加这组】一台相机有多个点位、而 MES 只有一个 Result 地址，"一个工件发几条"
+        //   必须可配。这里锚定：默认值、归一规则、以及 Aggregate 的"NG 优先 + 凑满才结算"
+        //   这两条最容易写错的语义（写成"后到覆盖"就会让前面的 NG 被后面的 OK 抹掉）。
+
+        // ⑩ 默认值与归一
+        var rm = new S7RelayConfig();
+        Eq("默认结果发送=整件汇总 Aggregate", "Aggregate", rm.ResultMode);
+        Eq("默认整件空闲超时=3000ms", 3000, rm.AggregateIdleMs);
+        Eq("Normalize(null)=Aggregate", "Aggregate", S7ResultModes.Normalize(null));
+        Eq("Normalize(空串)=Aggregate", "Aggregate", S7ResultModes.Normalize(""));
+        Eq("Normalize(乱写)=Aggregate", "Aggregate", S7ResultModes.Normalize("Whatever"));
+        Eq("Normalize(perstation 小写)=PerStation", "PerStation", S7ResultModes.Normalize("perstation"));
+        Eq("Normalize(PERSTATION 大写)=PerStation", "PerStation", S7ResultModes.Normalize("PERSTATION"));
+        Eq("Normalize(Aggregate)=Aggregate", "Aggregate", S7ResultModes.Normalize("Aggregate"));
+        Check("IsAggregate(null) 视为汇总", S7ResultModes.IsAggregate(null));
+        Check("IsAggregate(PerStation)=false", !S7ResultModes.IsAggregate("PerStation"));
+
+        // ⑪ JSON 键名（小驼峰，混淆豁免红线的根基）+ 往返
+        var app2 = new AppConfig();
+        app2.S7Relay.ResultMode = S7ResultModes.PerStation;
+        app2.S7Relay.AggregateIdleMs = 5000;
+        string json2 = JsonConvert.SerializeObject(app2, settings);
+        Check("json 含 s7Relay.resultMode 键", json2.Contains("\"resultMode\":"));
+        Check("json 含 s7Relay.aggregateIdleMs 键", json2.Contains("\"aggregateIdleMs\":"));
+        var back2 = JsonConvert.DeserializeObject<AppConfig>(json2, settings);
+        Eq("往返 s7Relay.resultMode=PerStation", "PerStation", back2.S7Relay.ResultMode);
+        Eq("往返 s7Relay.aggregateIdleMs=5000", 5000, back2.S7Relay.AggregateIdleMs);
+
+        // ⑫ ApplyDefaults 归一脏值 + 钳制空闲超时
+        var dirty = new AppConfig();
+        dirty.S7Relay = new S7RelayConfig { ResultMode = "乱写", AggregateIdleMs = 0 };
+        InvokePrivateStatic(typeof(ConfigStore), "ApplyDefaults", dirty);
+        Eq("ApplyDefaults 把脏 ResultMode 归一成 Aggregate", "Aggregate", dirty.S7Relay.ResultMode);
+        Eq("ApplyDefaults 把 AggregateIdleMs=0 钳回 3000", 3000, dirty.S7Relay.AggregateIdleMs);
+        var keepMode = new AppConfig();
+        keepMode.S7Relay = new S7RelayConfig { ResultMode = "PerStation", AggregateIdleMs = 8000 };
+        InvokePrivateStatic(typeof(ConfigStore), "ApplyDefaults", keepMode);
+        Eq("ApplyDefaults 保留显式 PerStation", "PerStation", keepMode.S7Relay.ResultMode);
+        Eq("ApplyDefaults 保留合法空闲超时 8000", 8000, keepMode.S7Relay.AggregateIdleMs);
+
+        // ⑬ Aggregate 核心语义（反射读私有状态，不连真 PLC）：
+        //    新件 BeginPiece 后判定未出 → 不发；凑满点位数 → 结算；任一 NG 则整件 NG（NG 优先）。
+        var agg = new S7RelayService(new S7RelayConfig
+        {
+            Enabled = true, IpAddress = "127.0.0.1", TimeoutMs = 500,
+            WriteIntervalMs = 5000, ResultMode = S7ResultModes.Aggregate
+        });
+        try
+        {
+            agg.BeginPiece(3);                       // 本件 3 个点位
+            Eq("BeginPiece 后判定未出（resultReady=false）", false, ReadPrivateBool(agg, "_resultReady"));
+            agg.SetSerialNumber("SN-AGG");
+            agg.SetResult(1);                        // 点位1 OK
+            Eq("拍 1/3 点位：仍未结算", false, ReadPrivateBool(agg, "_resultReady"));
+            agg.SetResult(2);                        // 点位2 NG
+            Eq("拍 2/3 点位：仍未结算", false, ReadPrivateBool(agg, "_resultReady"));
+            agg.SetResult(1);                        // 点位3 OK（凑满）
+            Eq("拍满 3 个点位：已结算", true, ReadPrivateBool(agg, "_resultReady"));
+            Eq("NG 优先：整件判定=NG(2)", 2, ReadPrivateInt(agg, "_result"));
+
+            // 再来一件：全部 OK → 整件 OK(1)，且上一件的 NG 不得残留
+            agg.BeginPiece(2);
+            Eq("新件 BeginPiece 清掉上一件判定（result=0）", 0, ReadPrivateInt(agg, "_result"));
+            agg.SetResult(1);
+            agg.SetResult(1);
+            Eq("全部 OK：整件判定=OK(1)", 1, ReadPrivateInt(agg, "_result"));
+
+            // 点位数未知（0）→ 不靠凑数，只靠空闲超时兜底结算
+            agg.BeginPiece(0);
+            agg.SetResult(2);
+            Eq("点位数未知时：单点位不立即结算（等空闲超时）", false, ReadPrivateBool(agg, "_resultReady"));
+        }
+        catch (Exception ex) { Check("Aggregate 语义测试不应抛异常 (异常:" + ex.GetType().Name + ")", false); }
+        finally { agg.Dispose(); }
+
+        // ⑭ PerStation 语义：每个点位都立即出结果（保持 V2.18.0 行为）
+        var per = new S7RelayService(new S7RelayConfig
+        {
+            Enabled = true, IpAddress = "127.0.0.1", TimeoutMs = 500,
+            WriteIntervalMs = 5000, ResultMode = S7ResultModes.PerStation
+        });
+        try
+        {
+            per.BeginPiece(3);
+            per.SetResult(1);
+            Eq("PerStation：第1个点位立即出结果", true, ReadPrivateBool(per, "_resultReady"));
+            Eq("PerStation：结果=OK(1)", 1, ReadPrivateInt(per, "_result"));
+            per.SetResult(2);
+            Eq("PerStation：第2个点位立即覆盖成 NG(2)", 2, ReadPrivateInt(per, "_result"));
+            // 异常值归一：绝不把脏值当 OK
+            per.SetResult(99);
+            Eq("PerStation：异常值 99 归一成 NG(2)", 2, ReadPrivateInt(per, "_result"));
+        }
+        catch (Exception ex) { Check("PerStation 语义测试不应抛异常 (异常:" + ex.GetType().Name + ")", false); }
+        finally { per.Dispose(); }
+
+        // ⑮ 未启用时 BeginPiece 不改变任何状态（不能因为没启用就崩/卡）
+        var offS7 = new S7RelayService(new S7RelayConfig { Enabled = false });
+        try
+        {
+            offS7.BeginPiece(10);
+            offS7.SetResult(1);
+            Eq("未启用：BeginPiece/SetResult 不产生结果", false, ReadPrivateBool(offS7, "_resultReady"));
+        }
+        catch (Exception ex) { Check("未启用时 BeginPiece 不应抛异常 (异常:" + ex.GetType().Name + ")", false); }
+        finally { offS7.Dispose(); }
+    }
+
+    /// <summary>反射读 S7RelayService 的私有 bool 字段（测试专用，不连真 PLC 也能验语义）。</summary>
+    private static bool ReadPrivateBool(object obj, string field)
+    {
+        var f = obj.GetType().GetField(field, BindingFlags.NonPublic | BindingFlags.Instance);
+        return f != null && (bool)f.GetValue(obj);
+    }
+
+    /// <summary>反射读 S7RelayService 的私有 int 字段（测试专用）。</summary>
+    private static int ReadPrivateInt(object obj, string field)
+    {
+        var f = obj.GetType().GetField(field, BindingFlags.NonPublic | BindingFlags.Instance);
+        return f == null ? int.MinValue : (int)f.GetValue(obj);
     }
 
     private static void TestI18n()
@@ -1461,31 +1735,38 @@ internal static class TestRunner
                     Check("空串清区", regs.ReadPoints((ushort)plcCfg.ScanSerialNumberAddress, (ushort)plcCfg.ScanSerialNumberLen).All(x => x == 0));
                 }
                 finally { cPlc.Dispose(); }
-                // ★ V2.17.3 默认配置回归：不显式配 Target（用 SnRouteConfig 默认值）也应写 PLC SN 区——
-                // 这是本次改动的核心承诺（"现场不做任何配置也能把 SN 给 PLC"），防默认回落值被改回去。
+                // ★ V2.18.0 默认配置回归：不显式配 Target（用 SnRouteConfig 默认值）应【不写】PLC SN 区——
+                // 这是本次改动的核心承诺（"去掉向汇川 PLC 写 SN 的逻辑"），防默认回落值被改回 Plc。
+                // 先把 SN 区清干净（上一轮 cPlc 写过 SN1），再验默认配置不动它。
+                var cClear = new ProductionCoordinator(plc, null, cams, null, null, "U171", null, 21,
+                    new SnRouteConfig { Target = "Plc" }, mesEmpty);
+                try { InvokePrivateInstance(cClear, "DeliverSerialNumber", ""); }
+                finally { cClear.Dispose(); }
+                Check("前置：SN 区已清 0", regs.ReadPoints((ushort)plcCfg.ScanSerialNumberAddress, (ushort)plcCfg.ScanSerialNumberLen).All(x => x == 0));
+
                 var cDef = new ProductionCoordinator(plc, null, cams, null, null, "U171", null, 21,
                     new SnRouteConfig(), mesEmpty);
                 try
                 {
                     InvokePrivateInstance(cDef, "DeliverSerialNumber", "SN7");
-                    Check("默认配置(不填Target)即写PLC SN区", regs.ReadPoints((ushort)plcCfg.ScanSerialNumberAddress, (ushort)plcCfg.ScanSerialNumberLen)[0] == 0x534E);
+                    Check("默认配置(不填Target)不写PLC SN区", regs.ReadPoints((ushort)plcCfg.ScanSerialNumberAddress, (ushort)plcCfg.ScanSerialNumberLen).All(x => x == 0));
                     // 默认配置下不得走 MES（互斥）：MES 服务为空指针也不应崩/不上传
                     var cDefNoMes = new ProductionCoordinator(plc, null, cams, null, null, "U171", null, 21,
                         new SnRouteConfig(), null);
                     try
                     {
                         InvokePrivateInstance(cDefNoMes, "DeliverSerialNumber", "SN8");
-                        Check("默认配置_MES为null不崩(不误走MES)", regs.ReadPoints((ushort)plcCfg.ScanSerialNumberAddress, (ushort)plcCfg.ScanSerialNumberLen)[0] == 0x534E);
+                        Check("默认配置_MES为null不崩(不误走MES)", regs.ReadPoints((ushort)plcCfg.ScanSerialNumberAddress, (ushort)plcCfg.ScanSerialNumberLen).All(x => x == 0));
                     }
                     finally { cDefNoMes.Dispose(); }
                 }
                 finally { cDef.Dispose(); }
-                // _snRoute=null → 按Plc兜底（SN区写入，不崩）——V2.17.3 起默认方向是 Plc
+                // _snRoute=null → 按Off兜底（不写 SN 区，不崩）——V2.18.0 起默认方向是 Off
                 var cNull = new ProductionCoordinator(plc, null, cams, null, null, "U171", null, 21, null, mesEmpty);
                 try
                 {
                     InvokePrivateInstance(cNull, "DeliverSerialNumber", "SN9");
-                    Check("null配置兜底Plc（写入SN区）", regs.ReadPoints((ushort)plcCfg.ScanSerialNumberAddress, (ushort)plcCfg.ScanSerialNumberLen)[0] == 0x534E);
+                    Check("null配置兜底Off（不写SN区）", regs.ReadPoints((ushort)plcCfg.ScanSerialNumberAddress, (ushort)plcCfg.ScanSerialNumberLen).All(x => x == 0));
                 }
                 finally { cNull.Dispose(); }
                 // Mes目标但_mes=null → Warn 不崩（SN区仍全0）

@@ -128,6 +128,12 @@ namespace IrisVision.Views
             cmbSnTarget.SelectedIndex = SnTargetValueToIndex(_cfg.Sn?.Target);
             txtMesUrl.Text = _cfg.Sn?.MesUrl ?? "";
             UpdateMesUrlEnabled();   // 联动：选【MES 上传】才允许编辑地址框
+            // V2.18.0：S7 中转配置按钮的悬停提示带上当前配置摘要（一眼看到连的是哪个 IP/偏移，
+            // 不用打开弹窗就能核对——现场排查"到底连的哪台 S7"最常用）。
+            tip.SetToolTip(btnS7Config, S7RelayConfigForm.DescribeConfig(_cfg.S7Relay)
+                + "\r\n\r\n点击打开【S7-300 / MES 中转配置】：S7 IP、CPU 类型、Rack/Slot、DB 块号、连接超时、写入周期、"
+                + "心跳周期，以及 6 个信号的字节偏移。\r\n【重要】MES 的 W4200 究竟是字索引（→8400）还是字节偏移（→4200）"
+                + "尚未实测（见指南 8.2），现场按实测结果改偏移即可，无需改代码。\r\n保存后热生效（重建 S7 中转服务）。");
             // 显示窗口行列（V2.12.0 自适应开关：勾选后行/列输入框置灰，行列按相机点位表自动算）
             chkAutoFit.Checked = _cfg.Display.AutoFit;
             UpdateAutoFitUi();
@@ -189,33 +195,38 @@ namespace IrisVision.Views
         }
 
         /// <summary>
-        /// SN 去向下拉索引 ↔ 配置值 target 的映射（V2.17.3）。
-        /// 下拉第 0 项 = 写 PLC 的 SN 区（40013~40024），第 1 项 = 上传 MES。
+        /// SN 去向下拉索引 ↔ 配置值 target 的映射（V2.17.3；V2.18.0 加 Off 项）。
+        /// 下拉第 0 项 = 不写汇川 PLC（默认，SN 走 S7-300 中转给 MES）、第 1 项 = 写汇川 PLC 的 SN 区
+        /// （40013~40024）、第 2 项 = 上传 MES（HTTP）。
         /// 【为什么抽成两个方法】"下拉顺序"是界面表现（可调整），"配置值"是稳定契约
-        /// （SerialNumberTargets.Plc/Mes，对应 appconfig.json 的 sn.target）。加载与保存两处
+        /// （SerialNumberTargets.Off/Plc/Mes，对应 appconfig.json 的 sn.target）。加载与保存两处
         /// 必须用同一套映射，禁止各写一套字符串比较（漏一处=保存后去向与显示对不上）。
         /// </summary>
         /// <param name="target">配置里的 sn.target（可能为空/脏值）</param>
-        /// <returns>下拉索引（0=Plc，1=Mes）；空/非法值按 Normalize 口径落到 Plc</returns>
+        /// <returns>下拉索引（0=Off，1=Plc，2=Mes）；空/非法值按 Normalize 口径落到 Off</returns>
         private static int SnTargetValueToIndex(string target)
         {
-            return string.Equals(SerialNumberTargets.Normalize(target), SerialNumberTargets.Plc,
-                StringComparison.OrdinalIgnoreCase) ? 0 : 1;
+            string t = SerialNumberTargets.Normalize(target);
+            if (string.Equals(t, SerialNumberTargets.Plc, StringComparison.OrdinalIgnoreCase)) return 1;
+            if (string.Equals(t, SerialNumberTargets.Mes, StringComparison.OrdinalIgnoreCase)) return 2;
+            return 0;   // Off（默认：不写汇川 SN 区，SN 走 S7-300 中转）
         }
 
         /// <summary>
         /// 下拉索引 → 配置值 target（SnTargetValueToIndex 的逆映射，保存时用）。
         /// </summary>
-        /// <param name="index">下拉索引（0=Plc，1=Mes；越界一律当 Plc）</param>
-        /// <returns>规范配置值 "Plc" 或 "Mes"</returns>
+        /// <param name="index">下拉索引（0=Off，1=Plc，2=Mes；越界一律当 Off）</param>
+        /// <returns>规范配置值 "Off" / "Plc" / "Mes"</returns>
         private static string SnTargetIndexToValue(int index)
         {
-            return index == 1 ? SerialNumberTargets.Mes : SerialNumberTargets.Plc;
+            if (index == 1) return SerialNumberTargets.Plc;
+            if (index == 2) return SerialNumberTargets.Mes;
+            return SerialNumberTargets.Off;
         }
         /// <summary>
-        /// SN 去向下拉与 MES 地址框的联动（V2.17.3）：
-        /// 选【上传 MES】才允许编辑 MES 地址；选【写 PLC 寄存器】时地址框与标签置灰——
-        /// 二者互斥（target=Plc 时 SN 只写 PLC 区、不传 MES），不置灰会让人误以为"填了地址就会发"。
+        /// SN 去向下拉与 MES 地址框的联动（V2.17.3；V2.18.0 加 Off 项）：
+        /// 只有选【上传 MES】才允许编辑 MES 地址；选【不写汇川（S7 中转）】或【写 PLC 寄存器】
+        /// 时地址框与标签置灰——三者互斥，不置灰会让人误以为"填了地址就会发"。
         /// </summary>
         private void UpdateMesUrlEnabled()
         {
@@ -581,8 +592,19 @@ namespace IrisVision.Views
             };
 
             // V2.17.3：SN 去向下拉 → MES 地址框联动。选【MES 上传】才允许编辑地址，
-            // 选【PLC 寄存器】时置灰（地址填了也不会生效，二者互斥——避免现场误解）。
+            // 选【PLC 寄存器】/【不写汇川】时置灰（地址填了也不会生效，三者互斥——避免现场误解）。
             cmbSnTarget.SelectedIndexChanged += (s, e) => UpdateMesUrlEnabled();
+
+            // V2.18.0：S7-300 / MES 中转配置按钮 → 打开配置弹窗（直接编辑 _cfg.S7Relay 引用，
+            // 确定才写回；保存由设置窗体底部【保存】统一写盘，取消关窗不落盘）。
+            btnS7Config.Click += (s, e) =>
+            {
+                using (var dlg = new S7RelayConfigForm(_cfg.S7Relay))
+                {
+                    if (dlg.ShowDialog(this) == DialogResult.OK)
+                        LogHelper.Info("S7 中转配置已更新：" + S7RelayConfigForm.DescribeConfig(_cfg.S7Relay));
+                }
+            };
 
             // V2.14.14：产品型号配置按钮 → 打开"产品型号配置"弹窗，
             // 表格维护"型号名称 ↔ PLC 序号(40007)"映射（确定才写回 _cfg，见 ModelIndexEditForm）。
@@ -765,11 +787,14 @@ namespace IrisVision.Views
             //    改完再恢复，否则切语言会把用户刚选的去向清掉（现场表现为"保存后去向变回默认"）。
             lblSnTarget.Text = I18n.T("SN 传往:", "SN Route:");
             lblMesUrl.Text = I18n.T("MES 地址:", "MES URL:");
+            btnS7Config.Text = I18n.T("S7 中转配置…", "S7 Relay…");
             int keepIdx = cmbSnTarget.SelectedIndex;
             cmbSnTarget.Items.Clear();
+            // V2.18.0：第 0 项=不写汇川（默认，SN 走 S7-300 中转给 MES）、第 1 项=写 PLC 寄存器、第 2 项=上传 MES
+            cmbSnTarget.Items.Add(I18n.T("不写汇川（走 S7 中转）", "None (via S7 relay)"));
             cmbSnTarget.Items.Add(I18n.T("写 PLC 寄存器", "PLC registers"));
             cmbSnTarget.Items.Add(I18n.T("上传 MES", "Upload to MES"));
-            cmbSnTarget.SelectedIndex = keepIdx >= 0 ? keepIdx : 0;   // -1（尚未加载）时兜底选第 0 项
+            cmbSnTarget.SelectedIndex = keepIdx >= 0 ? keepIdx : 0;   // -1（尚未加载）时兜底选第 0 项（Off）
             UpdateMesUrlEnabled();
             lblRows.Text = I18n.T("显示窗口行:", "Display Rows:");
             lblCols.Text = I18n.T("列:", "Columns:");

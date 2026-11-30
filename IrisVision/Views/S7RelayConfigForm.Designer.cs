@@ -1,0 +1,662 @@
+﻿using System.Drawing;
+using System.Windows.Forms;
+
+namespace IrisVision.Views
+{
+    /// <summary>
+    /// S7RelayConfigForm 的 Visual Studio 窗体设计器分部文件（自动生成风格，可手动维护/设计器微调）。
+    /// 把窗体外观（横幅/输入框/按钮的布局、颜色、字体）全部放进设计器，
+    /// 业务逻辑（预载配置、确定写回、取消关闭）在 S7RelayConfigForm.cs 中。
+    ///
+    /// 【界面布局】（风格对齐 ModelIndexEditForm / LoginForm：顶部蓝色横幅 + 白底 + 蓝色主按钮）
+    ///   ┌────────────────────────────────────────────────────────────┐
+    ///   │▓ S7-300 / MES 中转配置（pnlHeader 蓝色横幅，白字居中）    ▓│
+    ///   ├────────────────────────────────────────────────────────────┤
+    ///   │ [√] 启用 S7-300 中转                                       │
+    ///   │ S7 IP:[19.87.6.50] CPU:[S7300▾] Rack:[0] Slot:[2]          │
+    ///   │ DB 块号:[1] 超时(ms):[3000] 写入周期(ms):[200]             │
+    ///   │ 心跳周期(ms):[1000]  条码最大长度:[18]                     │
+    ///   │ ── DB1 字节偏移（默认按"字索引"；现场按指南 8.2 实测改）──  │
+    ///   │ PLC心跳:[8400] MES心跳:[8402] Read_ready:[8404] COMPLETE:[8406]│
+    ///   │ 条码偏移:[8408]  判定偏移:[8428]  结果发送:[整件汇总▾]      │
+    ///   │ 整件空闲超时(ms):[3000]                                    │
+    ///   │ ┌──────────────────────────────────────────────────────┐   │
+    ///   │ │说明：SN=本件扫码值（截断18位）、判定 OK=1/NG=2        │   │
+    ///   │ └──────────────────────────────────────────────────────┘   │
+    ///   │ [btnCancel 取 消]                       [btnOk 确 定]      │
+    ///   └────────────────────────────────────────────────────────────┘
+    ///   对齐规则（同 ModelIndexEditForm）：确定按钮在右、取消在左，两者分别贴内容区左右边缘。
+    /// </summary>
+    partial class S7RelayConfigForm
+    {
+        private System.ComponentModel.IContainer components = null;
+
+        /// <summary>清理正在使用的资源。</summary>
+        /// <param name="disposing">为 true 时释放托管资源（含 COM 等）；为 false 时只释放非托管资源。</param>
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && (components != null))
+            {
+                components.Dispose();
+            }
+            base.Dispose(disposing);
+        }
+
+        #region Windows 窗体设计器生成的代码
+
+        /// <summary>设计器支持所需的方法 - 不要修改此方法的内容，使用代码编辑器修改此方法的内容。</summary>
+        private void InitializeComponent()
+        {
+            this.components = new System.ComponentModel.Container();
+            this.pnlHeader = new System.Windows.Forms.Panel();
+            this.lblBanner = new System.Windows.Forms.Label();
+            this.chkEnabled = new System.Windows.Forms.CheckBox();
+            this.lblIp = new System.Windows.Forms.Label();
+            this.txtIp = new System.Windows.Forms.TextBox();
+            this.lblCpu = new System.Windows.Forms.Label();
+            this.cmbCpu = new System.Windows.Forms.ComboBox();
+            this.lblRack = new System.Windows.Forms.Label();
+            this.nudRack = new System.Windows.Forms.NumericUpDown();
+            this.lblSlot = new System.Windows.Forms.Label();
+            this.nudSlot = new System.Windows.Forms.NumericUpDown();
+            this.lblDb = new System.Windows.Forms.Label();
+            this.nudDb = new System.Windows.Forms.NumericUpDown();
+            this.lblTimeout = new System.Windows.Forms.Label();
+            this.nudTimeout = new System.Windows.Forms.NumericUpDown();
+            this.lblWriteInterval = new System.Windows.Forms.Label();
+            this.nudWriteInterval = new System.Windows.Forms.NumericUpDown();
+            this.lblHeartbeat = new System.Windows.Forms.Label();
+            this.nudHeartbeat = new System.Windows.Forms.NumericUpDown();
+            this.lblBarcodeLen = new System.Windows.Forms.Label();
+            this.nudBarcodeLen = new System.Windows.Forms.NumericUpDown();
+            this.lblOffsetsTitle = new System.Windows.Forms.Label();
+            this.lblHbOffset = new System.Windows.Forms.Label();
+            this.nudHbOffset = new System.Windows.Forms.NumericUpDown();
+            this.lblMesHbOffset = new System.Windows.Forms.Label();
+            this.nudMesHbOffset = new System.Windows.Forms.NumericUpDown();
+            this.lblReadyOffset = new System.Windows.Forms.Label();
+            this.nudReadyOffset = new System.Windows.Forms.NumericUpDown();
+            this.lblCompleteOffset = new System.Windows.Forms.Label();
+            this.nudCompleteOffset = new System.Windows.Forms.NumericUpDown();
+            this.lblBarcodeOffset = new System.Windows.Forms.Label();
+            this.nudBarcodeOffset = new System.Windows.Forms.NumericUpDown();
+            this.lblResultOffset = new System.Windows.Forms.Label();
+            this.nudResultOffset = new System.Windows.Forms.NumericUpDown();
+            this.lblResultMode = new System.Windows.Forms.Label();
+            this.cmbResultMode = new System.Windows.Forms.ComboBox();
+            this.lblAggregateIdle = new System.Windows.Forms.Label();
+            this.nudAggregateIdle = new System.Windows.Forms.NumericUpDown();
+            this.lblHint = new System.Windows.Forms.Label();
+            this.btnOk = new System.Windows.Forms.Button();
+            this.btnCancel = new System.Windows.Forms.Button();
+            this.tip = new System.Windows.Forms.ToolTip(this.components);
+            ((System.ComponentModel.ISupportInitialize)(this.nudRack)).BeginInit();
+            ((System.ComponentModel.ISupportInitialize)(this.nudSlot)).BeginInit();
+            ((System.ComponentModel.ISupportInitialize)(this.nudDb)).BeginInit();
+            ((System.ComponentModel.ISupportInitialize)(this.nudTimeout)).BeginInit();
+            ((System.ComponentModel.ISupportInitialize)(this.nudWriteInterval)).BeginInit();
+            ((System.ComponentModel.ISupportInitialize)(this.nudHeartbeat)).BeginInit();
+            ((System.ComponentModel.ISupportInitialize)(this.nudBarcodeLen)).BeginInit();
+            ((System.ComponentModel.ISupportInitialize)(this.nudHbOffset)).BeginInit();
+            ((System.ComponentModel.ISupportInitialize)(this.nudMesHbOffset)).BeginInit();
+            ((System.ComponentModel.ISupportInitialize)(this.nudReadyOffset)).BeginInit();
+            ((System.ComponentModel.ISupportInitialize)(this.nudCompleteOffset)).BeginInit();
+            ((System.ComponentModel.ISupportInitialize)(this.nudBarcodeOffset)).BeginInit();
+            ((System.ComponentModel.ISupportInitialize)(this.nudResultOffset)).BeginInit();
+            ((System.ComponentModel.ISupportInitialize)(this.nudAggregateIdle)).BeginInit();
+            this.pnlHeader.SuspendLayout();
+            this.SuspendLayout();
+            // 
+            // pnlHeader
+            // 顶部蓝色横幅（对齐 LoginForm/ModelIndexEditForm 同款主蓝）：固定高 52、深蓝底。
+            // 
+            this.pnlHeader.BackColor = System.Drawing.Color.FromArgb(((int)(((byte)(52)))), ((int)(((byte)(152)))), ((int)(((byte)(219)))));
+            this.pnlHeader.Controls.Add(this.lblBanner);
+            this.pnlHeader.Dock = System.Windows.Forms.DockStyle.Top;
+            this.pnlHeader.Location = new System.Drawing.Point(0, 0);
+            this.pnlHeader.Name = "pnlHeader";
+            this.pnlHeader.Size = new System.Drawing.Size(760, 52);
+            this.pnlHeader.TabIndex = 0;
+            // 
+            // lblBanner
+            // 
+            this.lblBanner.Dock = System.Windows.Forms.DockStyle.Fill;
+            this.lblBanner.Font = new System.Drawing.Font("Microsoft YaHei", 14F, System.Drawing.FontStyle.Bold);
+            this.lblBanner.ForeColor = System.Drawing.Color.White;
+            this.lblBanner.Location = new System.Drawing.Point(0, 0);
+            this.lblBanner.Name = "lblBanner";
+            this.lblBanner.Size = new System.Drawing.Size(760, 52);
+            this.lblBanner.TabIndex = 0;
+            this.lblBanner.Text = "S7-300 / MES 中转配置";
+            this.lblBanner.TextAlign = System.Drawing.ContentAlignment.MiddleCenter;
+            // 
+            // chkEnabled
+            // 
+            this.chkEnabled.AutoSize = true;
+            this.chkEnabled.Location = new System.Drawing.Point(28, 70);
+            this.chkEnabled.Name = "chkEnabled";
+            this.chkEnabled.Size = new System.Drawing.Size(150, 24);
+            this.chkEnabled.TabIndex = 1;
+            this.chkEnabled.Text = "启用 S7-300 中转";
+            this.tip.SetToolTip(this.chkEnabled, "是否启用 S7-300 / MES 中转。\r\n关闭后完全不建连、不写任何字节（现场没有 S7-300 的机器关掉即可，避免日志刷\"连不上\"）。");
+            this.chkEnabled.UseVisualStyleBackColor = true;
+            // 
+            // lblIp
+            // 
+            this.lblIp.AutoSize = true;
+            this.lblIp.Location = new System.Drawing.Point(28, 110);
+            this.lblIp.Name = "lblIp";
+            this.lblIp.Size = new System.Drawing.Size(58, 20);
+            this.lblIp.TabIndex = 2;
+            this.lblIp.Text = "S7 IP:";
+            // 
+            // txtIp
+            // 
+            this.txtIp.Location = new System.Drawing.Point(130, 107);
+            this.txtIp.Name = "txtIp";
+            this.txtIp.Size = new System.Drawing.Size(130, 25);
+            this.txtIp.TabIndex = 3;
+            this.tip.SetToolTip(this.txtIp, "S7-300 的 IP（现场默认 19.87.6.50）。\r\n上位机与 S7-300 同网段时直连该地址；若上位机只能走路由器，填路由器 WAN 口（192.168.115.218），Rack/Slot 不变。");
+            // 
+            // lblCpu
+            // 
+            this.lblCpu.AutoSize = true;
+            this.lblCpu.Location = new System.Drawing.Point(280, 110);
+            this.lblCpu.Name = "lblCpu";
+            this.lblCpu.Size = new System.Drawing.Size(44, 20);
+            this.lblCpu.TabIndex = 4;
+            this.lblCpu.Text = "CPU:";
+            // 
+            // cmbCpu
+            // 
+            this.cmbCpu.DropDownStyle = System.Windows.Forms.ComboBoxStyle.DropDownList;
+            this.cmbCpu.FormattingEnabled = true;
+            this.cmbCpu.Items.AddRange(new object[] {
+            "S7300",
+            "S7400",
+            "S71200",
+            "S71500",
+            "S7200"});
+            this.cmbCpu.Location = new System.Drawing.Point(330, 107);
+            this.cmbCpu.Name = "cmbCpu";
+            this.cmbCpu.Size = new System.Drawing.Size(110, 28);
+            this.cmbCpu.TabIndex = 5;
+            this.tip.SetToolTip(this.cmbCpu, "CPU 类型（现场 S7-300 固定选 S7300）。");
+            // 
+            // lblRack
+            // 
+            this.lblRack.AutoSize = true;
+            this.lblRack.Location = new System.Drawing.Point(460, 110);
+            this.lblRack.Name = "lblRack";
+            this.lblRack.Size = new System.Drawing.Size(44, 20);
+            this.lblRack.TabIndex = 6;
+            this.lblRack.Text = "Rack:";
+            // 
+            // nudRack
+            // 
+            this.nudRack.Location = new System.Drawing.Point(510, 107);
+            this.nudRack.Maximum = new decimal(new int[] { 7, 0, 0, 0 });
+            this.nudRack.Name = "nudRack";
+            this.nudRack.Size = new System.Drawing.Size(60, 25);
+            this.nudRack.TabIndex = 7;
+            this.tip.SetToolTip(this.nudRack, "机架号（S7-300 固定 0）。");
+            // 
+            // lblSlot
+            // 
+            this.lblSlot.AutoSize = true;
+            this.lblSlot.Location = new System.Drawing.Point(590, 110);
+            this.lblSlot.Name = "lblSlot";
+            this.lblSlot.Size = new System.Drawing.Size(40, 20);
+            this.lblSlot.TabIndex = 8;
+            this.lblSlot.Text = "Slot:";
+            // 
+            // nudSlot
+            // 
+            this.nudSlot.Location = new System.Drawing.Point(636, 107);
+            this.nudSlot.Maximum = new decimal(new int[] { 31, 0, 0, 0 });
+            this.nudSlot.Name = "nudSlot";
+            this.nudSlot.Size = new System.Drawing.Size(60, 25);
+            this.nudSlot.TabIndex = 9;
+            this.tip.SetToolTip(this.nudSlot, "槽号。\r\n⚠️ S7-300 的 CPU 固定在 2 号槽——填 1 会报 Configuration Error（现场已实测：Slot 改 2 后 MES 变 Good）。");
+            // 
+            // lblDb
+            // 
+            this.lblDb.AutoSize = true;
+            this.lblDb.Location = new System.Drawing.Point(28, 150);
+            this.lblDb.Name = "lblDb";
+            this.lblDb.Size = new System.Drawing.Size(72, 20);
+            this.lblDb.TabIndex = 10;
+            this.lblDb.Text = "DB 块号:";
+            // 
+            // nudDb
+            // 
+            this.nudDb.Location = new System.Drawing.Point(130, 147);
+            this.nudDb.Maximum = new decimal(new int[] { 65535, 0, 0, 0 });
+            this.nudDb.Minimum = new decimal(new int[] { 1, 0, 0, 0 });
+            this.nudDb.Name = "nudDb";
+            this.nudDb.Size = new System.Drawing.Size(80, 25);
+            this.nudDb.TabIndex = 11;
+            this.tip.SetToolTip(this.nudDb, "数据块号（现场固定 DB1，结构必须是 Array[0..8431] of Byte）。");
+            // 
+            // lblTimeout
+            // 
+            this.lblTimeout.AutoSize = true;
+            this.lblTimeout.Location = new System.Drawing.Point(230, 150);
+            this.lblTimeout.Name = "lblTimeout";
+            this.lblTimeout.Size = new System.Drawing.Size(72, 20);
+            this.lblTimeout.TabIndex = 12;
+            this.lblTimeout.Text = "超时(ms):";
+            // 
+            // nudTimeout
+            // 
+            this.nudTimeout.Increment = new decimal(new int[] { 100, 0, 0, 0 });
+            this.nudTimeout.Location = new System.Drawing.Point(330, 147);
+            this.nudTimeout.Maximum = new decimal(new int[] { 30000, 0, 0, 0 });
+            this.nudTimeout.Minimum = new decimal(new int[] { 500, 0, 0, 0 });
+            this.nudTimeout.Name = "nudTimeout";
+            this.nudTimeout.Size = new System.Drawing.Size(90, 25);
+            this.nudTimeout.TabIndex = 13;
+            this.tip.SetToolTip(this.nudTimeout, "连接与读写超时（毫秒，指南 6.1 要求 3 秒 = 3000）。");
+            // 
+            // lblWriteInterval
+            // 
+            this.lblWriteInterval.AutoSize = true;
+            this.lblWriteInterval.Location = new System.Drawing.Point(440, 150);
+            this.lblWriteInterval.Name = "lblWriteInterval";
+            this.lblWriteInterval.Size = new System.Drawing.Size(92, 20);
+            this.lblWriteInterval.TabIndex = 14;
+            this.lblWriteInterval.Text = "写入周期(ms):";
+            // 
+            // nudWriteInterval
+            // 
+            this.nudWriteInterval.Increment = new decimal(new int[] { 50, 0, 0, 0 });
+            this.nudWriteInterval.Location = new System.Drawing.Point(546, 147);
+            this.nudWriteInterval.Maximum = new decimal(new int[] { 5000, 0, 0, 0 });
+            this.nudWriteInterval.Minimum = new decimal(new int[] { 100, 0, 0, 0 });
+            this.nudWriteInterval.Name = "nudWriteInterval";
+            this.nudWriteInterval.Size = new System.Drawing.Size(90, 25);
+            this.nudWriteInterval.TabIndex = 15;
+            this.tip.SetToolTip(this.nudWriteInterval, "后台写 S7 的周期（毫秒，指南 6.2 建议 200~500，默认 200）。\r\n采集与写入解耦：业务只更新缓存，写失败不影响生产。");
+            // 
+            // lblHeartbeat
+            // 
+            this.lblHeartbeat.AutoSize = true;
+            this.lblHeartbeat.Location = new System.Drawing.Point(28, 190);
+            this.lblHeartbeat.Name = "lblHeartbeat";
+            this.lblHeartbeat.Size = new System.Drawing.Size(92, 20);
+            this.lblHeartbeat.TabIndex = 16;
+            this.lblHeartbeat.Text = "心跳周期(ms):";
+            // 
+            // nudHeartbeat
+            // 
+            this.nudHeartbeat.Increment = new decimal(new int[] { 100, 0, 0, 0 });
+            this.nudHeartbeat.Location = new System.Drawing.Point(130, 187);
+            this.nudHeartbeat.Maximum = new decimal(new int[] { 60000, 0, 0, 0 });
+            this.nudHeartbeat.Minimum = new decimal(new int[] { 200, 0, 0, 0 });
+            this.nudHeartbeat.Name = "nudHeartbeat";
+            this.nudHeartbeat.Size = new System.Drawing.Size(90, 25);
+            this.nudHeartbeat.TabIndex = 17;
+            this.tip.SetToolTip(this.nudHeartbeat, "PLC_heartbeat 翻转周期（毫秒，指南 5.3 建议每 1 秒翻转一次 = 1000）。");
+            // 
+            // lblBarcodeLen
+            // 
+            this.lblBarcodeLen.AutoSize = true;
+            this.lblBarcodeLen.Location = new System.Drawing.Point(250, 190);
+            this.lblBarcodeLen.Name = "lblBarcodeLen";
+            this.lblBarcodeLen.Size = new System.Drawing.Size(92, 20);
+            this.lblBarcodeLen.TabIndex = 18;
+            this.lblBarcodeLen.Text = "条码最大长度:";
+            // 
+            // nudBarcodeLen
+            // 
+            this.nudBarcodeLen.Location = new System.Drawing.Point(350, 187);
+            this.nudBarcodeLen.Maximum = new decimal(new int[] { 20, 0, 0, 0 });
+            this.nudBarcodeLen.Minimum = new decimal(new int[] { 1, 0, 0, 0 });
+            this.nudBarcodeLen.Name = "nudBarcodeLen";
+            this.nudBarcodeLen.Size = new System.Drawing.Size(70, 25);
+            this.nudBarcodeLen.TabIndex = 19;
+            this.tip.SetToolTip(this.nudBarcodeLen, "条码写入 DB1 的最大字符数（默认 18）。\r\n⚠️ S7 String 占 22 字节、与 Result 重叠 2 字节——19 位起会覆盖 Result（指南 4.4），故必须 ≤18。\r\n超长会被硬截断并记 WARN 日志。");
+            // 
+            // lblOffsetsTitle
+            // 
+            this.lblOffsetsTitle.AutoSize = true;
+            this.lblOffsetsTitle.Font = new System.Drawing.Font("Microsoft YaHei", 10F, System.Drawing.FontStyle.Bold);
+            this.lblOffsetsTitle.ForeColor = System.Drawing.Color.FromArgb(((int)(((byte)(52)))), ((int)(((byte)(73)))), ((int)(((byte)(94)))));
+            this.lblOffsetsTitle.Location = new System.Drawing.Point(24, 228);
+            this.lblOffsetsTitle.Name = "lblOffsetsTitle";
+            this.lblOffsetsTitle.Size = new System.Drawing.Size(330, 20);
+            this.lblOffsetsTitle.TabIndex = 20;
+            this.lblOffsetsTitle.Text = "DB1 字节偏移（默认按字索引，待现场实测确认）";
+            // 
+            // lblHbOffset
+            // 
+            this.lblHbOffset.AutoSize = true;
+            this.lblHbOffset.Location = new System.Drawing.Point(28, 262);
+            this.lblHbOffset.Name = "lblHbOffset";
+            this.lblHbOffset.Size = new System.Drawing.Size(80, 20);
+            this.lblHbOffset.TabIndex = 21;
+            this.lblHbOffset.Text = "PLC心跳:";
+            // 
+            // nudHbOffset
+            // 
+            this.nudHbOffset.Location = new System.Drawing.Point(120, 259);
+            this.nudHbOffset.Maximum = new decimal(new int[] { 8432, 0, 0, 0 });
+            this.nudHbOffset.Name = "nudHbOffset";
+            this.nudHbOffset.Size = new System.Drawing.Size(80, 25);
+            this.nudHbOffset.TabIndex = 22;
+            this.tip.SetToolTip(this.nudHbOffset, "PLC_heartbeat 字节偏移（MES 点表 W4200）。\r\n字索引 = 4200×2 = 8400（默认）；若实测为字节偏移则填 4200。\r\n⚠️ 指南 8.2 明确此条尚未实测，上线前必须用\"持续翻转法\"确认。");
+            // 
+            // lblMesHbOffset
+            // 
+            this.lblMesHbOffset.AutoSize = true;
+            this.lblMesHbOffset.Location = new System.Drawing.Point(220, 262);
+            this.lblMesHbOffset.Name = "lblMesHbOffset";
+            this.lblMesHbOffset.Size = new System.Drawing.Size(80, 20);
+            this.lblMesHbOffset.TabIndex = 23;
+            this.lblMesHbOffset.Text = "MES心跳:";
+            // 
+            // nudMesHbOffset
+            // 
+            this.nudMesHbOffset.Location = new System.Drawing.Point(312, 259);
+            this.nudMesHbOffset.Maximum = new decimal(new int[] { 8432, 0, 0, 0 });
+            this.nudMesHbOffset.Name = "nudMesHbOffset";
+            this.nudMesHbOffset.Size = new System.Drawing.Size(80, 25);
+            this.nudMesHbOffset.TabIndex = 24;
+            this.tip.SetToolTip(this.nudMesHbOffset, "MES_heartbeat 字节偏移（MES 点表 W4201，字索引 8402）。\r\n【只读】该点由 MES 写入，上位机不覆盖（指南 7.3 注意 1）。");
+            // 
+            // lblReadyOffset
+            // 
+            this.lblReadyOffset.AutoSize = true;
+            this.lblReadyOffset.Location = new System.Drawing.Point(412, 262);
+            this.lblReadyOffset.Name = "lblReadyOffset";
+            this.lblReadyOffset.Size = new System.Drawing.Size(86, 20);
+            this.lblReadyOffset.TabIndex = 25;
+            this.lblReadyOffset.Text = "Read_ready:";
+            // 
+            // nudReadyOffset
+            // 
+            this.nudReadyOffset.Location = new System.Drawing.Point(510, 259);
+            this.nudReadyOffset.Maximum = new decimal(new int[] { 8432, 0, 0, 0 });
+            this.nudReadyOffset.Name = "nudReadyOffset";
+            this.nudReadyOffset.Size = new System.Drawing.Size(80, 25);
+            this.nudReadyOffset.TabIndex = 26;
+            this.tip.SetToolTip(this.nudReadyOffset, "Read_ready 字节偏移（MES 点表 W4202，字索引 8404）。\r\n新数据就绪时置 1，MES 读完后写 COMPLETE=1，上位机见到再清本信号。");
+            // 
+            // lblCompleteOffset
+            // 
+            this.lblCompleteOffset.AutoSize = true;
+            this.lblCompleteOffset.Location = new System.Drawing.Point(600, 262);
+            this.lblCompleteOffset.Name = "lblCompleteOffset";
+            this.lblCompleteOffset.Size = new System.Drawing.Size(80, 20);
+            this.lblCompleteOffset.TabIndex = 27;
+            this.lblCompleteOffset.Text = "COMPLETE:";
+            // 
+            // nudCompleteOffset
+            // 宽度必须够放 4 位数字 + 上下箭头（44px 会把 8406 显示成 "84("，现场看不全）
+            // 
+            this.nudCompleteOffset.Location = new System.Drawing.Point(682, 259);
+            this.nudCompleteOffset.Maximum = new decimal(new int[] { 8432, 0, 0, 0 });
+            this.nudCompleteOffset.Name = "nudCompleteOffset";
+            this.nudCompleteOffset.Size = new System.Drawing.Size(56, 25);
+            this.nudCompleteOffset.TabIndex = 28;
+            this.tip.SetToolTip(this.nudCompleteOffset, "Read_compl(COMPLETE) 字节偏移（MES 点表 W4203，字索引 8406）。\r\n【只读】该点由 MES 写入，上位机读到非零即清 Read_ready。");
+            // 
+            // lblBarcodeOffset
+            // 
+            this.lblBarcodeOffset.AutoSize = true;
+            this.lblBarcodeOffset.Location = new System.Drawing.Point(28, 302);
+            this.lblBarcodeOffset.Name = "lblBarcodeOffset";
+            this.lblBarcodeOffset.Size = new System.Drawing.Size(72, 20);
+            this.lblBarcodeOffset.TabIndex = 29;
+            this.lblBarcodeOffset.Text = "条码偏移:";
+            // 
+            // nudBarcodeOffset
+            // 
+            this.nudBarcodeOffset.Location = new System.Drawing.Point(120, 299);
+            this.nudBarcodeOffset.Maximum = new decimal(new int[] { 8432, 0, 0, 0 });
+            this.nudBarcodeOffset.Name = "nudBarcodeOffset";
+            this.nudBarcodeOffset.Size = new System.Drawing.Size(80, 25);
+            this.nudBarcodeOffset.TabIndex = 30;
+            this.tip.SetToolTip(this.nudBarcodeOffset, "Barcord 的 S7 String 起始字节偏移（MES 点表 S7STRING4204,20，字索引 8408）。\r\n占 22 字节：0=最大长度(20)、1=实际长度、2~21=ASCII。");
+            // 
+            // lblResultOffset
+            // 
+            this.lblResultOffset.AutoSize = true;
+            this.lblResultOffset.Location = new System.Drawing.Point(220, 302);
+            this.lblResultOffset.Name = "lblResultOffset";
+            this.lblResultOffset.Size = new System.Drawing.Size(72, 20);
+            this.lblResultOffset.TabIndex = 31;
+            this.lblResultOffset.Text = "判定偏移:";
+            // 
+            // nudResultOffset
+            // 
+            this.nudResultOffset.Location = new System.Drawing.Point(312, 299);
+            this.nudResultOffset.Maximum = new decimal(new int[] { 8432, 0, 0, 0 });
+            this.nudResultOffset.Name = "nudResultOffset";
+            this.nudResultOffset.Size = new System.Drawing.Size(80, 25);
+            this.nudResultOffset.TabIndex = 32;
+            this.tip.SetToolTip(this.nudResultOffset, "Result 的 Word 字节偏移（MES 点表 W4214，字索引 8428）。\r\n写大端 2 字节（高字节在前）：OK=1、NG=2。");
+            // 
+            // lblResultMode
+            // 结果发送粒度（V2.18.1）：决定"一个工件往 MES 发几条"。
+            // 
+            this.lblResultMode.AutoSize = true;
+            this.lblResultMode.Location = new System.Drawing.Point(412, 302);
+            this.lblResultMode.Name = "lblResultMode";
+            this.lblResultMode.Size = new System.Drawing.Size(72, 20);
+            this.lblResultMode.TabIndex = 33;
+            this.lblResultMode.Text = "结果发送:";
+            // 
+            // cmbResultMode
+            // 
+            this.cmbResultMode.DropDownStyle = System.Windows.Forms.ComboBoxStyle.DropDownList;
+            this.cmbResultMode.FormattingEnabled = true;
+            this.cmbResultMode.Items.AddRange(new object[] {
+            "整件汇总（一条）",
+            "分点位（每点位一条）"});
+            this.cmbResultMode.Location = new System.Drawing.Point(510, 299);
+            this.cmbResultMode.Name = "cmbResultMode";
+            this.cmbResultMode.Size = new System.Drawing.Size(160, 28);
+            this.cmbResultMode.TabIndex = 34;
+            this.tip.SetToolTip(this.cmbResultMode,
+                "一个工件往 MES 发几条判定：\r\n" +
+                "【整件汇总（默认）】所有点位拍完后只发一条，任一点位 NG 则整件 NG（NG 优先）。\r\n" +
+                "  MES 看到\"一件产品一条记录\"，良率统计准确。\r\n" +
+                "【分点位】每个点位判定后立即发一条（同 SN 多条、后写覆盖前写）。\r\n" +
+                "  ⚠️ MES 只有一个 Result 地址、没有点位维度——选它时 MES 只能看到最后写入的那个点位，\r\n" +
+                "  中间点位的 NG 会被后续 OK 覆盖。需要逐点位留痕必须由 MES 方扩展点表。");
+            // 
+            // lblAggregateIdle
+            // 整件空闲超时（仅"整件汇总"模式生效）
+            // 
+            this.lblAggregateIdle.AutoSize = true;
+            this.lblAggregateIdle.Location = new System.Drawing.Point(28, 342);
+            this.lblAggregateIdle.Name = "lblAggregateIdle";
+            this.lblAggregateIdle.Size = new System.Drawing.Size(110, 20);
+            this.lblAggregateIdle.TabIndex = 35;
+            this.lblAggregateIdle.Text = "整件空闲超时(ms):";
+            // 
+            // nudAggregateIdle
+            // 
+            this.nudAggregateIdle.Increment = new decimal(new int[] { 500, 0, 0, 0 });
+            this.nudAggregateIdle.Location = new System.Drawing.Point(150, 339);
+            this.nudAggregateIdle.Maximum = new decimal(new int[] { 60000, 0, 0, 0 });
+            this.nudAggregateIdle.Minimum = new decimal(new int[] { 500, 0, 0, 0 });
+            this.nudAggregateIdle.Name = "nudAggregateIdle";
+            this.nudAggregateIdle.Size = new System.Drawing.Size(90, 25);
+            this.nudAggregateIdle.TabIndex = 36;
+            this.tip.SetToolTip(this.nudAggregateIdle,
+                "仅\"整件汇总\"模式生效（默认 3000ms）。\r\n" +
+                "距最后一个点位结果超过本值仍无新点位，就按已攒到的结果结算（NG 优先），\r\n" +
+                "防 PLC 没发满全部点位时本件结果永远发不出去。\r\n" +
+                "现场节拍慢（点位间隔 >3s）时调大到 5000~8000，避免提前结算。");
+            // 
+            // lblHint
+            // 
+            this.lblHint.BorderStyle = System.Windows.Forms.BorderStyle.FixedSingle;
+            this.lblHint.Font = new System.Drawing.Font("Microsoft YaHei", 9F);
+            this.lblHint.ForeColor = System.Drawing.Color.FromArgb(((int)(((byte)(52)))), ((int)(((byte)(73)))), ((int)(((byte)(94)))));
+            this.lblHint.Location = new System.Drawing.Point(28, 376);
+            this.lblHint.Name = "lblHint";
+            this.lblHint.Padding = new System.Windows.Forms.Padding(10, 8, 10, 8);
+            this.lblHint.Size = new System.Drawing.Size(710, 62);
+            this.lblHint.TabIndex = 37;
+            this.lblHint.Text = "数据口径：SN = 本件扫码值（超 18 位截断）；判定 Result = OK(1) / NG(2)，与汇川结果寄存器编码一致。\r\n布尔信号按\"首字节 0x01 + 次字节 0x00\"写（指南 4.2.2），保证 MES 取首字节或取整个 Word 非零都能读到 True。";
+            // 
+            // btnOk
+            // 
+            this.btnOk.BackColor = System.Drawing.Color.FromArgb(((int)(((byte)(52)))), ((int)(((byte)(152)))), ((int)(((byte)(219)))));
+            this.btnOk.FlatAppearance.BorderSize = 0;
+            this.btnOk.FlatStyle = System.Windows.Forms.FlatStyle.Flat;
+            this.btnOk.Font = new System.Drawing.Font("Microsoft YaHei", 10F, System.Drawing.FontStyle.Bold);
+            this.btnOk.ForeColor = System.Drawing.Color.White;
+            this.btnOk.Location = new System.Drawing.Point(634, 454);
+            this.btnOk.Name = "btnOk";
+            this.btnOk.Size = new System.Drawing.Size(104, 38);
+            this.btnOk.TabIndex = 38;
+            this.btnOk.Text = "确  定";
+            this.btnOk.UseVisualStyleBackColor = false;
+            // 
+            // btnCancel
+            // 
+            this.btnCancel.BackColor = System.Drawing.Color.FromArgb(((int)(((byte)(236)))), ((int)(((byte)(240)))), ((int)(((byte)(245)))));
+            this.btnCancel.DialogResult = System.Windows.Forms.DialogResult.Cancel;
+            this.btnCancel.FlatAppearance.BorderSize = 0;
+            this.btnCancel.FlatStyle = System.Windows.Forms.FlatStyle.Flat;
+            this.btnCancel.Font = new System.Drawing.Font("Microsoft YaHei", 10F);
+            this.btnCancel.ForeColor = System.Drawing.Color.FromArgb(((int)(((byte)(52)))), ((int)(((byte)(73)))), ((int)(((byte)(94)))));
+            this.btnCancel.Location = new System.Drawing.Point(28, 454);
+            this.btnCancel.Name = "btnCancel";
+            this.btnCancel.Size = new System.Drawing.Size(104, 38);
+            this.btnCancel.TabIndex = 39;
+            this.btnCancel.Text = "取  消";
+            this.btnCancel.UseVisualStyleBackColor = false;
+            // 
+            // tip
+            // 
+            this.tip.AutoPopDelay = 10000;
+            this.tip.InitialDelay = 400;
+            this.tip.ReshowDelay = 100;
+            this.tip.ShowAlways = true;
+            // 
+            // S7RelayConfigForm
+            // 
+            this.AcceptButton = this.btnOk;
+            this.AutoScaleDimensions = new System.Drawing.SizeF(8F, 19F);
+            this.AutoScaleMode = System.Windows.Forms.AutoScaleMode.Font;
+            this.CancelButton = this.btnCancel;
+            this.ClientSize = new System.Drawing.Size(760, 510);
+            this.Controls.Add(this.btnCancel);
+            this.Controls.Add(this.btnOk);
+            this.Controls.Add(this.lblHint);
+            this.Controls.Add(this.nudAggregateIdle);
+            this.Controls.Add(this.lblAggregateIdle);
+            this.Controls.Add(this.cmbResultMode);
+            this.Controls.Add(this.lblResultMode);
+            this.Controls.Add(this.nudResultOffset);
+            this.Controls.Add(this.lblResultOffset);
+            this.Controls.Add(this.nudBarcodeOffset);
+            this.Controls.Add(this.lblBarcodeOffset);
+            this.Controls.Add(this.nudCompleteOffset);
+            this.Controls.Add(this.lblCompleteOffset);
+            this.Controls.Add(this.nudReadyOffset);
+            this.Controls.Add(this.lblReadyOffset);
+            this.Controls.Add(this.nudMesHbOffset);
+            this.Controls.Add(this.lblMesHbOffset);
+            this.Controls.Add(this.nudHbOffset);
+            this.Controls.Add(this.lblHbOffset);
+            this.Controls.Add(this.lblOffsetsTitle);
+            this.Controls.Add(this.nudBarcodeLen);
+            this.Controls.Add(this.lblBarcodeLen);
+            this.Controls.Add(this.nudHeartbeat);
+            this.Controls.Add(this.lblHeartbeat);
+            this.Controls.Add(this.nudWriteInterval);
+            this.Controls.Add(this.lblWriteInterval);
+            this.Controls.Add(this.nudTimeout);
+            this.Controls.Add(this.lblTimeout);
+            this.Controls.Add(this.nudDb);
+            this.Controls.Add(this.lblDb);
+            this.Controls.Add(this.nudSlot);
+            this.Controls.Add(this.lblSlot);
+            this.Controls.Add(this.nudRack);
+            this.Controls.Add(this.lblRack);
+            this.Controls.Add(this.cmbCpu);
+            this.Controls.Add(this.lblCpu);
+            this.Controls.Add(this.txtIp);
+            this.Controls.Add(this.lblIp);
+            this.Controls.Add(this.chkEnabled);
+            this.Controls.Add(this.pnlHeader);
+            this.Font = new System.Drawing.Font("Microsoft YaHei", 10F);
+            this.FormBorderStyle = System.Windows.Forms.FormBorderStyle.FixedDialog;
+            this.MaximizeBox = false;
+            this.MinimizeBox = false;
+            this.Name = "S7RelayConfigForm";
+            this.StartPosition = System.Windows.Forms.FormStartPosition.CenterParent;
+            this.Text = "S7-300 / MES 中转配置";
+            ((System.ComponentModel.ISupportInitialize)(this.nudRack)).EndInit();
+            ((System.ComponentModel.ISupportInitialize)(this.nudSlot)).EndInit();
+            ((System.ComponentModel.ISupportInitialize)(this.nudDb)).EndInit();
+            ((System.ComponentModel.ISupportInitialize)(this.nudTimeout)).EndInit();
+            ((System.ComponentModel.ISupportInitialize)(this.nudWriteInterval)).EndInit();
+            ((System.ComponentModel.ISupportInitialize)(this.nudHeartbeat)).EndInit();
+            ((System.ComponentModel.ISupportInitialize)(this.nudBarcodeLen)).EndInit();
+            ((System.ComponentModel.ISupportInitialize)(this.nudHbOffset)).EndInit();
+            ((System.ComponentModel.ISupportInitialize)(this.nudMesHbOffset)).EndInit();
+            ((System.ComponentModel.ISupportInitialize)(this.nudReadyOffset)).EndInit();
+            ((System.ComponentModel.ISupportInitialize)(this.nudCompleteOffset)).EndInit();
+            ((System.ComponentModel.ISupportInitialize)(this.nudBarcodeOffset)).EndInit();
+            ((System.ComponentModel.ISupportInitialize)(this.nudResultOffset)).EndInit();
+            ((System.ComponentModel.ISupportInitialize)(this.nudAggregateIdle)).EndInit();
+            this.pnlHeader.ResumeLayout(false);
+            this.ResumeLayout(false);
+            this.PerformLayout();
+
+        }
+
+        #endregion
+
+        // 设计器声明的字段（视觉化拖拽所需；命名遵循匈牙利前缀规范）
+        private Panel pnlHeader;
+        private Label lblBanner;
+        private CheckBox chkEnabled;
+        private Label lblIp;
+        private TextBox txtIp;
+        private Label lblCpu;
+        private ComboBox cmbCpu;
+        private Label lblRack;
+        private NumericUpDown nudRack;
+        private Label lblSlot;
+        private NumericUpDown nudSlot;
+        private Label lblDb;
+        private NumericUpDown nudDb;
+        private Label lblTimeout;
+        private NumericUpDown nudTimeout;
+        private Label lblWriteInterval;
+        private NumericUpDown nudWriteInterval;
+        private Label lblHeartbeat;
+        private NumericUpDown nudHeartbeat;
+        private Label lblBarcodeLen;
+        private NumericUpDown nudBarcodeLen;
+        private Label lblOffsetsTitle;
+        private Label lblHbOffset;
+        private NumericUpDown nudHbOffset;
+        private Label lblMesHbOffset;
+        private NumericUpDown nudMesHbOffset;
+        private Label lblReadyOffset;
+        private NumericUpDown nudReadyOffset;
+        private Label lblCompleteOffset;
+        private NumericUpDown nudCompleteOffset;
+        private Label lblBarcodeOffset;
+        private NumericUpDown nudBarcodeOffset;
+        private Label lblResultOffset;
+        private NumericUpDown nudResultOffset;
+        private Label lblResultMode;
+        private ComboBox cmbResultMode;
+        private Label lblAggregateIdle;
+        private NumericUpDown nudAggregateIdle;
+        private Label lblHint;
+        private Button btnOk;
+        private Button btnCancel;
+        private ToolTip tip;
+    }
+}

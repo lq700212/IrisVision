@@ -33,6 +33,17 @@ function Invoke-SmokeRound([int]$round) {
         else { Write-Host ("[SMOKE-FAIL] 最新日志缺少关键字: " + $kw); Stop-Process -Id $p.Id -Force; return $false }
     }
 
+    # V2.18.0：S7-300 中转服务启动后必须留下"已启动/未启用"痕迹（二者之一即可）——
+    # 防"服务被漏接线/漏 Start()"这类静默失效（现场表现为 MES 永远读不到 SN 却无任何报错）。
+    if ($tail.Contains("S7-300 中转已启动") -or $tail.Contains("S7-300 中转未启用")) {
+        Write-Host "  日志命中: S7-300 中转已启动/未启用"
+    }
+    else {
+        Write-Host "[SMOKE-FAIL] 最新日志缺少 S7 中转启动痕迹（检查 MainForm.BuildServices 是否漏调 _s7Relay.Start()）"
+        Stop-Process -Id $p.Id -Force
+        return $false
+    }
+
     Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
     Start-Sleep -Seconds 2   # 留时间释放端口/文件句柄
     Write-Host ("[SMOKE-ROUND{0}-OK]" -f $round)

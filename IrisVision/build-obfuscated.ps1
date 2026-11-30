@@ -72,6 +72,8 @@ Write-Host "[3/3] 补齐运行依赖并冒烟 ..." -ForegroundColor Cyan
 # 混淆只处理了 exe，运行还要第三方 dll + 配置文件，一并拷进发布目录
 Copy-Item (Join-Path $LibsDir "Newtonsoft.Json.dll") $OutDir -Force
 Copy-Item (Join-Path $LibsDir "NModbus.dll")         $OutDir -Force
+# V2.18.0：S7-300 中转依赖西门子 S7 协议库（libs 离线引用，混淆只处理 exe，dll 需单独补齐）
+Copy-Item (Join-Path $LibsDir "S7.Net.dll")          $OutDir -Force
 if (Test-Path (Join-Path $ReleaseDir "IrisVision.exe.config")) {
     Copy-Item (Join-Path $ReleaseDir "IrisVision.exe.config") $OutDir -Force
 }
@@ -100,11 +102,12 @@ $PackFiles = @(
     (Join-Path $OutDir "IrisVision.exe.config"),
     (Join-Path $OutDir "Mapping.txt"),
     (Join-Path $OutDir "Newtonsoft.Json.dll"),
-    (Join-Path $OutDir "NModbus.dll")
+    (Join-Path $OutDir "NModbus.dll"),
+    (Join-Path $OutDir "S7.Net.dll")
 )
 foreach ($f in $PackFiles) { if (-not (Test-Path $f)) { throw "打包文件缺失：$f" } }
 Compress-Archive -Path $PackFiles -DestinationPath $ZipPath -Force
 
 Write-Host "`n混淆发布完成！`n  - 混淆目录：$OutDir`n  - 上传包：$ZipPath" -ForegroundColor Green
-Write-Host "  上传包内含：IrisVision.exe（已混淆）/ Newtonsoft.Json.dll / NModbus.dll / IrisVision.exe.config"
+Write-Host "  上传包内含：IrisVision.exe（已混淆）/ Newtonsoft.Json.dll / NModbus.dll / S7.Net.dll / IrisVision.exe.config"
 Write-Host "  另含 obfuscar 的 Mapping.txt（原名↔混淆名对照表，仅内部排查崩溃栈用，勿对外泄露）"

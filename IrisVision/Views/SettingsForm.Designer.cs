@@ -90,6 +90,7 @@ namespace IrisVision.Views
             this.lblPlcPort = new System.Windows.Forms.Label();
             this.nudPlcPort = new System.Windows.Forms.NumericUpDown();
             this.btnModelConfig = new System.Windows.Forms.Button();
+            this.btnS7Config = new System.Windows.Forms.Button();
             this.lblSnTarget = new System.Windows.Forms.Label();
             this.cmbSnTarget = new System.Windows.Forms.ComboBox();
             this.lblMesUrl = new System.Windows.Forms.Label();
@@ -208,14 +209,10 @@ namespace IrisVision.Views
             this.lblSnTarget.Size = new System.Drawing.Size(70, 20);
             this.lblSnTarget.TabIndex = 40;
             this.lblSnTarget.Text = "SN 传往:";
-            //
-            // cmbSnTarget（V2.17.3 恢复：SN 去向二选一，存 sn.target）
-            //  下拉项文案由 SettingsForm.ApplyLanguage 双语刷新（改 Items 会重置选中项，
-            //  刷新时需先记住索引再恢复——见 ApplyLanguage 里的处理）。
-            //
             this.cmbSnTarget.DropDownStyle = System.Windows.Forms.ComboBoxStyle.DropDownList;
             this.cmbSnTarget.FormattingEnabled = true;
             this.cmbSnTarget.Items.AddRange(new object[] {
+            "不写汇川（走 S7 中转）",
             "写 PLC 寄存器",
             "上传 MES"});
             this.cmbSnTarget.Location = new System.Drawing.Point(690, 17);
@@ -244,6 +241,23 @@ namespace IrisVision.Views
             this.tip.SetToolTip(this.txtMesUrl, "MES 接收 SN 的完整地址（http/https），SN 以 HTTP POST JSON（sn/型号/时间）提交。\r\n仅\"SN 传往\"选【上传 MES】时生效；" +
         "选【写 PLC 寄存器】时本框自动置灰。\r\n留空时 SN 不上传并在日志 WARN 提示（每进程一次）。\r\n客户 MES 协议定稿后由开发者调整报文格式，本地址即客户提供的接口 URL。");
             this.btnModelConfig.UseVisualStyleBackColor = true;
+            //
+            // btnS7Config（V2.18.0：S7-300 / MES 中转配置入口）
+            //  现场主控 PLC 是汇川、客户 MES 只支持西门子驱动，故加一台 S7-300 做协议中转：
+            //  上位机把 SN/判定/心跳按固定偏移写进 S7 的 DB1，MES 只读 DB1。
+            //  地址偏移、DB 块号、Rack/Slot 全部在弹窗里可改（文档 8.2 地址语义待实测，改配置即可）。
+            //
+            this.btnS7Config.Location = new System.Drawing.Point(600, 139);
+            this.btnS7Config.Name = "btnS7Config";
+            this.btnS7Config.Size = new System.Drawing.Size(200, 30);
+            this.btnS7Config.TabIndex = 44;
+            this.btnS7Config.Text = "S7 中转配置…";
+            this.btnS7Config.UseVisualStyleBackColor = true;
+            this.tip.SetToolTip(this.btnS7Config, "配置 S7-300 / MES 中转（V2.18.0）：上位机把本件 SN 与判定（OK=1 / NG=2）按固定偏移写进 S7-300 的 DB1，" +
+        "客户 MES 只读 DB1 取数据。\r\n可配：S7 IP、CPU 类型、Rack/Slot（S7-300 固定 Slot=2）、DB 块号、连接超时、写入周期、" +
+        "心跳周期，以及 6 个信号的字节偏移（默认按\"字索引\"：心跳 8400 / Read_ready 8404 / 条码 8408 / 判定 8428）。\r\n" +
+        "【重要】MES 的 W4200 究竟是字索引（→8400）还是字节偏移（→4200）尚未实测（见指南 8.2），现场按实测结果改偏移即可，无需改代码。\r\n" +
+        "保存后热生效（重建 S7 中转服务）。");
             // 
             // lblRows
             // 
@@ -682,6 +696,7 @@ namespace IrisVision.Views
             this.pnlScroll.Controls.Add(this.nudPlcPort);
             this.pnlScroll.Controls.Add(this.lblPlcPort);
             this.pnlScroll.Controls.Add(this.btnModelConfig);
+            this.pnlScroll.Controls.Add(this.btnS7Config);
             this.pnlScroll.Controls.Add(this.cmbSnTarget);
             this.pnlScroll.Controls.Add(this.lblSnTarget);
             this.pnlScroll.Controls.Add(this.txtMesUrl);
@@ -749,6 +764,8 @@ namespace IrisVision.Views
         private Label lblPlcPort;
         private NumericUpDown nudPlcPort;
         private Button btnModelConfig;
+        // V2.18.0：S7-300 / MES 中转配置入口（弹窗编辑 s7Relay 段：IP/Rack/Slot/DB/偏移/周期）
+        private Button btnS7Config;
         // V2.17.3 恢复（V2.15.19 加过、V2.15.20 删除、V2.17.3 因现场"PLC 要扫码信息"再恢复）：
         // SN 去向下拉（存 sn.target，Plc/Mes 二选一）与 MES 接收地址框（存 sn.mesUrl）。
         // 放 PLC 区行尾（SN 写 PLC 的 40013~40024，属 PLC 通讯一部分）+ 显示窗口行尾。

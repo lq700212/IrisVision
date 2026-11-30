@@ -109,35 +109,78 @@
   设定）**，PLC 读到 40004=1 后读本区即得本件 SN；写入时机=扫码 OK 写实际 SN / 失败·超时整区清 0 /
   **人工补录覆盖成 1 前先写补录 SN**（`ProductionCoordinator.StepScanChannel` 四处 + 
   `PlcService.WriteSerialNumber`）/ 建站成功回写最近缓存（`_currentSerial`）/ 上电初始化整区清 0；
-  SN 超容量截断记 WARN（调大 `scanSerialNumberLen` 即可）。**SN 去向二选一（V2.15.19 引入，
-  V2.15.20 收紧为"默认传 MES"、V2.17.3 改回"默认传 PLC"、纯配置变量无界面）**：顶层配置段 `sn`
-  （`SnRouteConfig`：`target`/`mesUrl`/`mesTimeoutMs`）二选路由——`Plc`（**V2.17.3 起默认**，
-  SN 写 40013 起既有流程、不传 MES）/ `Mes`（SN 不写 PLC、SN 区保持全 0，
-  改由 `Services/MesService.cs` 后台 HTTP POST JSON `{sn,model,time}` 给 `sn.mesUrl`，
+  SN 超容量截断记 WARN（调大 `scanSerialNumberLen` 即可）。**SN 去向三选一（V2.15.19 引入，
+  V2.15.20 收紧为"默认传 MES"、V2.17.3 改回"默认传 PLC"、**V2.18.0 改为默认 `Off`**）**：
+  顶层配置段 `sn`（`SnRouteConfig`：`target`/`mesUrl`/`mesTimeoutMs`）三选路由——
+  **`Off`（V2.18.0 起默认：既不写汇川 SN 区、也不上传 MES，SN 改由 `s7Relay` 段的 S7-300
+  中转交给 MES）** / `Plc`（SN 写 40013 起既有流程、不传 MES）/ `Mes`（SN 不写 PLC、SN 区保持
+  全 0，改由 `Services/MesService.cs` 后台 HTTP POST JSON `{sn,model,time}` 给 `sn.mesUrl`，
   **Task.Run 异步绝不阻塞扫码通道/40004 写结果**，URL 空 WARN 一次、失败只记日志不重试、
   在途超 10 丢弃；报文为通用占位格式，**客户 MES 协议定稿后只改 `MesService.BuildPayload`/
-  发送方式，对接要点与代码修改位置见 `docs/MES对接说明.md`**）。**【V2.17.3 变更缘由：
-  现场"PLC 读不到扫码信息"的根因】**旧默认 `Mes` + 现场 `sn.mesUrl` 未配 → `MesService` 首行
-  即 return（一个包都没发出去），且 `Mes` 目标不写 PLC 区 → **SN 哪儿也没去、PLC 读
-  40013~40024 恒为全 0**；现默认方向改回 `Plc`，不做任何配置即把 SN 写给 PLC；MES 侧待客户
-  协议定稿后显式配 `sn.target=Mes` 启用（届时不写 PLC 区，**二者互斥**）。
-  **设置页有界面入口（V2.17.3 恢复：cmbSnTarget 下拉 + txtMesUrl 地址框，V2.15.19 加过、
-  V2.15.20 因"客户说改纯配置变量"删过、V2.17.3 因现场"PLC 要扫码信息 + 每台机器手改 json 易漏"
-  再恢复）**——设置窗体【系统设置】区（管理员登录后可进）：PLC 区行尾放"SN 传往"下拉
-  （写 PLC 寄存器 / 上传 MES，二选一）、显示窗口行尾放"MES 地址"框；**选【写 PLC 寄存器】时
-  地址框自动置灰**（二者互斥，防"填了地址以为会发"）。映射统一走 `SettingsForm` 的
+  发送方式，对接要点与代码修改位置见 `docs/MES对接说明.md`**）。**【V2.18.0 变更缘由：用户
+  明确要求"去掉向汇川 PLC 写入 SN 的逻辑"】**现场 SN 改由 S7-300 中转给 MES；**写汇川 SN 的
+  代码保留未删**，显式配 `sn.target=Plc` 即可恢复（用户选择"保留代码，只默认不写"）。
+  `SerialNumberTargets` 新增 `Off` 常量，`Normalize()` 的**空/非法值一律回落 `Off`**。
+  **设置页有界面入口（V2.17.3 恢复、V2.18.0 扩为 3 项）**——设置窗体【系统设置】区（管理员
+  登录后可进）：PLC 区行尾放"SN 传往"下拉（不写汇川(走 S7 中转) / 写 PLC 寄存器 / 上传 MES）、
+  显示窗口行尾放"MES 地址"框；**仅选【上传 MES】时地址框可编辑**，其余自动置灰（三者互斥，
+  防"填了地址以为会发"）。映射统一走 `SettingsForm` 的
   `SnTargetValueToIndex`/`SnTargetIndexToValue` 两个方法（禁止各写一套字符串比较）；
   保存走 `SettingsForm.OnSave` 回写 `_cfg.Sn.Target/_cfg.Sn.MesUrl` → 上层 `ConfigStore.Save`
-  写盘 → `MainForm.ApplyRuntimeConfig` 重建协调器与 MES 服务 → **热生效、无需重启**。
+  写盘 → `MainForm.ApplyRuntimeConfig` 重建协调器与 MES/S7 服务 → **热生效、无需重启**。
   （配置变量 `sn` 段仍是唯一事实来源，界面只是它的编辑入口；json 手改同样有效。）**分流唯一收口 = `ProductionCoordinator.DeliverSerialNumber`**
   （`StepScanChannel` 四处 SN 写入点全部改走它，`target` 判定统一走 `SerialNumberTargets`
   Normalize/WritesPlc/SendsMes，禁止各处再写一套字符串比较）；**无论 target 是什么，40004 结果
-  1/2 握手与补录覆盖流程完全不变**；`MesService` 归 MainForm 所有（BuildServices 创建、
-  热更/关窗 Dispose、切型号只重建协调器复用同实例）；`HttpClient` 用框架自带 System.Net.Http
-  （csproj 框架引用，不进 libs）。**【V2.17.3 补日志】`PlcService.WriteSerialNumber` 现在必记
-  一条日志**（"SN 已写入 PLC SN 区：xxx（D13 起 12 个寄存器 = 协议 40013~40024）" / "SN 区已清零"
-  / "从站未就绪"），现场查"PLC 读不到 SN"先看这条；`WriteLocalMulti` 改为返回 bool，越界写
-  不再谎报"已写入"。**三拍流程**：PLC 写请求≠0 → 上位机处理完
+  1/2 握手与补录覆盖流程完全不变**；**且无论 target 是什么都调 `_s7.SetSerialNumber(serial)`**
+  （S7 中转与 sn.target 解耦，是"MES 拿 SN"的正式通路）；`MesService`/`S7RelayService` 归
+  MainForm 所有（BuildServices 创建、热更/关窗 Dispose、切型号只重建协调器复用同实例）；
+  `HttpClient` 用框架自带 System.Net.Http（csproj 框架引用，不进 libs）。
+- **S7-300 / MES 协议中转（V2.18.0，配套 `docs/S7-300_MES中转_上位机二次开发指南.md`）**：
+  现场主控 PLC 是汇川、客户 MES 只有西门子/三菱驱动，故加一台 S7-300 做**数据缓冲区**：
+  `汇川 → 上位机 → S7-300(DB1) → MES`（**S7-300 不参与生产控制**，写它不影响产线运行）。
+  `Services/S7RelayService.cs` 把本件 **SN**、**判定（OK=1 / NG=2，与汇川结果寄存器同一编码）**、
+  **心跳**按固定偏移写 DB1；配置段 `s7Relay`（`S7RelayConfig`），设置页【S7 中转配置…】按钮
+  （`S7RelayConfigForm` 弹窗）可改全部参数。**改这块先读这几条红线**：
+  ① **采集与写入解耦**——业务侧只调 `SetSerialNumber`/`SetResult` 更新内存缓存（微秒级返回），
+  后台 `Timer` 按 `WriteIntervalMs`（默认 200ms）批量写；写失败只记日志 + 断连标记，下一周期
+  指数退避重连（1→2→4→8→上限 30s），连上即全量重写一次 DB1。**绝不在协调器轮询线程/UI 线程
+  同步写 S7**（UI 禁 IO 红线）。
+  ② **Boolean 必须写"首字节 `0x01` + 次字节 `0x00`"**（指南 4.2.2，唯一标注"最容易写错"的点）：
+  S7 是大端，写 Word=1 会存成 `{0x00,0x01}`、首字节是 0，MES 若取首字节就**永远读到 False**
+  （现象像网络问题，极难排查）。`{0x01,0x00}` = Word 256（非零）+ 首字节 1，两种判定都能过。
+  ③ **Barcord 按 S7 String 写 22 字节**（`[0]=最大长度固定 20`、`[1]=实际长度`、`[2..21]=ASCII`）
+  并**硬截断 18 位**——指南 4.4：19 位起会覆盖 Result（8428~8429），超长记 WARN。
+  ④ **Result 按大端 Word 写**（OK=1 → `{0x00,0x01}`、NG=2 → `{0x00,0x02}`），
+  **禁用 `BitConverter.GetBytes`**（小端会写反）。
+  ⑤ **`MES_heartbeat`/`COMPLETE` 只读不写**（指南 7.3 注意 1：那是 MES 写的，覆盖会打架）；
+  `Read_ready` 三拍握手 + **15s 超时兜底**（MES 停机时强制清，防后续件全卡在握手里）。
+  ⑥ **DB1 越界防御**：写前校验 `offset+len ≤ 8432`（`Array[0..8431]`），越界只告警一次并跳过，
+  防配置填错每 200ms 抛 "Address out of range" 刷屏。
+  ⑦ **偏移全部可配**：指南 4.2/8.2 明确"MES 的 `W4200` 是**字索引**（→8400）还是**字节偏移**
+  （→4200）**尚未实测**"，默认按字索引填；现场按 8.2"持续翻转法"判定后改配置即可，**不用改代码**。
+  ⑧ **依赖 `libs/S7.Net.dll`**（NuGet S7netplus 0.12.0，net452、无外部依赖，同 NModbus 离线策略）；
+  **混淆发布脚本必须补拷/补打包它**（`build-obfuscated.ps1` 已含），否则发布版缺依赖起不来。
+  ⑨ **结果发送粒度可配（V2.18.1，`s7Relay.resultMode`，取值收口 `S7ResultModes`）**：一台相机有
+  多个拍照点位（U171 上 20 + 下 4），协调器逐点位出 OK/NG，而 **MES 点表里 Result 只有一个 Word
+  （W4214）、没有"第 N 个点位"的维度**——"一个工件发几条"必须由现场按 MES 统计口径选：
+  **`Aggregate`（默认）**=整件汇总，攒到"所有点位拍完"才发**一条**，**任一点位 NG 则整件 NG
+  （`_aggNg` 一旦 true 绝不回退，NG 优先）**；**`PerStation`**=每个点位立即发一条（同 SN 多条、
+  后写覆盖前写——选它时 MES 只能看到最后写入的那个点位，中间 NG 会被后续 OK 覆盖，
+  要逐点位留痕必须 MES 方扩展点表，光靠上位机改不了）。配套 `s7Relay.aggregateIdleMs`
+  （默认 3000，仅 Aggregate）：PLC 未必发满全部点位（点位禁用/操作员中断/某点位失败停线），
+  距最后点位超时仍无新点位就按已攒结果结算，**保证 MES 一定收到本件数据**。
+  点位数口径 = `ProductionCoordinator.CountActiveStations()`（当前型号窗口↔点位映射里
+  "有点位且**窗口启用**"的条目数）——空窗口/禁用点位不会拍，**算进分母会导致永远凑不满、
+  本件结果永远发不出去**；映射表异常时回退 `DisplayConfig.WindowCountFor` 且至少为 1。
+  ⑩ **新件必须重置整件状态（V2.18.1 修 V2.18.0 缺陷，红线）**：协调器 `BeginScanChannel` 每轮扫码
+  请求到达即调 `S7RelayService.BeginPiece(CountActiveStations())`，重置 `_aggNg/_aggShot/_aggTarget`
+  并**清 `_result` + 置 `_resultReady=false`**。**为什么**：V2.18.0 的 `SetSerialNumber` 只更新
+  `_serial` 不动 `_result`，新件扫码 SN 一变就被 `HasPendingChange` 判为"有变化"→ 给 MES 发一条
+  **"新条码 + 上一件旧判定"**的错误记录（与粒度无关，两种模式都会中招）。
+  `WriteCycle` 与 `FullRewriteNoLock` 都必须在 `_resultReady==false` 时**不写 Result**，
+  避免"判定还没出就把 0 推给 MES"或"把 DB1 里上一件已发出的结果覆盖成 0"。
+  改这块先读这三处（`BeginPiece`/`SetResult`/`WriteCycle`），禁止再各写一套判定逻辑。
+  **三拍流程**：PLC 写请求≠0 → 上位机处理完
   写结果≠0 → PLC 读走并复位请求=0 → 上位机看请求清零再复位结果=0 → 进入下一拍。**复位确认改"边沿记忆"（V2.14.41 前期段，通道释放被拖住；"NG 收不到"残留窗口治柄见 V2.14.42）**：三拍中的"复位请求=0"是**即逝中间态**——PLC 读到结果≠0 后把请求写 0、随即立刻写下一拍的新请求（≠0），PLC 扫描/轮询周期越短"0"窗口越窄；而上位机相机通道释放又多卡在 `_taskDone`（FTP 取图+归档 3~5s，远晚于 PLC 复位），旧"**当前**读到请求==0"这种瞬态判定必被错过（读到的是 PLC 已提前写入的下一个请求≠0）→ `_activeCh` 永锁相机ID、后续请求一律不受理 → PLC 拿不到 OK/NG。修复：`StepScanChannel` 步骤1/`StepCameraChannel` 步骤2 改"复位边沿记忆"（观察到一次请求==0 即永久记下 `_scanReqResetSeen`/`_reqResetSeen`，PLC 写 0 本身就是"已读走本拍结果"的回执）+ 相机通道加**点位推进兜底**（请求变成另一个点位≠本拍 `_pendStation` → PLC 必然已"读结果→复位→进下一拍"，V2.14.42 起**不再要求 `_taskDone`**）；still==0/==本拍点位（同点位连拍）时继续等真实复位，**绝不提前清零**（V2.12.5 丢结果红线不回退）、`_taskDone` 闸门保留（V2.13.7 防同相机并发取图不回退）。**"结果尽早清零"（V2.14.42，现场"每个点位都拍了、log 每次写了 1/2、但 PLC 收不到 NG（OK 正常）"根治）**：判定即写把 1/2 落进结果寄存器后，旧实现要等 `_taskDone`（FTP 取图+归档 3~5s）才清 0 → 结果寄存器存在 3~5s **残留窗口**，PLC 快轮询时下一拍 <1s 就来读走上一拍残留值、把本拍 NG（基恩士 NG 判定比 OK 更久、写入更晚）提前消费掉 → PLC 侧丢 NG。修复：`StepCameraChannel` 步骤2 拿到"PLC 已读走本拍结果"回执（`_reqResetSeen`）就**立即 `WriteCameraResult(0)`**（新增 `_resultCleared` 只清一次），残留窗口 3~5s 缩到 ~100ms；`_taskDone && _resultCleared` 才释放通道，清 0 与释放解耦、互不拖累。**【V2.14.44 保护版收紧（2026-08-16，现场"PLC 读不到 40005"疑似被"点位推进推断立即清 0"抢清）】**"立即清 0"改为**只认真回执 `_reqResetSeen`**（PLC 把请求写 0 = 真已读走本拍结果）；原"点位推进推断"（still>0 且 != `_pendStation`）拆到新增 `_reqAdvancedSeen`，**只作通道释放兜底、不再触发立即清 0**——防 PLC"先推进请求、后读走结果"（不同拍）时上位机拿推断当回执、抢在 PLC 读之前把本拍 1/2 清成 0（DevTest 读 0 / PLC 读不到）。推断放行时结果寄存器残留的上一拍值，由**下一拍 `BeginCameraChannel` 受理时统一 `WriteCameraResult(cfg, 0)` 清掉**（此刻本拍尚未写结果，清的是上拍残留，绝不误清新拍）。通道释放条件改 `_taskDone && (_resultCleared || _reqAdvancedSeen)`。恢复 V2.14.42 原行为=把"立即清 0"条件改回 `_reqResetSeen || _reqAdvancedSeen`（见 StepCameraChannel 步骤2 与 `_reqAdvancedSeen` 字段注释）。改动握手复位判定先读本段与 `docs/IrisVision.md` §5.3/5.4。改动握手复位判定先读本段与 `docs/IrisVision.md` §5.3/5.4。**【V2.14.46 协议红线（2026-08-17，现场日志坐实"PLC 读不到结果"的第一拍断点）】**上位机日志缺失上相机 2,4,6,8,10,12,14,16,19 九个点位 + 点位18 后 30s 空白，用户确认缺失点位 = **PLC 写 40002 后立刻清零（脉冲式请求）**——请求保持 < 上位机轮询周期(100ms)，上位机轮询抓不到 → 无触发日志 → 点位缺失（收不到就没日志，只看日志误以为正常）；"有的点位收到、有的缺失" = 轮询相位碰运气。**所有权澄清：请求寄存器 40002/40003 由 PLC 写、PLC 清；上位机只写/清结果寄存器（40005/40006）**——"写入后立刻清零"只可能来自 PLC 梯形图，别往上位机头上安。**要求（写给 PLC 工程师，与 V2.14.45"读后复位"合并即完整协议）**：PLC 写请求后**必须保持该值**，直到读到对应结果≠0 才清零并推进下一拍；**禁止"写入请求后立刻清零"**。上位机侧无需改（它从不写请求寄存器）。改动握手复位判定先读本段与 docs §5.3/5.5。**新一轮清窗（V2.14.11）**：`ProductionCoordinator.BeginScanChannel`（收到 40001=1 扫码请求、本轮生产启动）触发 `RoundStarted` 事件，MainForm 订阅后清空各窗口图片（`SetImage(null)` 回深灰空态）——新的一轮第一个动作就是扫码，上一轮图片已过时，提前清掉避免与新结果混淆，**同时徽标一并重置为默认绿 OK（V2.14.47——上一轮判定随旧件作废，避免旧件的 NG 红框残留误导）**；**标题栏计数随扫码清零（V2.14.28）**：同一事件里 `_total/_ok/_ng` 归 0 并 `RefreshTitle()`——扫码=新的检测件到位，总数/OK/NG 统计的是**当前一个工件**的检测点，完成一件清一件、不跨件累加；事件在轮询后台线程触发、UI 侧 BeginInvoke 回 UI 线程再遍历 `_windowControls` 清空。**上电/开机初始化复位（V2.13.8）**：PLC 与上位机各把各的结果寄存器先写 0，防断电重启残留旧值（上次 1/2/3）被误当新结果——PLC 侧由梯形图上电清 0；上位机侧 `PlcService.EnsureConnected` 每次成功建站（软件启动/断线重建/热更重建）都自动调 `ResetResultRegisters()` 把扫码结果（`ScanResultAddress`）+ 各相机结果（`PlcResultAddress`，MainForm.BuildServices 经 `SetCameraResultAddresses` 注册，0=未配置跳过）清 0，日志见"上电初始化：上位机结果寄存器已全部复位为 0"。**热更重建必须释放旧从站网络（V2.14.23 血泪，改动重建/释放必须遵守）**：热更重建或 `Dispose` PlcService 时，除 `_cts.Cancel()`/`_listener.Stop()` 外**必须调用 `_network?.Dispose()`**（NModbus 3.0.83 `ModbusTcpSlaveNetwork` 实现了 IDisposable，其 Dispose() 会停止 TcpListener 并逐个关闭所有已连入的 master TCP 会话 `ModbusMasterTcpConnection`；只 Stop listener 已 accept 的 master socket 会残留 → SettingsForm 保存后 PLC 主站认为连接还活着、不重连新从站 → 主界面 PLC 灯卡黄、PLC 发请求上位机收不到，必现）。三处清理点统一补：`EnsureConnected` 重建前/catch 分支、`ResetConnection`（被 Dispose 复用）与 `Dispose` 锁外强停分支。**相机结果"判定即写"（V2.13.7 定稿，重要）**：相机 OK/NG 判定在 T2 触发+读判定返回时就已知，`DoCameraShot` 判定一返回**立即** `WriteCameraResult` 落 PLC 结果（1/2），**不等 FTP 取图+归档**（那会让 PLC 陪跑数百 ms~2s 图传输）——取图/归档/显示降级为纯异步补充，图中途没到/归档失败只记日志+报警、**结果不回退**（以相机判定为准，图缺失只影响显示/存图）；同时通道释放必须等"PLC 已复位请求 **且** `_taskDone`（拍照 Task 完全结束）"（`StepCameraChannel` step2 闸门），否则判定即写让 PLC 提前复位请求、通道过早释放，下一拍请求进来会开新 Task 造成**同相机并发取图/删源混图**——改动握手流程必须同步本段与 `docs/IrisVision.md` §5.3/5.4。**地址约定（V2.12.3 定稿）**：配置里统一存** DataStore 索引**（PLC 协议号 = 索引 + 40000，如协议 40002 上相机请求 → 索引 2，就是汇川 D2/D3/D5 这类数字，填 2 就是 2）；现场实测 PLC 写 40002 → 从站 DataStore[2]（曾误以为"零偏移直接用协议号"导致读 DataStore[40002] 永远读不到请求；V2.12.2 曾做"协议号-40000 换算"中间方案，V2.12.3 起按"改就改干净"删掉 `ProtocolToIndex`，业务层【零换算】）；地址全部收进 `PlcConfig`（`ScanRequestAddress/ScanResultAddress/
 ProductModelIndexAddress/ProductModelAddress/ProductModelLen/ModelIndexes/ScanSerialNumberAddress/ScanSerialNumberLen`）+ 顶层 `ProductModel`
    （**V2.14.24 当前型号入口唯一化：删掉设置页"产品型号"下拉（lblModel+cmbModel，与"产品型号配置…"
@@ -297,7 +340,9 @@ OK/NG 才回退标准格式逐位判定。改动相机读应答/判定逻辑必�
 | `IrisVision/Services/PlcService.cs` | 汇川 PLC Modbus TCP 读写（NModbus 3.0.83） |
 | `IrisVision/Services/KeyenceIV4Camera.cs` | 基恩士 IV4 TCP 无协议触发 + 读取判定（T1/T2/RT/PW/OF 指令，V1.12.18 加切程序） |
 | `IrisVision/Services/ImageStore.cs` | 相机 FTP 推图监听 + 图片归档（SaveImageFilePair 双格式 jpeg+iv4p） |
-| `IrisVision/Models/AppConfig.cs` | 全部可配置项模型（相机/PLC/显示/图像/扫码/安全） |
+| `IrisVision/Services/S7RelayService.cs` | **S7-300 / MES 协议中转（V2.18.0）**：把本件 SN / 判定(OK=1,NG=2) / 心跳按固定偏移写进 S7 的 DB1，客户 MES 只读 DB1。采集与写入解耦（业务只更缓存、后台 200ms 写）、指数退避重连、Boolean 按首字节写、条码截断 18 位、Read_ready 三拍握手。**改动先读下方"S7-300 / MES 协议中转"八条红线** |
+| `IrisVision/Views/S7RelayConfigForm.cs` | S7 中转配置弹窗（V2.18.0，设置页【S7 中转配置…】按钮打开）：编辑 `s7Relay` 段全部参数（IP/CPU/Rack/Slot/DB/超时/两周期/6 个字节偏移/条码长度）；编辑副本深拷贝、取消不影响原配置 |
+| `IrisVision/Models/AppConfig.cs` | 全部可配置项模型（相机/PLC/显示/图像/扫码/安全/SN 去向/S7 中转） |
 | `IrisVision/Utils/ConfigStore.cs` | appconfig.json 读写（小驼峰序列化） |
 | `IrisVision/Utils/I18n.cs` | 界面国际化（V2.15.0）：`I18n.T("中文","English")` 双参内联翻译，`I18n.Language`（zh-CN/en-US，默认中文，setter 触发 LanguageChanged 由 MainForm 热刷新）；日志保持中文，OK/NG/PLC/IP/SN 专有名词不翻译。新增界面文本一律用 `I18n.T` 双语。**切换入口在主界面标题栏【选项】下拉菜单第一项（V2.17.0 起收进菜单，此前 V2.15.1 为独立 `btnToggleLanguage`，点击即切即存）** |
 | `IrisVision/Utils/AppTheme.cs` | 界面深浅色主题（V2.16.2，与 I18n 对等）：`AppTheme.Theme`（Light/Dark，默认浅色，setter 触发 ThemeChanged 由 MainForm.ApplyTheme 热刷新）+ `ApplyTo/ApplyOne` 递归上色 + `ApplyGridTheme` 表格适配 + `IsSemanticColor` 语义色保留（OK绿/NG红/PLC黄/主按钮蓝/白字命中保留，新增语义色先加进它）。**切换入口在【选项】下拉菜单第二项（V2.17.0 起收进菜单，此前为独立 `btnToggleTheme`，点击即切即存）**；新窗体构造末尾调 `ApplyTheme()`（模态打开瞬间上色，无需订阅事件）；老式 csproj 新文件须显式注册 Compile Include，否则 CS0103 |
@@ -343,10 +388,11 @@ OK/NG 才回退标准格式逐位判定。改动相机读应答/判定逻辑必�
 powershell -ExecutionPolicy Bypass -File ".opencode\skills\irisvision-test\scripts\run-all.ps1"
 ```
 
-- **三层验证一条命令跑完**：① 构建（MSBuild Debug 零 error）→ ② 回归用例集（137 条，
+- **三层验证一条命令跑完**：① 构建（MSBuild Debug 零 error）→ ② 回归用例集（**约 660 条**，
   `TestRunner.cs` 经 Roslyn csc 编译到 `bin\Debug` 运行，覆盖 SN/型号 ASCII 打包、PLC 从站读写往返、
   配置默认值与旧 json 兼容、扫码错误文本过滤、窗口布局统一模型、点位→程序号映射、密码哈希/DPAPI、
-  I18n；离线可跑不需要现场设备）→ ③ 进程冒烟（启动真实 exe 两轮：存活 + 建站/上电初始化日志关键字）。
+  SN 去向路由、**S7-300 中转（配置/偏移/Boolean 写法/条码截断）**、I18n；离线可跑不需要现场设备）
+  → ③ 进程冒烟（启动真实 exe 两轮：存活 + 建站/上电初始化日志关键字）。
 - 任一层失败即非零退出并打印 FAIL 明细（含"期望=…实际=…"）；先甄别是"产品 bug（修代码）"还是
   "既有行为锚点变更（确认约定后同步文档再改断言）"，**禁止为了让测试变绿而盲改断言**。
 - ⚠️ TestRunner **禁止调用 `ConfigStore.Load()/Save()`**（无参版固定读写 `bin\Debug\Config\appconfig.json`，

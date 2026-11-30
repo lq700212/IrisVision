@@ -118,8 +118,18 @@ namespace IrisVision.Models
         /// MES 对接地址/超时与路由目标在一处配齐，客户 MES 方案调整时只动这一段。
         /// 【V2.15.20】本段无设置页界面，只通过配置变量（appconfig.json 的 sn 段）控制，
         /// 对接要点见 docs/MES对接说明.md。
+        /// 【V2.18.0 起默认 Target=Off】现场改为"SN 经 S7-300 中转给 MES"（见 S7RelayConfig），
+        /// 不再往汇川 PLC 的 SN 区写（用户明确要求去掉该逻辑）；写 PLC 的代码保留、改配置即可恢复。
         /// </summary>
         public SnRouteConfig Sn { get; set; } = new SnRouteConfig();
+
+        /// <summary>
+        /// S7-300 / MES 中转配置（V2.18.0，JSON 段 `s7Relay`，见 S7RelayConfig）。
+        /// 现场主控 PLC 是汇川、客户 MES 只支持西门子驱动，故增加一台 S7-300 做协议中转：
+        /// 上位机按固定偏移把 SN/判定/心跳写进 S7-300 的 DB1，MES 只读 DB1（点表不改）。
+        /// 施工依据见 docs/S7-300_MES中转_上位机二次开发指南.md。
+        /// </summary>
+        public S7RelayConfig S7Relay { get; set; } = new S7RelayConfig();
     }
 
     /// <summary>
@@ -1256,14 +1266,14 @@ namespace IrisVision.Models
     /// </summary>
     public class SnRouteConfig
     {
-        /// <summary>SN 去向目标（V2.17.3 起默认 "Plc"）：'Plc'=写 PLC SN 寄存器区
-        /// （协议 40013 起，PLC 读到 40004=1 后读本区即得本件 SN）——【当前默认】：
-        /// 现场 PLC 需要扫码信息，默认直接写 PLC，不配 sn 段也能传；
-        /// 'Mes'=SN 后台 HTTP POST 上传给 MES（不写 PLC SN 寄存器区）。
+        /// <summary>SN 去向目标（V2.18.0 起默认 "Off"）：'Off'=不往汇川 PLC 写 SN（【当前默认】——
+        /// 现场 SN 改由 S7-300 中转交给 MES，汇川不再要 SN，见 S7RelayConfig）；
+        /// 'Plc'=写汇川 PLC SN 寄存器区（协议 40013 起，PLC 读到 40004=1 后读本区即得本件 SN，
+        /// 代码保留、需要时改配置即可恢复）；'Mes'=SN 后台 HTTP POST 上传给 MES。
         /// 无界面入口，只改 appconfig.json 的 sn.target（大小写不敏感）；
-        /// 空/非法值由 ConfigStore.ApplyDefaults 归一为 "Plc"（见 SerialNumberTargets.Normalize）。
-        /// 【注意】二者互斥：Target=Plc 时不传 MES；Target=Mes 时不写 PLC SN 区。</summary>
-        public string Target { get; set; } = SerialNumberTargets.Plc;
+        /// 空/非法值由 ConfigStore.ApplyDefaults 归一为 "Off"（见 SerialNumberTargets.Normalize）。
+        /// 【注意】三者互斥：Target=Off 时既不写汇川 SN 区也不上传 MES。</summary>
+        public string Target { get; set; } = SerialNumberTargets.Off;
 
         /// <summary>MES 接收 SN 的完整 URL（V2.15.19，如 http://19.87.x.x:8080/api/sn）。
         /// 仅 Target 为 "Mes" 时生效；MesService 以 HTTP POST JSON 提交。</summary>
@@ -1280,36 +1290,207 @@ namespace IrisVision.Models
     /// 测试用例两处都要用——收敛到这里统一维护，禁止各处再各写一套字符串比较
     /// （改目标名/改默认值时漏一处就是隐性 bug）。
     /// 存储值大小写不敏感（json 手写 "plc" 也能识别），但落盘统一用常量规范值。
-    /// 【默认方向】默认目标 = Plc（SN 传 PLC 的 40013~40024 区）——空/非法值一律归一到 Plc；
-    /// 【V2.17.3 变更】原默认是 Mes（V2.15.20 起），现场 PLC 需要扫码信息且现场配置没有 sn 段时
-    ///  SN 会因"默认 Mes + mesUrl 为空"而**哪儿也没去**（PLC 永远读 40013~40024 全 0），
-    ///  故把默认方向改回 Plc：不做任何配置即默认把 SN 写给 PLC。
-    /// 要改走 MES 只需把 sn.target 显式配成 "Mes" 并配好 sn.mesUrl。
+    /// 【默认方向 V2.18.0 起 = Off（不写汇川 PLC 的 SN 区）】现场改由 S7-300 中转把 SN 交给 MES
+    /// （见 S7RelayConfig），用户明确要求"去掉向汇川 PLC 写入 SN 的逻辑"。空/非法值一律归一到 Off，
+    /// 即**不做任何配置也不会再写汇川 SN 区**；需要恢复写汇川时把 sn.target 显式配成 "Plc"。
+    /// 【历史】V2.15.19 默认 Plc → V2.15.20~V2.17.2 默认 Mes → V2.17.3 改回 Plc（现场 PLC 要扫码
+    ///  信息）→ V2.18.0 改为 Off（SN 改走 S7-300 中转，汇川不再要 SN）。
     /// </summary>
     public static class SerialNumberTargets
     {
         /// <summary>上传 MES（HTTP POST，见 Services/MesService）——需显式配置才走</summary>
         public const string Mes = "Mes";
 
-        /// <summary>写 PLC SN 寄存器区（协议 40013 起）——【V2.17.3 起默认目标】</summary>
+        /// <summary>写汇川 PLC 的 SN 寄存器区（协议 40013 起）——需显式配置才走（V2.18.0 起不再默认）</summary>
         public const string Plc = "Plc";
 
+        /// <summary>不往汇川 PLC 写 SN（V2.18.0 起【默认】）：SN 只经 S7-300 中转交给 MES。
+        /// 选它时汇川 SN 区保持不动（既不写值也不清零），避免与"SN 改走 S7"的现场口径打架。</summary>
+        public const string Off = "Off";
+
         /// <summary>
-        /// 把任意输入归一成规范目标值：空串/ null /非法值一律回落 "Plc"（V2.17.3 起默认 SN 传 PLC；
-        /// V2.15.19 曾回落 Plc、V2.15.20~V2.17.2 回落 Mes）。显式配 "Mes"（含大小写变体）才走 MES。
+        /// 把任意输入归一成规范目标值：空串/ null /非法值一律回落 "Off"（V2.18.0 起默认不写汇川 SN 区；
+        /// V2.17.3~V2.17.x 曾回落 Plc、V2.15.20 曾回落 Mes）。
+        /// 显式配 "Plc" 恢复写汇川 SN 区、配 "Mes" 走 HTTP 上传。
         /// ConfigStore.ApplyDefaults 统一走本方法，json 手改脏值不会让流程崩溃。
         /// </summary>
         public static string Normalize(string target)
         {
             if (string.Equals(target, Mes, StringComparison.OrdinalIgnoreCase)) return Mes;
-            return Plc;   // "Plc"（含大小写变体）与一切非法/空值都归一到规范 Plc（默认写 PLC）
+            if (string.Equals(target, Plc, StringComparison.OrdinalIgnoreCase)) return Plc;
+            return Off;   // 空/非法值归一到规范 Off（默认不写汇川 SN 区）
         }
 
-        /// <summary>该目标下是否要写 PLC SN 寄存器区（Plc 为 true；Mes 为 false）。
+        /// <summary>该目标下是否要写汇川 PLC SN 寄存器区（Plc 为 true；Mes/Off 为 false）。
         /// 注意：无论目标是什么，PLC 扫码结果 40004 的 1/2 握手照常——SN 去向只影响 SN 区，不影响握手。</summary>
         public static bool WritesPlc(string target) => string.Equals(Normalize(target), Plc, StringComparison.OrdinalIgnoreCase);
 
-        /// <summary>该目标下是否要上传 MES（Mes 为 true；Plc 为 false）。</summary>
+        /// <summary>该目标下是否要上传 MES（Mes 为 true；Plc/Off 为 false）。</summary>
         public static bool SendsMes(string target) => string.Equals(Normalize(target), Mes, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// S7 中转的"结果发送粒度"取值（V2.18.1，配置 `s7Relay.resultMode`）。
+    ///
+    /// 【为什么需要这个开关】一台相机有多个拍照点位（U171 上相机 20 个 + 下相机 4 个），
+    /// 协调器是"PLC 请求一个点位 → 拍一次 → 出一个 OK/NG"逐点位跑的。而 MES 点表里
+    /// Result 只有一个 Word（W4214），没有"第 N 个点位"的维度。于是"一个工件该往 MES 发几条"
+    /// 就有两种合理口径，现场按 MES 的统计要求二选一：
+    ///
+    ///   - Aggregate（汇总，**默认**）：整件所有点位拍完后只发 **一条**，
+    ///     任一点位 NG 则整件 NG（NG 优先）。MES 拿到的是"一件产品一条记录"，良率统计准确。
+    ///   - PerStation（分点位）：每个点位判定完立即发一条（点位 1 → 一条、点位 2 → 一条…）。
+    ///     适合 MES 只关心"每个检测点各自的结论"、且能接受同 SN 多条记录的场合。
+    ///
+    /// 【PerStation 的固有限制（选它之前先想清楚）】MES 只有一个 Result 地址、没有点位维度，
+    /// 所以 MES 只能看到"最后写进去的那个点位的结果"——中间点位的 NG 会被后续 OK 覆盖掉。
+    /// 若 MES 需要"逐点位结果"，必须由 MES 方扩展点表（每点位一个 Result 地址）才能实现，
+    /// 光靠上位机改不了。
+    /// </summary>
+    public static class S7ResultModes
+    {
+        /// <summary>整件汇总：所有点位拍完后只发一条最终判定（NG 优先）。V2.18.1 起默认。</summary>
+        public const string Aggregate = "Aggregate";
+
+        /// <summary>分点位：每个点位判定后立即发一条（同 SN 可能有多条，后写覆盖前写）。</summary>
+        public const string PerStation = "PerStation";
+
+        /// <summary>
+        /// 把任意输入归一成规范值：空/null/非法值一律回落 Aggregate（默认整件汇总）。
+        /// 大小写不敏感（json 手写 "aggregate" 也能识别），脏值不会让流程崩溃。
+        /// </summary>
+        public static string Normalize(string mode)
+        {
+            if (string.Equals(mode, PerStation, StringComparison.OrdinalIgnoreCase)) return PerStation;
+            return Aggregate;   // 空/非法值归一到 Aggregate（默认）
+        }
+
+        /// <summary>该模式是否为"整件汇总"（只有 Aggregate 才等所有点位拍完再发）。</summary>
+        public static bool IsAggregate(string mode) => string.Equals(Normalize(mode), Aggregate, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// S7-300 / MES 中转配置（V2.18.0，JSON 段 `s7Relay`）。
+    ///
+    /// 【为什么需要】现场主控 PLC 是汇川，客户 MES 只提供西门子（SIDirect / S7）和三菱驱动，
+    /// 没有汇川驱动。故加一台 S7-300 做协议中转：上位机按固定偏移把数据写进 S7-300 的 DB1，
+    /// MES 只读 DB1（MES 点表不改，仅连接 Slot 由 1 改 2）。S7-300 不参与生产控制，只做数据缓冲区，
+    /// 上位机写入不会影响汇川设备和产线运行。
+    /// 完整施工依据与联调步骤见 docs/S7-300_MES中转_上位机二次开发指南.md。
+    ///
+    /// 【数据口径（V2.18.0 定稿）】
+    ///   - Barcode：本件扫码 SN（扫码枪读码 / 人工补录），硬截断到 18 位（见 4.4 条码长度硬约束：
+    ///     S7 String 占 22 字节、与 Result 重叠 2 字节，超过 18 位会覆盖 Result）；
+    ///   - Result：本件判定码，OK=1 / NG=2（与本项目汇川结果寄存器 40004/40005/40006 的 1=OK、
+    ///     2=NG 编码完全一致，MES 侧语义不打架）；
+    ///   - PLC_heartbeat：上位机每秒翻转一次（0↔1），表示与汇川通讯正常；
+    ///   - Read_ready：新数据（SN/判定）就绪时置 1，MES 读完后由 MES 写 COMPLETE=1，
+    ///     上位机见到 COMPLETE 再清 Read_ready（三拍握手，见 Services/S7RelayService）。
+    ///
+    /// 【地址语义尚未实测（文档 8.2）】MES 配的是 W4200/W4201/...（字索引），按字索引换算成
+    /// 字节偏移是 8400/8402/...；但也可能是字节偏移（4200/4201/...）。文档明确说这一条"待 8.2 实测"，
+    /// 故所有偏移都做成配置项：现场按 8.2 判定结果改 json 即可，不用改代码重发版本。
+    /// 默认值按"字索引"（最可能成立的假设）填写。
+    ///
+    /// 【Boolean 写法（文档 4.2.2）】S7 是大端，写 Word=1 会变成 {0x00,0x01}、首字节是 0，
+    /// MES 若取首字节就永远读到 False。故布尔信号统一按"首字节 0x01 + 次字节 0x00"写
+    /// （Word=256 非零、首字节又是 1，两种判定都过）。本服务已内置该写法，配置只给偏移。
+    /// </summary>
+    public class S7RelayConfig
+    {
+        /// <summary>是否启用 S7-300 中转（V2.18.0，默认 true）。
+        /// 关闭时完全不建连、不写任何字节（现场没有 S7-300 的机器可关掉，避免日志刷"连不上"）。</summary>
+        public bool Enabled { get; set; } = true;
+
+        /// <summary>S7-300 的 IP（文档 3.1，默认 19.87.6.50）。
+        /// 上位机与 S7-300 同网段时直连该地址；若上位机只能走路由器，填路由器 WAN 口
+        /// （192.168.115.218），Rack/Slot 不变。</summary>
+        public string IpAddress { get; set; } = "19.87.6.50";
+
+        /// <summary>CPU 类型（文档 3.2，S7-300 固定 CpuType.S7300）。
+        /// 存储为字符串，由 S7RelayService 映射成 S7.Net.CpuType 枚举（非法值回落 S7300）。</summary>
+        public string CpuType { get; set; } = "S7300";
+
+        /// <summary>机架号（文档 3.2，S7-300 固定 0）</summary>
+        public short Rack { get; set; }
+
+        /// <summary>槽号（文档 3.2，S7-300 CPU 固定在 2 号槽——填 1 会报 Configuration Error）</summary>
+        public short Slot { get; set; } = 2;
+
+        /// <summary>数据块号（文档 4.1，现场固定 DB1）</summary>
+        public int DataBlock { get; set; } = 1;
+
+        /// <summary>连接/读写超时毫秒（文档 6.1 要求 3 秒）</summary>
+        public int TimeoutMs { get; set; } = 3000;
+
+        /// <summary>写入周期毫秒（文档 6.2 建议 200~500ms，默认 200）。
+        /// 采集与写入解耦：业务侧只更新缓存里的最新值，本服务按该周期批量写 S7，写失败不影响业务。</summary>
+        public int WriteIntervalMs { get; set; } = 200;
+
+        /// <summary>PLC_heartbeat 翻转周期毫秒（文档 5.3 建议每 1 秒翻转一次，默认 1000）</summary>
+        public int HeartbeatIntervalMs { get; set; } = 1000;
+
+        // ─── DB1 字节偏移（文档 4.2；默认按"字索引"换算，即 W4200 → 8400）───
+        // 布尔信号每个占 2 字节（首字节 0x01/0x00 + 次字节固定 0），见类注释"Boolean 写法"。
+
+        /// <summary>PLC_heartbeat 字节偏移（文档 4.2，字索引默认 8400 = W4200）。
+        /// 上位机每秒翻转：置 1 写 {0x01,0x00}、置 0 写 {0x00,0x00}。</summary>
+        public int HeartbeatOffset { get; set; } = 8400;
+
+        /// <summary>MES_heartbeat 字节偏移（文档 4.2，字索引默认 8402 = W4201）。
+        /// 【只读不写】该点由 MES 写入，上位机只读取用于状态展示（文档 7.3 注意 1：
+        /// 上位机不要覆盖它，避免与 MES 打架）。</summary>
+        public int MesHeartbeatOffset { get; set; } = 8402;
+
+        /// <summary>Read_ready 字节偏移（文档 4.2，字索引默认 8404 = W4202）。
+        /// 新数据就绪时置 1；MES 读完后写 COMPLETE=1，上位机见到 COMPLETE 再清本信号。</summary>
+        public int ReadReadyOffset { get; set; } = 8404;
+
+        /// <summary>Read_compl(COMPLETE) 字节偏移（文档 4.2，字索引默认 8406 = W4203）。
+        /// 【只读不写】该点由 MES 写入，上位机读取它判断"MES 已取走本件数据"，读到非零即清 Read_ready。</summary>
+        public int ReadCompleteOffset { get; set; } = 8406;
+
+        /// <summary>Barcord 的 S7 String 起始字节偏移（文档 4.2/4.3，字索引默认 8408 = S7STRING4204）。
+        /// 占 22 字节：偏移 0=最大长度(固定 20)、偏移 1=实际长度、偏移 2~21=ASCII 字符。</summary>
+        public int BarcodeOffset { get; set; } = 8408;
+
+        /// <summary>Result 的 Word 字节偏移（文档 4.2，字索引默认 8428 = W4214）。
+        /// 写大端 2 字节（高字节在前）：OK=1 → {0x00,0x01}，NG=2 → {0x00,0x02}。
+        /// ⚠️ 不要用 BitConverter.GetBytes（小端会写反），本服务内部已按"高字节在前"手动组装。</summary>
+        public int ResultOffset { get; set; } = 8428;
+
+        /// <summary>条码最大长度（文档 4.3/4.4，默认 18）。
+        /// S7 String 头里"最大长度"字段固定写 20（MES 点表 S7STRING4204,20），但字符区只有 18 位
+        /// 是安全的：19 位起会覆盖 Result（8428~8429）。上位机写 Barcord 时按本值硬截断。</summary>
+        public int BarcodeMaxChars { get; set; } = 18;
+
+        /// <summary>
+        /// 结果发送粒度（V2.18.1，取值见 <see cref="S7ResultModes"/>，默认 Aggregate）。
+        ///
+        /// 【为什么要有这个开关】一台相机有多个拍照点位（U171 上 20 + 下 4），协调器逐点位出
+        /// OK/NG；而 MES 点表里 Result 只有一个 Word、没有"点位"维度，"一个工件发几条"必须
+        /// 由现场按 MES 统计口径决定：
+        ///   - `Aggregate`（**默认**）=整件所有点位拍完后只发 **一条**，任一点位 NG 则整件 NG
+        ///     （NG 优先）。MES 看到"一件产品一条记录"，良率统计准确。
+        ///   - `PerStation`=每个点位判定后立即发一条（同 SN 多条、后写覆盖前写）。
+        ///     注意 MES 只有一个 Result 地址，选它时 MES 只能看到"最后写入的那个点位"的结果，
+        ///     中间点位的 NG 会被后续 OK 覆盖——除非 MES 方扩展点表，否则无法逐点位留痕。
+        ///
+        /// 非法/空值由 <see cref="S7ResultModes.Normalize"/> 归一到 Aggregate。
+        /// </summary>
+        public string ResultMode { get; set; } = S7ResultModes.Aggregate;
+
+        /// <summary>
+        /// 整件汇总的空闲超时毫秒（V2.18.1，默认 3000，仅 ResultMode=Aggregate 生效）。
+        ///
+        /// 【作用】Aggregate 模式要等"本件所有点位都拍完"才结算最终判定。但 PLC 未必每个点位
+        /// 都会发请求（点位被禁用、操作员中断、某点位失败后停线），光靠"凑满点位数"可能永远
+        /// 等不到。本值定义"距最后一个点位结果超过多少毫秒没再有新点位，就按已攒结果结算"，
+        /// 保证 MES 一定能收到本件数据（NG 优先仍然成立）。
+        ///
+        /// 【取值建议】默认 3000ms——现场单点位拍照 + 归档约 0.5~3s，留足相邻点位间隔；
+        /// 若现场节拍很慢（点位间隔 >3s），调大到 5000~8000，避免"还没拍完就提前结算"。
+        /// </summary>
+        public int AggregateIdleMs { get; set; } = 3000;
     }
 }

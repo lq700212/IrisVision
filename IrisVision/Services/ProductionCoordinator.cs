@@ -75,6 +75,10 @@ namespace IrisVision.Services
         /// 归 MainForm 所有（BuildServices 创建/释放），协调器只调用不 Dispose。可为 null（未传时
         /// Mes 目标等于丢了上传通路，DeliverSerialNumber 已做空判防御，不影响 PLC 流程）。</summary>
         private readonly MesService _mes;
+        /// <summary>S7-300 / MES 中转服务（V2.18.0）：本件 SN 与判定写进 S7-300 的 DB1，MES 只读 DB1。
+        /// 归 MainForm 所有（BuildServices 创建/释放），协调器只调用不 Dispose。可为 null（未启用/未传时
+        /// 等于没有 S7 中转通路，不影响汇川 PLC 的扫码/相机流程）。</summary>
+        private readonly S7RelayService _s7;
         /// <summary>窗口↔点位独立映射（V2.13，当前型号解析结果）：Points[i] = 窗口 i+1 对应的
         /// (相机ID CameraId, 点位号)。PLC 请求点位据此反查唯一窗口（见 TryResolveActiveWindow）。</summary>
         private readonly List<WindowPointItem> _windowPointMap;
@@ -300,7 +304,8 @@ namespace IrisVision.Services
                                      List<ModelWindowPointMap> windowPointMaps,
                                      int windowCount,
                                      SnRouteConfig snRoute = null,
-                                     MesService mes = null)
+                                     MesService mes = null,
+                                     S7RelayService s7 = null)
         {
             _plc = plc;
             _cameras = cameras ?? new List<KeyenceIV4Camera>();
@@ -309,10 +314,13 @@ namespace IrisVision.Services
             _windowEnabled = windowEnabled;
             _productModel = productModel ?? "";
             // V2.15.19：SN 去向（Mes=默认传 MES / Plc=写寄存器）与 MES 上传服务。两者都可空：
-            // snRoute 空按默认 "Mes" 兜底（DeliverSerialNumber 内 Normalize 归一）；mes 空只丢
-            // MES 上传通路，不影响 PLC 流程（MainForm.BuildServices 正常都传）。
+            // snRoute 空按默认 "Off" 兜底（DeliverSerialNumber 内 Normalize 归一，V2.18.0 起默认不写汇川）；
+            // mes 空只丢 MES 上传通路，不影响 PLC 流程（MainForm.BuildServices 正常都传）。
             _snRoute = snRoute;
             _mes = mes;
+            // V2.18.0：S7-300 中转服务（SN/判定写 DB1 给 MES 读）。可空——未启用时传 null，
+            // 协调器只是少了 S7 那条上报通路，汇川扫码/相机/握手流程完全不受影响。
+            _s7 = s7;
             // V2.13：窗口↔点位独立映射（按型号分表）。解析当前型号的映射（缺表/长度不对回退
             // 默认铺排），PLC 请求点位据此反查唯一窗口（见 TryResolveActiveWindow）。
             // V2.14.18：映射表长度 = 布局窗口总数 windowCount（非自适=行列乘积、含空窗口），
@@ -595,6 +603,14 @@ namespace IrisVision.Services
             // UI 侧 BeginInvoke 回 UI 线程再遍历窗口 SetImage(null)。
             RoundStarted?.Invoke();
 
+            // 【V2.18.1 S7 中转：新件开始】通知 S7 中转服务"这是新的一件"，让它重置整件汇总状态
+            // 并清掉上一件的判定。不这么做的话，SetSerialNumber 换 SN 时 _result 还是上一件的值，
+            // 后台线程会立刻把"新条码 + 旧判定"当成有效变化发给 MES（V2.18.0 的缺陷）。
+            // 同时把"本件预计要拍的点位数"告诉它——Aggregate 模式靠这个判断整件是否拍完，
+            // 只统计"有点位且窗口启用"的（空窗口/禁用点位不会拍，算进分母就永远凑不满）。
+            try { _s7?.BeginPiece(CountActiveStations()); }
+            catch (Exception ex) { LogHelper.Warn("S7 中转重置整件状态失败（不影响汇川流程）：" + ex.Message); }
+
             // 码时间窗过滤（V2.14.9）：已有码，但太旧（超过请求前 ScanCodeKeepMs）→ 当残留丢弃。
             if (_serialReceived &&
                 (DateTime.UtcNow - _serialArrivedUtc).TotalMilliseconds > ScanCodeKeepMs)
@@ -623,26 +639,39 @@ namespace IrisVision.Services
         }
 
         /// <summary>
-        /// 扫码 SN 去向分流（V2.15.19，V2.17.3 起默认 "Plc"）：本协调器内所有"把 SN 交给外部"的动作【唯一收口】，
-        /// 按 sn.target 二选一路由——
-        ///   - "Plc"（【V2.17.3 起默认】）：写 PLC SN 寄存器区（协议 40013~40024，既有流程，
-        ///     含传 "" 整区清 0），不上传 MES。现场 PLC 要扫码信息、且不做任何配置即生效；
-        ///   - "Mes"：不写 PLC SN 区（保持全 0），SN 经 MesService 后台 HTTP 上传。
+        /// 扫码 SN 去向分流（V2.15.19；V2.18.0 起默认 "Off" + 新增 S7-300 中转）：
+        /// 本协调器内所有"把 SN 交给外部"的动作【唯一收口】，按 sn.target 路由到汇川 PLC，
+        /// 同时【无条件】把 SN 交给 S7-300 中转（MES 走 S7 这条路，与 sn.target 无关）——
+        ///   - "Off"（【V2.18.0 起默认】）：不写汇川 PLC 的 SN 寄存器区（协议 40013~40024），
+        ///     也不上传 MES；汇川 SN 区保持不动（既不写值也不清零）。
+        ///     现场 SN 改由 S7-300 中转交给 MES（见 S7RelayService），用户明确要求去掉写汇川 SN 的逻辑；
+        ///   - "Plc"：写汇川 PLC SN 寄存器区（协议 40013~40024，既有流程，含传 "" 整区清 0），
+        ///     不上传 MES。写 PLC 的代码保留，需要时改配置即可恢复；
+        ///   - "Mes"：不写汇川 SN 区（保持全 0），SN 经 MesService 后台 HTTP 上传。
+        /// 【S7-300 中转（V2.18.0）】无论 sn.target 是什么，都调 _s7.SetSerialNumber(serial) 更新缓存，
+        /// 由 S7RelayService 的后台线程按周期写 DB1——这条路是"MES 读 SN"的正式通路。
+        /// 传 "" 时同样更新（写空 S7 String），防上一件条码残留被 MES 误读。
         /// 配置无界面入口，只改 appconfig.json 的 sn.target（见 SnRouteConfig 与 docs/MES对接说明.md）。
         /// 【时序红线】PLC 目标的写入是同步的——调用点保证在 WriteScanResult(1) 之前完成，
         /// "SN 先于结果落地"（PLC 读到 40004=1 时 SN 区必已就绪）；MES 上传是后台异步的，
-        /// 绝不阻塞扫码通道（MES 慢/断网都不影响 PLC 握手节拍）。
+        /// S7 中转只是更新缓存（微秒级），绝不阻塞扫码通道（S7 慢/断网都不影响 PLC 握手节拍）。
         /// 【结果握手不受影响】无论 target 是什么，扫码结果 40004 的 1/2 写入与补录覆盖流程
         /// 完全不变——SN 去向只路由 SN 本身，不碰 PLC 握手协议。
         /// </summary>
-        /// <param name="serial">本件 SN；传 "" 表示"本件无有效 SN"——只清 PLC SN 区防旧件残留，
-        /// MES 侧没有"空 SN"上报的概念，不会发送。</param>
+        /// <param name="serial">本件 SN；传 "" 表示"本件无有效 SN"——Plc 目标下清汇川 SN 区防旧件残留，
+        /// MES 侧没有"空 SN"上报的概念不会发送，S7 中转则写空 S7 String 防残留。</param>
         private void DeliverSerialNumber(string serial)
         {
-            // 配置为空按 "Plc" 兜底（Normalize 同时把非法脏值归一到规范值，json 手改不崩流程）
+            // 配置为空按 "Off" 兜底（Normalize 同时把非法脏值归一到规范值，json 手改不崩流程）
             string target = Models.SerialNumberTargets.Normalize(_snRoute?.Target);
 
-            // PLC 侧：Plc 写 SN 区（serial="" 即整区清 0，防旧件残留被 PLC 误读——既有语义）；Mes 跳过
+            // S7-300 中转（V2.18.0）：无条件更新缓存，后台线程按周期写 DB1 → MES 读。
+            // 放在最前面：这是"MES 拿到 SN"的正式通路，与 sn.target 解耦（现场口径已改）。
+            try { _s7?.SetSerialNumber(serial); }
+            catch (Exception ex) { LogHelper.Warn("S7 中转更新 SN 失败（不影响汇川流程）：" + ex.Message); }
+
+            // 汇川 PLC 侧：仅 target=Plc 才写 SN 区（V2.18.0 起默认 Off=不写，
+            // serial="" 时整区清 0 是 Plc 目标下的既有语义）；Mes/Off 跳过。
             if (Models.SerialNumberTargets.WritesPlc(target))
                 _plc.WriteSerialNumber(serial);
 
@@ -1105,6 +1134,12 @@ namespace IrisVision.Services
                 _chanResult = code;
                 _plc.WriteCameraResult(cfg, code);
                 _chanResultWriteUtc = DateTime.UtcNow;   // V2.14.43：记写结果时刻（排查日志）
+                // 【V2.18.0 S7-300 中转】把本件判定（OK=1 / NG=2，与汇川结果寄存器同一编码）
+                // 交给 S7 中转服务：它只在内存里记最新值，后台线程按周期写 S7-300 的 DB1 → MES 读。
+                // 与上面写汇川 PLC 是两条互不影响的通路（S7 慢/断网都不影响汇川握手节拍）。
+                // 放在判定即写之后：这是"本件结论已定"的唯一时刻，与写汇川结果同一处收口，避免漏发。
+                try { _s7?.SetResult(code); }
+                catch (Exception ex) { LogHelper.Warn("S7 中转更新判定失败（不影响汇川流程）：" + ex.Message); }
                 // 【V2.14.40 失败收口】判定即写成功 = 真实结果已落 PLC，finally 不再补写兜底 NG。
                 plcResultWritten = true;
                 // V2.14.43 排查日志：写后立即【读回自校验】——确认值真的落进 DataStore 结果寄存器。
@@ -1534,6 +1569,37 @@ namespace IrisVision.Services
             if (_windowEnabled == null) return true;
             if (w < 1 || w > _windowEnabled.Count) return true;
             return _windowEnabled[w - 1];
+        }
+
+        /// <summary>
+        /// 计算"本件预计要拍的点位数"（V2.18.1，供 S7 中转 Aggregate 模式判断整件是否拍完）。
+        ///
+        /// 【口径】= 当前型号的窗口↔点位映射里"有点位且窗口启用"的条目数——与协调器实际
+        /// 会去拍的点位完全一致（空窗口/禁用点位不拍，不能算进分母，否则永远凑不满）。
+        ///   - 映射表为空（极端兜底）→ 退回各相机点位表条目数之和（DisplayConfig.WindowCountFor）；
+        ///   - 结果至少为 1（防 0 导致"永远结算不了"）。
+        ///
+        /// 【为什么要减掉禁用点位】现场可能长期禁用某些点位（相机没装/工位不用），
+        /// 若分母仍按"全部点位"算，_aggShot 永远达不到目标 → 整件判定永远不结算，
+        /// MES 一件都收不到。必须只统计"实际会拍"的点位。
+        /// </summary>
+        private int CountActiveStations()
+        {
+            int n = 0;
+            if (_windowPointMap != null && _windowPointMap.Count > 0)
+            {
+                for (int i = 0; i < _windowPointMap.Count; i++)
+                {
+                    // 空窗口（null 条目）= 没有点位，不拍；窗口被禁用 = 也不拍
+                    if (_windowPointMap[i] != null && IsWindowEnabled(i + 1)) n++;
+                }
+            }
+            if (n <= 0)
+            {
+                // 兜底：映射表异常时按相机点位表条目和算（至少 1，见 WindowCountFor）
+                n = Models.DisplayConfig.WindowCountFor(_cameraCfgs, _productModel);
+            }
+            return Math.Max(1, n);
         }
 
         /// <summary>
