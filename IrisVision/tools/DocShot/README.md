@@ -9,6 +9,8 @@
   根因未查明，直接绕过。
 - 动态态（主界面 OK/NG 完成态，无硬件演不出）→ `DocShot.cs` harness 演出。
   主界面全屏无边框问题，不受影响。
+  报表窗（V2.18.3 起）：同样是 harness 演出——直填演示行（不建库、不碰
+  `Config\report.db`），否则未启用/空库截图对培训文档没有意义。
 
 ## RealShot（真进程驱动）
 
@@ -26,7 +28,7 @@
 - 跑完删 exe/pdb；`Logs\` 全程备份、跑完还原（真进程启动即写当天日志），
   控制台打 "logs restored" 确认行，不污染开发机日志。
 
-## DocShot（harness 演出，主界面专用）
+## DocShot（harness 演出：主界面完成态 + 报表窗演示数据）
 
 ## 编译（仓库根，产物跑完即删，不污染 bin）
 
@@ -51,7 +53,7 @@
 - 读真实 `Config\appconfig.json`（仅显示不保存，各窗体传 JSON 深拷贝副本）。
 - `Logs\` 全程备份、跑完还原（控制台打"Logs 已还原"确认行），不污染开发机日志。
 - 跑完删 `cc_docshot.exe`（+pdb），bin 里不留非交付物。
-- 全程无人值守约 1~2 分钟（等 PLC 建站 + 相机/扫码枪连接超时 + 11 张×0.7s）。
+- 全程无人值守约 1~2 分钟（等 PLC 建站 + 相机/扫码枪连接超时 + 12 张×0.7s）。
 
 ## R1 数据路径（确定性演出，无随机）
 
@@ -60,9 +62,9 @@
   反射调 `MainForm.OnInspectionFinished`（该方法注释明示支持 harness 直连，
   UI 线程同步路径，计数/徽标/图片全是真实方法刷的）。先喂 3 个 OK 拍
   `main_ok`，再喂 2 个 NG 拍 `main_ng`（总数 5、OK 3、NG 2）。
-- 其余 8 窗：真实构造 + 真实配置 clone；`SerialInputForm` 预填 `DEMO-SN-0001`、
+- 其余 9 窗：真实构造 + 真实配置 clone；`SerialInputForm` 预填 `DEMO-SN-0001`、
   `ScannerFailForm` 带 `ERROR` 失败文本、`DeveloperModeForm` 传 null 服务+空列表
-  （只截图不点按钮，无需设备）。
+  （只截图不点按钮，无需设备）、`ReportForm` 反射直填演示件/点位行（不建库）。
 
 ## R2 截图方式
 

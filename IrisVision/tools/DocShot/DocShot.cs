@@ -12,7 +12,7 @@ using IrisVision.Services;
 using IrisVision.Views;
 using Newtonsoft.Json;
 
-// DocShot：培训文档截图 harness（V2.16.6 新建，一次全跑 11 张真图，存 docs/images/）。
+// DocShot：培训文档截图 harness（V2.16.6 新建，一次全跑 12 张真图，存 docs/images/）。
 // 手段：独立 exe 直接 new 真实窗体（PrintWindow 整窗，含标题栏），绝不手工开窗。
 // 数据：① 主界面完成态走生产路径——演示 jpeg 经 ProductionCoordinator.LoadThumbnailSafe
 //   真实解码 → 反射调 MainForm.OnInspectionFinished（该方法注释明示支持 harness 直连），
@@ -188,6 +188,66 @@ public static class DocShot
         catch { }
     }
 
+    /// <summary>
+    /// 给报表窗塞演示数据（V2.18.3）。报表窗构造时会按当前时间查库，报表未启用时是空表 +
+    /// "未启用"提示，不适合做培训配图；这里用反射往两张表格填与真实查询同形的演示行
+    /// （6 件、含 NG），结果列颜色也调窗口自己的 ColorizeResultCell，保证与真机一致。
+    /// 【为什么不建真库】DocShot 是"只读不写"工具：建库会污染 bin\Debug\Config\report.db（现场数据）。
+    /// </summary>
+    private static void FillDemoReport(Form report)
+    {
+        var t = report.GetType();
+        var g1 = (DataGridView)t.GetField("_gridPieces", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).GetValue(report);
+        var g2 = (DataGridView)t.GetField("_gridStations", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).GetValue(report);
+        var lbl = (Label)t.GetField("_lblStatus", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).GetValue(report);
+        var colorize = t.GetMethod("ColorizeResultCell", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+
+        // 件级：时间 / SN / 型号 / 上相机 / 下相机 / 总结果 / 点位数 / OK / NG / 耗时(ms)
+        var pieces = new[]
+        {
+            new object[] { "2026-12-01 08:12:03", "U171-20261201-0001", "U171", "OK", "OK", "OK", 21, 21, 0, 18432 },
+            new object[] { "2026-12-01 08:13:27", "U171-20261201-0002", "U171", "OK", "OK", "OK", 21, 21, 0, 17905 },
+            new object[] { "2026-12-01 08:14:51", "U171-20261201-0003", "U171", "NG", "OK", "NG", 21, 20, 1, 19118 },
+            new object[] { "2026-12-01 08:16:02", "U171-20261201-0004", "U171", "OK", "OK", "OK", 21, 21, 0, 18077 },
+            new object[] { "2026-12-01 08:17:35", "U171-20261201-0005", "U171", "OK", "OK", "OK", 21, 21, 0, 18641 },
+            new object[] { "2026-12-01 08:19:08", "Z121-20261201-0006", "Z121", "OK", "NG", "NG", 21, 20, 1, 18352 }
+        };
+        g1.Rows.Clear();
+        foreach (var p in pieces)
+        {
+            int idx = g1.Rows.Add(p);
+            // 上/下/总结果三列按窗口自己的语义色规则上色（OK 绿 / NG 红）
+            if (colorize != null)
+            {
+                colorize.Invoke(null, new object[] { g1.Rows[idx].Cells[3], (string)p[3] == "OK" ? 1 : 2 });
+                colorize.Invoke(null, new object[] { g1.Rows[idx].Cells[4], (string)p[4] == "OK" ? 1 : 2 });
+                colorize.Invoke(null, new object[] { g1.Rows[idx].Cells[5], (string)p[5] == "OK" ? 1 : 2 });
+            }
+        }
+
+        // 点位明细：相机 / 点位 / 程序 / 结果 / 耗时(ms) / 图片路径 / 时间
+        var stations = new[]
+        {
+            new object[] { "上相机", 1, "P000", "OK", 412, @"D:\IV存图\2\2026.12.01\U171-20261201-0003\2\OK\0001_20261201_081451_203.jpeg", "2026-12-01 08:14:52.118" },
+            new object[] { "上相机", 3, "P002", "OK", 386, @"D:\IV存图\2\2026.12.01\U171-20261201-0003\2\OK\0003_20261201_081452_165.jpeg", "2026-12-01 08:14:52.901" },
+            new object[] { "上相机", 7, "P003", "NG", 1204, @"D:\IV存图\2\2026.12.01\U171-20261201-0003\2\NG\0007_20261201_081453_402.jpeg", "2026-12-01 08:14:54.203" },
+            new object[] { "上相机", 9, "P005", "OK", 431, @"D:\IV存图\2\2026.12.01\U171-20261201-0003\2\OK\0009_20261201_081454_788.jpeg", "2026-12-01 08:14:55.512" },
+            new object[] { "下相机", 1, "P000", "OK", 268, @"D:\IV存图\1\2026.12.01\U171-20261201-0003\1\OK\0001_20261201_081455_103.jpeg", "2026-12-01 08:14:55.884" },
+            new object[] { "下相机", 2, "P001", "OK", 257, @"D:\IV存图\1\2026.12.01\U171-20261201-0003\1\OK\0002_20261201_081455_512.jpeg", "2026-12-01 08:14:56.302" },
+            new object[] { "下相机", 3, "P002", "OK", 249, @"D:\IV存图\1\2026.12.01\U171-20261201-0003\1\OK\0003_20261201_081455_906.jpeg", "2026-12-01 08:14:56.701" }
+        };
+        g2.Rows.Clear();
+        foreach (var s in stations)
+        {
+            int idx = g2.Rows.Add(s);
+            if (colorize != null)
+                colorize.Invoke(null, new object[] { g2.Rows[idx].Cells[3], (string)s[3] == "OK" ? 1 : 2 });
+        }
+
+        if (lbl != null)
+            lbl.Text = "共 6 件（最多显示 2000 件）；库：Config\\report.db";
+    }
+
     // 演示件图：自带"演示图片"字样，经生产 LoadThumbnailSafe 解码进内存。
     private static string MakeDemoImage(string dir, string file, bool isOk, string sn)
     {
@@ -269,6 +329,13 @@ public static class DocShot
             Shoot(new DeveloperModeForm(null, new List<KeyenceIV4Camera>(),
                 new List<IScanner>(), new List<ScanConfig>(), null,
                 new List<CameraConfig>(), demoSn, clone), "devmode");
+
+            // ---- 本地数据报表（V2.18.3 新增）：演示数据直填表格（未启用/空库截图不适合文档）----
+            var reportSvc = new ReportService(new ReportConfig { Enabled = false });
+            var reportFrm = new ReportForm(reportSvc);
+            FillDemoReport(reportFrm);
+            Shoot(reportFrm, "report");
+            try { reportSvc.Dispose(); } catch { }
 
             // ---- 主界面（三态：空闲 / OK / NG，同一窗体连续演出） ----
             var main = new MainForm();

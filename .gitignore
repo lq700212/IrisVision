@@ -10,9 +10,25 @@ debug.log
 Config/*.json
 *.tmp
 
+# HSL 商业授权文件（V2.18.2，商业授权码不入库；现场部署放 exe 同目录）
+hsl.dat
+
+# 本地数据报表数据库（V2.18.2，运行时按件记检测数据；默认落在 Config/report.db 或现场配置的路径）
+Config/*.db
+Config/*.db-wal
+Config/*.db-shm
+*.db-wal
+*.db-shm
+
 # 软件激活运行时文件（V2.17.0 起：与 AgingTestSystem 同源，跟机器，绝不入库）
 MainSetting.ini
 MainSetting.ini.bak.*
+# V2.18.4 起 ECDsa 授权状态文件（设备码/挑战/激活记录，跟机器，绝不入库）
+MainSetting/*.ini
+# 授权签发私钥与明文导出（信任根只在厂商电脑，绝不入库/绝不随部署包分发）
+LicenseSignKey.dat
+LicenseSignKey.dat.tmp
+*.plainkey
 
 # VS 用户文件
 *.user

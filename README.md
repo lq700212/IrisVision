@@ -6,15 +6,16 @@
 它派两台基恩士相机切程序开拍，每张图一个 OK/NG 徽标落进大屏窗口矩阵，
 判定立刻写回 PLC 放行，图片按 SN 全量归档。**
 
-![version](https://img.shields.io/badge/version-V2.17.3-blue)
+![version](https://img.shields.io/badge/version-V2.18.4-blue)
 ![framework](https://img.shields.io/badge/-.NET%20Framework%204.7.2%20WinForms-5C2D91?logo=dotnet)
 ![language](https://img.shields.io/badge/language-C%23%207.3-239120?logo=csharp)
 ![platform](https://img.shields.io/badge/platform-Windows-0078D6?logo=windows)
-![tests](https://img.shields.io/badge/tests-612%20regression%20%2B%2080%20UI-passing)
+![tests](https://img.shields.io/badge/tests-793%20regression%20%2B%20129%20UI-passing)
 
 软件中文名**光阑视界**、英文名 **IrisVision**（V2.16.9 起工程名 / exe 文件名 /
 命名空间统一为 IrisVision；此前叫 CommandCenter，项目未上线不兼容旧名）。
-Windows 桌面程序，第三方 DLL 随仓库 `libs/` 拷贝——**离线可编译，不依赖 NuGet**。
+Windows 桌面程序，第三方 DLL 随仓库 `libs/` 与 `ThirdParty/kaleidoscope` 子模块拷贝——
+**离线可编译，不依赖 NuGet**（首次拉代码先执行 `git submodule update --init`）。
 
 </div>
 
@@ -44,8 +45,8 @@ Windows 桌面程序，第三方 DLL 随仓库 `libs/` 拷贝——**离线可�
 | ![登录](docs/images/login.png) | ![补录 SN](docs/images/serialinput.png) |
 | **扫码枪异常提醒（可今日静音）** | **开发者模式（通讯验证 + 账号管理）** |
 | ![扫码枪异常](docs/images/scannerfail.png) | ![开发者模式](docs/images/devmode.png) |
-| **产品型号↔PLC 序号配置** | |
-| ![型号配置](docs/images/modelindex.png) | |
+| **产品型号↔PLC 序号配置** | **本地数据报表（演示数据，可导出 Excel）** |
+| ![型号配置](docs/images/modelindex.png) | ![本地数据报表](docs/images/report.png) |
 
 ## 快速开始
 
@@ -54,7 +55,7 @@ Windows 桌面程序，第三方 DLL 随仓库 `libs/` 拷贝——**离线可�
 & "D:\Program Files\Microsoft Visual Studio\18\Enterprise\MSBuild\Current\Bin\MSBuild.exe" `
   IrisVision/IrisVision.csproj /p:Configuration=Debug /p:Platform=AnyCPU /t:Build /nologo /v:m /m
 
-# ② 自动化验证（构建 → 612 条回归用例 → 80 条 UI 交互 → 两轮进程冒烟，一条命令全绿）
+# ② 自动化验证（构建 → 793 条回归用例 → 129 条 UI 交互 → 两轮进程冒烟，一条命令全绿）
 powershell -ExecutionPolicy Bypass -File ".opencode\skills\irisvision-test\scripts\run-all.ps1"
 
 # ③ 桌面快捷方式（名"光阑视界 IrisVision"，图标取 exe 内嵌）
@@ -65,8 +66,9 @@ powershell -ExecutionPolicy Bypass -File ".\IrisVision\tools\Create-DesktopShort
 ```
 
 - 首次启动自动生成 `Config/appconfig.json` 默认配置（按现场两台相机 + 一台 TCP 扫码枪兜底），无需手工初始化。
-- **一键激活**：现场工控机双击 `IrisVision/tools/auto_activate.bat` 即永久激活；
-  程序内主界面【选项】→【软件授权】也可人工激活。未激活只置灰【系统设置】，**不拦生产**。
+- **授权**：设备码形如 `IRIS-XXXXXXXX-XXXXXXXX-XXXX`，报给厂商用
+  `ThirdParty/kaleidoscope/Tools/LicenseIssuer`（签发工具，私钥不入库）生成激活码；
+  程序内主界面【选项】→【软件授权】粘贴激活码即可。未激活只置灰【系统设置】，**不拦生产**。
 
 ## 30 秒看懂一轮生产
 
@@ -130,7 +132,9 @@ PLC 写 40001=1（扫码请求）
 │   ConfigStore             appconfig.json 读写 + 旧配置自动补齐     │
 │   ImageStore              监听 FTP 新图、归档双格式、定期清理过期    │
 │   SecurityUtil            密码 SHA-256 哈希 + 记住密码 DPAPI        │
-│   SoftwareActivation      软件授权（MD5 授权码，跟机器）            │
+│   LicenseRuntime          软件授权唯一入口（ECDsa 签名 / 设备码）    │
+│   ReportService           本地数据报表（SQLite，件级+点位级）        │
+│   SimpleXlsxWriter        报表导出 Excel（零依赖 .xlsx 生成）        │
 │   AppConfig               全部可配置项模型                        │
 └───────────────────────────────────────────────────────────────┘
 ```
@@ -197,6 +201,7 @@ appconfig.json 顶层结构
 ├── scanners[]        扫码枪表（TCP 与串口各自独立成行）
 ├── sn{}              扫码 SN 去向（三选一：Off 默认不写汇川 / Plc / Mes）
 ├── s7Relay{}         S7-300 / MES 中转（IP/Rack/Slot/DB/6 个偏移/周期）
+├── report{}          本地数据报表（是否启用/库路径/保留天数/显示上限）
 └── security{}        管理员 + 开发者账号
 ```
 
@@ -298,6 +303,11 @@ modelStationPrograms:
 
 **配置入口**：系统设置 → PLC 区【S7 中转配置…】按钮（按钮悬停显示当前配置摘要）。
 
+- **通讯底层（V2.18.2）**：`HslCommunication.Profinet.Siemens.SiemensS7Net`（`SiemensPLCS.S300`），
+  连接/读写超时取 `timeoutMs`（默认 3000ms，**真实 TCP 连接超时**，不会像旧库那样卡十几秒）；
+  HSL 商业授权文件 `hsl.dat` 放 exe 同目录（不入库，混淆发布脚本自动带上；缺失时 HSL 受限流运行，
+  程序仍能启动）。
+
 | 字段 | 默认 | 说明 |
 | --- | --- | --- |
 | `enabled` | true | 是否启用；关掉则完全不建连（现场没 S7 的机器关掉，避免日志刷"连不上"） |
@@ -317,6 +327,7 @@ modelStationPrograms:
 | `barcodeMaxChars` | 18 | **必须 ≤18**：19 位起会覆盖 Result（指南 4.4） |
 | `resultMode` | `Aggregate` | **结果发送粒度（V2.18.1）**：`Aggregate`=整件汇总（所有点位拍完只发一条，任一点位 NG 则整件 NG，**NG 优先**）；`PerStation`=分点位（每个点位立即发一条，同 SN 多条、后写覆盖前写）。非法值归一成 `Aggregate` |
 | `aggregateIdleMs` | 3000 | **整件空闲超时（V2.18.1，仅 `Aggregate` 生效）**：距最后一个点位结果超过本值仍无新点位，就按已攒结果结算。PLC 未必发满全部点位，靠它保证 MES 一定收到本件数据 |
+| `verboseLog` | false | **逐信号详细写入日志（V2.18.4）**：勾选后每次心跳/Read_ready/条码/判定写入都记日志（含原始字节，约 1 条/秒）。默认关闭避免刷屏，只在现场排查"MES 收不到 SN/判定"时短时打开 |
 
 - **数据口径**：Barcord = 本件扫码 SN（硬截断 18 位）；Result = 判定码 **OK=1 / NG=2**
   （与汇川结果寄存器 40004/40005/40006 同一编码）。
@@ -335,11 +346,43 @@ modelStationPrograms:
   **尚未实测**"，默认按最可能的字索引填；现场用"持续翻转法"判定后**改配置即可，不用改代码**。
 - **握手**：新数据先落 DB1 → 置 `READY=1` → MES 读完后写 `COMPLETE=1` → 上位机清 `READY`；
   另有 15 秒超时兜底（MES 停机时强制清，防后续件全卡住）。
+- **日志可追溯（V2.18.4）**：常态每件至少留三条——`收到本件 SN=…`、`已写 DB1 并置 Read_ready`
+  （带 SN/判定/三个偏移地址）、`MES 已回 COMPLETE`（带 SN/判定）；写入失败日志带
+  "信号名 + DBB 偏移 + 原始字节"（如 `Result 写入失败（DB1.DBB8428，字节 00 02）`），
+  拿到日志即可区分地址填错 / 值不对 / 网络不通。逐信号明细由 `verboseLog` 控制。
 - **开工提醒**：现场残留的 8400=111、4200=222 必须清零（MES 正在轮询，会当成真实数据）。
 - ⚠️ **旧配置不会自动改方向**：默认值只对"没有 `sn` 段的配置"生效。现场机器若
   `Config\appconfig.json` 里**显式写着 `"target": "Plc"`**（V2.17.3 期间保存过的），
   升级后仍会继续写汇川 SN 区——需在【系统设置】→"SN 传往"选【不写汇川（走 S7 中转）】保存，
   或把 `sn.target` 改成 `"Off"`（或删掉整个 `sn` 段）后重启。
+
+### 本地数据报表（report{}，V2.18.2）
+
+客户 MES 点表固定，只收"SN + 整件总结果"（Result 一个 Word，没有点位维度）。现场判 NG 时
+光看 MES 一条记录无法定位"哪台相机、哪个点位、切了哪个程序、图在哪"。本机 SQLite 按
+**件 + 点位** 两级记录，主界面【选项】→【数据报表…】可查、可导出，**纯本地、不参与生产流程**。
+
+| 字段 | 默认 | 说明 |
+| --- | --- | --- |
+| `enabled` | true | 是否启用；关掉则不进库（不建库、不影响生产） |
+| `dbPath` | `Config/report.db` | 库文件路径，相对 exe 目录；也可填绝对路径 |
+| `keepDays` | 90 | 保留天数，0 = 永不清理；启动 30 秒后首次、之后每天删一次过期记录 |
+| `maxRows` | 5000 | 报表窗口单次查询最多显示件数（1~50000，硬顶 50000）；0/负数按 5000、超大钳 50000。**达到上限时状态栏提示缩小时间范围或按 SN 查询，导出只导出当前这批并明确告知"仅当前 N 件"** |
+
+- **件级（`piece_report`）**：开始/结束时间、SN、型号、**上相机结果 / 下相机结果 / 总结果**、
+  点位数、OK 数、NG 数、耗时。结果编码与 PLC/MES 一致：0=无、1=OK、2=NG。
+- **点位级（`station_report`）**：所在件、SN、相机、点位、程序号、结果、耗时、
+  **归档图片路径**、时间。
+- **件边界** = 一次 PLC 扫码请求（与 S7 汇总的"整件"同口径）；人工补录 SN 会更新到当前件。
+- **性能**：所有写入只入队（微秒级），由 `KxSqliteStore` 唯一写线程批量事务落库（WAL）；
+  查询/导出全在后台线程，**报表故障不影响拍照与 PLC 握手**。
+- **窗口（V2.18.3 改版）**：无边框 + 自定义蓝色菜单栏（图标/标题/副标题 + 右上角最小化/最大化/关闭，
+  可拖动、双击最大化）；按时间范围 + SN 关键字查件级；选中件自动带出点位明细；OK 绿 / NG 红；
+  **双击明细行打开归档图片**；**【导出 Excel】生成 `.xlsx` 两张表**（件级 + 点位明细，表头加粗、
+  冻结首行、列宽已调），生成器 `Utils/SimpleXlsxWriter.cs` 为零依赖手写 OOXML；数据多时右侧有滚动滑块。
+- **部署依赖**：`System.Data.SQLite.dll` + `x64\x86\SQLite.Interop.dll`（exe 目录下两个子目录），
+  发布脚本已自动带。
+- 报表库文件不入库（`.gitignore` 已排除 `Config/*.db*`）。
 
 ### 界面语言与主题（language / theme）
 
@@ -425,13 +468,18 @@ E:\Images\                        ← saveRootDir（存图根目录）
 管理员密码在**登录对话框**里改（验证原密码 → 新密码两次一致且 ≥6 位 → 保存）；
 开发者还可在开发者模式窗体对任意账号**重置密码**。初始 starter 密码不写进任何公开文档，由交付人当面给。
 
-### 软件授权（跟机器一号一码）
+### 软件授权（跟机器一号一码，ECDsa 签名）
 
 - **入口**：主界面标题栏【选项】→【软件授权】（人人可开，无需登录）。显示设备 ID/设备码/激活状态
   → 把设备码报给厂商换激活码 → 粘进激活码框点【激活】。
-- **一键激活**：双击 `IrisVision/tools/auto_activate.bat`（`-Mode trial` 试用 30 天、`-DryRun` 只算码不写盘）。
-- **语义**：无启动闸、不拦生产。新设备/过期每小时提醒一次，只置灰【系统设置】按钮（PLC 轮询/
-  相机/扫码照跑）；激活成功关闭授权窗即自动解灰。授权文件 `MainSetting.ini` 跟机器走（git 不入库）。
+- **设备码**：`IRIS-XXXXXXXX-XXXXXXXX-XXXX`（产品前缀 + CPU 指纹 + 30 天档挑战 + 校验和），
+  方案与 AgingTestSystem/HJVision 同源但**产品身份独立**（IrisVision 码不能用于 HJVision，反之亦然）。
+- **签发**：厂商侧用 `ThirdParty/kaleidoscope/Tools/LicenseIssuer`（WinForms 小工具，粘贴设备码即生成
+  永久/试用码）。签名私钥 `LicenseSignKey.dat` 只存在厂商电脑（DPAPI 保护、已 gitignore），
+  **主程序只内置公钥、绝不携带私钥**——没有私钥就数学上无法伪造激活码。
+- **语义**：无启动闸、不拦生产。新设备每小时提醒一次，只置灰【系统设置】按钮（PLC 轮询/
+  相机/扫码照跑）；激活成功关闭授权窗即自动解灰。授权状态在 `MainSetting\LicenseState.ini`
+  跟机器走（git 不入库）。旧版 MD5 `[RunHash]` 授权码已作废。
 
 ## 发布（代码混淆，一键出部署包）
 
@@ -460,16 +508,23 @@ IrisVision/                    ← 工程根
 ├── Controls/                  自绘控件（CameraDisplayControl 相机窗 + OK/NG 徽标等）
 ├── Services/                  通讯与业务编排（ProductionCoordinator / PlcService /
 │                              KeyenceIV4Camera / ImageStore / ScannerService(s) /
-│                              MesService / ConnectionMonitor / SoftwareActivation）
+│                              MesService / S7RelayService / ReportService /
+│                              ConnectionMonitor）
 ├── Models/                    配置模型（AppConfig 全量配置 / WindowData 单轮数据）
-├── Utils/                     ConfigStore（JSON 读写）/ SecurityUtil / LogHelper（按天日志）
-│                              / I18n 双语 / AppTheme 深浅主题 / AppIcon
+├── Utils/                     ConfigStore（JSON 读写）/ SecurityUtil / LicenseRuntime
+│                              / LogHelper（按天日志）/ I18n 双语 / AppTheme 深浅主题 / AppIcon
 ├── libs/                      本地第三方 DLL（NModbus / Newtonsoft.Json），离线可编译
-├── Resources/                 app.ico（exe 内嵌图标，7 层多尺寸）
+├── Resources/                 app.ico（exe 内嵌图标，7 层多尺寸）+ hsl.dat（HSL 授权，不入库）
 ├── tools/                     内部工具（Obfuscar 混淆器 / Create-DesktopShortcut.ps1 /
-│                              auto_activate 激活三件套 / DocShot 拍图 harness）
+│                              DocShot 拍图 harness）
 ├── Config/                    运行时配置 appconfig.json（不入库，首次启动自动生成）
 └── bin/                       构建产物（不入库）
+ThirdParty/                    ← 公共库（git submodule，首次拉代码先 update --init）
+└── kaleidoscope/              自用 C# 公共库：HSL 授权 / SQLite 写线程 / 通讯封装 /
+                               软件授权（LicenseCodec / LicenseGate / LicenseIssuerCore）
+                               + Tools/LicenseIssuer 签发工具（私钥不入库）
+                               （本工程复用授权、HslAuthorization、KxSqliteStore；
+                                 业务强相关逻辑不进库）
 docs/                          文档中心（手册 + 图像，见下）
 ```
 
@@ -489,8 +544,8 @@ docs/                          文档中心（手册 + 图像，见下）
 
 代码约定速记：
 
-- 文件一律 **UTF-8**；`Config/*.json`、`Logs/`、`bin/`、`obj/`、授权 `MainSetting.ini` 不入库。
-- **改动后必须构建验证**，并跑自动化测试（上方快速开始②）：构建 → 612 条回归 → 80 条 UI 交互
+- 文件一律 **UTF-8**；`Config/*.json`、`Logs/`、`bin/`、`obj/`、授权 `MainSetting\LicenseState.ini` 不入库。
+- **改动后必须构建验证**，并跑自动化测试（上方快速开始②）：构建 → 793 条回归 → 129 条 UI 交互
   → 两轮冒烟，任一失败先分清"产品 bug"还是"约定变更"，再改。
 - 通讯/握手/映射类改动必须同步 `docs/IrisVision.md` 对应章节，并记 `CHANGELOG.md`；
   新界面文本一律走 `I18n.T("中文","English")` 双语、新界面构造末尾接 `AppTheme` 深浅主题。

@@ -51,6 +51,7 @@ namespace IrisVision.Views
             this.pnlHeader = new System.Windows.Forms.Panel();
             this.lblBanner = new System.Windows.Forms.Label();
             this.chkEnabled = new System.Windows.Forms.CheckBox();
+            this.chkVerboseLog = new System.Windows.Forms.CheckBox();
             this.lblIp = new System.Windows.Forms.Label();
             this.txtIp = new System.Windows.Forms.TextBox();
             this.lblCpu = new System.Windows.Forms.Label();
@@ -140,6 +141,17 @@ namespace IrisVision.Views
             this.chkEnabled.Text = "启用 S7-300 中转";
             this.tip.SetToolTip(this.chkEnabled, "是否启用 S7-300 / MES 中转。\r\n关闭后完全不建连、不写任何字节（现场没有 S7-300 的机器关掉即可，避免日志刷\"连不上\"）。");
             this.chkEnabled.UseVisualStyleBackColor = true;
+            // 
+            // chkVerboseLog
+            // 
+            this.chkVerboseLog.AutoSize = true;
+            this.chkVerboseLog.Location = new System.Drawing.Point(200, 70);
+            this.chkVerboseLog.Name = "chkVerboseLog";
+            this.chkVerboseLog.Size = new System.Drawing.Size(180, 24);
+            this.chkVerboseLog.TabIndex = 2;
+            this.chkVerboseLog.Text = "详细写入日志（排查用）";
+            this.tip.SetToolTip(this.chkVerboseLog, "勾选后逐信号记录写入日志（PLC心跳/Read_ready/条码/判定，含原始字节），用于现场排查 MES 收不到数据。\r\n心跳每秒一条，排查完请取消勾选，避免日志文件过大。");
+            this.chkVerboseLog.UseVisualStyleBackColor = true;
             // 
             // lblIp
             // 
@@ -585,6 +597,7 @@ namespace IrisVision.Views
             this.Controls.Add(this.txtIp);
             this.Controls.Add(this.lblIp);
             this.Controls.Add(this.chkEnabled);
+            this.Controls.Add(this.chkVerboseLog);
             this.Controls.Add(this.pnlHeader);
             this.Font = new System.Drawing.Font("Microsoft YaHei", 10F);
             this.FormBorderStyle = System.Windows.Forms.FormBorderStyle.FixedDialog;
@@ -619,6 +632,7 @@ namespace IrisVision.Views
         private Panel pnlHeader;
         private Label lblBanner;
         private CheckBox chkEnabled;
+        private CheckBox chkVerboseLog;
         private Label lblIp;
         private TextBox txtIp;
         private Label lblCpu;

@@ -69,6 +69,7 @@ namespace IrisVision.Views
         private ConnectionMonitor _monitor;
         private MesService _mes;                    // MES 上传服务（V2.15.19）：sn.target=Mes 时扫码 SN 经它后台 HTTP 上传；归主窗体所有
         private S7RelayService _s7Relay;            // S7-300 中转服务（V2.18.0）：SN/判定写 S7 的 DB1 给 MES 读；归主窗体所有
+        private ReportService _report;              // 本地数据报表（V2.18.2）：件级+点位级记录进 SQLite（复用 Kaleidoscope KxSqliteStore）；归主窗体所有
         private List<IScanner> _scanners = new List<IScanner>();   // 扫码枪列表（多台各一个实例，V1.8.1 起支持多台；串口/基恩士 TCP 无协议按各自 Mode 二选一）
         private Label[] _lblCamStatuses;            // 每台相机一个连接指示灯（≤2台模式，按相机下标对齐）
         private ComboBox _cmbCamOverview;           // 相机下拉列表（≥3台模式）：下拉查看每台名字+状态圆点
@@ -105,9 +106,10 @@ namespace IrisVision.Views
         // 统计
         private int _total, _ok, _ng;
 
-        // 授权计时器（V2.17.0，Windows.Forms.Timer，挂 components 随窗体自动释放）：
-        // 与 AgingTestSystem 的 hashTimer 一致，1 小时一格；新设备/过期弹框 + 置灰
-        // 【系统设置】按钮（= 那边的用户权限入口），不阻断启动、不拦生产；
+        // 授权计时器（V2.17.0 引入；V2.18.4 判定源换成 ECDsa LicenseGate，节奏不变）：
+        // Windows.Forms.Timer，1 小时一格，在 UI 线程重算授权状态：
+        // 试用到期/未激活/指纹不符 → 置灰【系统设置】按钮并提醒一次；
+        // 不阻断启动、不拦生产（PLC/相机/扫码照跑）；
         // 【选项】按钮永不置灰（置灰了就进不去软件授权=死锁）。
         private System.Windows.Forms.Timer _licenseTimer;
 
@@ -196,11 +198,18 @@ namespace IrisVision.Views
             // 切型号只重建协调器、本服务复用同一实例。
             _s7Relay = new S7RelayService(_config.S7Relay);
             _s7Relay.Start();
-            // 协调器构造尾部参数：SN 去向配置 + MES 服务 + S7 中转服务
+            // V2.18.2：本地数据报表服务（report 段配置）——按"件 + 点位"两级把 SN/上下相机结果/
+            // 点位明细/图片路径记进本地 SQLite，供现场排查与追溯。**只写本地库、不参与生产流程**
+            // （写库走 KxSqliteStore 唯一写线程，业务线程只入队微秒级返回；报表故障只记日志）。
+            // 与 PlcService/MesService/S7RelayService 同级归主窗体所有：热更/关窗 Dispose，
+            // 切型号只重建协调器、本服务复用同一实例（件上下文不因切型号丢）。
+            _report = new ReportService(_config.Report);
+            _report.Start();
+            // 协调器构造尾部参数：SN 去向配置 + MES 服务 + S7 中转服务 + 本地报表服务
             // （SN 分流收口见 DeliverSerialNumber，判定中转见 DoCameraShot 的判定即写处）
             _coordinator = new ProductionCoordinator(_plc, _cameras, cams, _imageStore,
                 _config.Display.WindowEnabled, _config.ProductModel, _config.Display.WindowPointMaps,
-                WindowCount(), _config.Sn, _mes, _s7Relay);
+                WindowCount(), _config.Sn, _mes, _s7Relay, _report);
 
             // 连接健康监控：后台心跳 + 断连自动重连 + 边沿日志（不影响任何 UI 刷新）
             _monitor = new ConnectionMonitor(_plc, _cameras);
@@ -257,10 +266,12 @@ namespace IrisVision.Views
             // 独立切换按钮，现收进下拉，标题栏更干净。切换逻辑抽成独立方法，直挂下拉项。
             btnAbout.Click += (s, e) => ShowAboutMenu();
 
-            // ③'' 软件授权计时器（V2.17.0，与 AgingTestSystem 的 hashTimer 一致：1 小时一格）：
-            // 先补空模板（缺文件才建，已有激活绝不覆盖），再启动。启动时不立即检查
-            // （新机启动无弹窗，1 小时后首检才提醒，与那边一致）。
-            SoftwareActivation.EnsureIniTemplate();
+            // ③'' 软件授权（V2.17.0 引入；V2.18.4 换 ECDsa LicenseGate 体系）：
+            // 初始化产品身份（IRIS 0x4952）+ 后台预热设备指纹（WMI 几百毫秒，不能卡 UI）+
+            // 启动一小时定时器。启动阶段不弹窗、不阻断——未激活只是把【系统设置】入口置灰，
+            // 生产检测照常；弹窗提醒发生在每小时巡检和用户点【选项】→【软件授权】时。
+            LicenseRuntime.Initialize();
+            LicenseRuntime.WarmupAsync();
             _licenseTimer = new System.Windows.Forms.Timer(this.components);
             _licenseTimer.Interval = 3600000;
             _licenseTimer.Tick += LicenseTimer_Tick;
@@ -639,6 +650,11 @@ namespace IrisVision.Views
             // 重建只动窗口控件（Dispose 旧的、按新行列新建），不影响已 Start 的协调器
             // （刷新窗口改走 _windowControls 字典，重建后字典照常可用）。
             BuildWindowGrid();
+
+            // V2.18.4：窗口显示后静默同步一次授权状态（不弹窗，新机启动不打扰）。
+            // 放 BeginInvoke 队列尾：后台指纹预热通常已完成，Refresh 几乎零耗时；
+            // 若预热未完成会同步采集一次指纹（几百毫秒），此时窗口已显示、不阻塞启动。
+            BeginInvoke(new Action(RefreshActivationPermissionState));
         }
 
         /// <summary>
@@ -860,7 +876,7 @@ namespace IrisVision.Views
             _coordinator = new ProductionCoordinator(_plc, _cameras,
                 _config.Cameras ?? new List<CameraConfig>(), _imageStore,
                 _config.Display.WindowEnabled, _config.ProductModel, _config.Display.WindowPointMaps,
-                WindowCount(), _config.Sn, _mes, _s7Relay);   // V2.15.19/V2.18.0：切型号只重建协调器，_mes/_s7Relay 复用同一实例
+                WindowCount(), _config.Sn, _mes, _s7Relay, _report);   // V2.15.19/V2.18.0/V2.18.2：切型号只重建协调器，_mes/_s7Relay/_report 复用同一实例
             _coordinator.AttachScanners(_scanners);
             _coordinator.LatestSerialNumber = serial;
             SubscribeCoordinatorEvents();
@@ -1207,6 +1223,9 @@ namespace IrisVision.Views
                 // V2.18.0：S7-300 中转服务归主窗体所有，关闭时显式释放（停定时器 + 关连接）
                 try { _s7Relay?.Dispose(); }
                 catch (Exception ex) { LogHelper.Warn("关闭：S7 中转服务释放异常 " + ex.Message); }
+                // V2.18.2：本地数据报表归主窗体所有，关闭时显式释放（先结算未完成件，再排干写队列关库）
+                try { _report?.Dispose(); }
+                catch (Exception ex) { LogHelper.Warn("关闭：本地报表服务释放异常 " + ex.Message); }
                 foreach (var sc in _scanners)
                 {
                     try { sc?.Dispose(); }
@@ -1786,6 +1805,9 @@ namespace IrisVision.Views
             // V2.18.0：S7 中转服务随热更重建（BuildServices 用新 s7Relay 段配置 new 新实例），旧实例先释放
             try { _s7Relay?.Dispose(); }
             catch (Exception ex) { LogHelper.Warn("热更：S7 中转服务释放异常 " + ex.Message); }
+            // V2.18.2：本地报表随热更重建（report 段配置可能改了库路径/保留天数），旧实例先结算并关库
+            try { _report?.Dispose(); }
+            catch (Exception ex) { LogHelper.Warn("热更：本地报表服务释放异常 " + ex.Message); }
             foreach (var sc in _scanners)
             { try { sc?.Dispose(); } catch (Exception ex) { LogHelper.Warn("热更：扫码枪释放异常 " + ex.Message); } }
             foreach (var cam in _cameras ?? new List<KeyenceIV4Camera>())
@@ -1874,10 +1896,12 @@ namespace IrisVision.Views
                 ? I18n.T("浅色", "Light")
                 : I18n.T("深色", "Dark");
             string licenseText = I18n.T("软件授权", "Activation");
-            // 三项直拼（文本与点击处理一一对应，顺序=显示顺序），一次调用弹出。
+            string reportText = I18n.T("数据报表", "Report");
+            // 四项直拼（文本与点击处理一一对应，顺序=显示顺序），一次调用弹出。
             var items = new List<(string Text, EventHandler ClickHandler)>();
             items.Add((langText, (s, e) => ToggleLanguage()));
             items.Add((themeText, (s, e) => ToggleTheme()));
+            items.Add((reportText, (s, e) => OpenReport()));
             items.Add((licenseText, (s, e) => OpenActivation()));
             ShowDropdownPopup(btnAbout, items.ToArray());
         }
@@ -2030,10 +2054,24 @@ namespace IrisVision.Views
         }
 
         /// <summary>
-        /// 选项菜单 → 软件授权（V2.17.0，与 AgingTestSystem【关于→软件授权】对等）。
+        /// 选项菜单 → 数据报表（V2.18.2）：打开本地报表窗口，按件/点位查检测记录。
+        /// 报表服务归主窗体所有，可能因 report.enabled=false 未启动——窗口自身会提示"未启用"，
+        /// 这里照样允许打开（现场可借此确认库路径与配置状态），不做任何拦截。
+        /// 模态打开（与授权窗一致），报表读取在窗口内的后台线程，不卡主界面。
+        /// </summary>
+        private void OpenReport()
+        {
+            if (IsDisposed) return;
+            using (var form = new ReportForm(_report))
+            {
+                form.ShowDialog(this);
+            }
+        }
+
+        /// <summary>
+        /// 选项菜单 → 软件授权（V2.17.0 引入；V2.18.4 换 ECDsa 体系）。
         /// 激活无需任何权限，人人可开（未激活被置灰的是【系统设置】，本入口永不置灰，
-        /// 否则进不去授权=死锁）。付费即恢复：弹窗里输对一次码关闭后，重读一次 ini，
-        /// 状态有效就把系统设置按钮解灰，不用重启（打开看看/输错不触发重查）。
+        /// 否则进不去授权=死锁）。激活成功后重算一次状态并即时解灰，不用重启。
         /// </summary>
         private void OpenActivation()
         {
@@ -2049,88 +2087,53 @@ namespace IrisVision.Views
         }
 
         /// <summary>
-        /// 激活成功后重查并解灰（付费即恢复的落点）。
-        /// <para>做什么：重读 RunHash 双键 + 重算状态，有效（永久/试用中）就解灰系统设置按钮。</para>
-        /// <para>为什么这么写：计时器置灰后本轮不自动恢复；这里只认重算出的状态
-        /// （不认弹窗的标记本身），新设备即使写过 RunHash2 也依然是新设备、不会被误解灰；
-        /// 过期机用 30 天码回到试用中则正常解灰。</para>
-        /// <para>怎么改：恢复规则只认 <see cref="Services.SoftwareActivation.ShouldRestoreUserPermission"/>，
-        /// 不要在这里另写一套状态判断；失败一律静默（不弹框，计时器下轮还会说话）。</para>
+        /// 重算授权状态并按结果解灰/置灰【系统设置】入口（授权状态的唯一落点）。
+        /// <para>做什么：调 <see cref="LicenseRuntime.Refresh"/>（库内验签/产品隔离/指纹/
+        /// 挑战/到期/回拨水位全链重算），允许生产就解灰，否则置灰。</para>
+        /// <para>为什么这么写：只认重算结论、不认弹窗标记——用户打开激活窗看看就关、
+        /// 输错码关闭，都不会误解灰；过期后补码或试用换永久，都能即时生效。</para>
+        /// <para>怎么改：判定口径只许 LicenseRuntime.IsAllowed / Refresh，不要在这里
+        /// 自己读 ini 或复刻状态机（旧 RunHash 判定已随 V2.18.4 整体删除）。</para>
         /// </summary>
         private void RefreshActivationPermissionState()
         {
             try
             {
                 if (IsDisposed || Disposing) return;
-                string runHash1;
-                string runHash2;
-                SoftwareActivation.ReadRunHash(out runHash1, out runHash2);
-                string cpuId = SoftwareActivation.GetCpuSerialNumber();
-                int slot;
-                int daysLeft;
-                SoftwareActivation.ActivationStatus status =
-                    SoftwareActivation.ComputeStatus(runHash1, runHash2, cpuId, out slot, out daysLeft);
-                if (!SoftwareActivation.ShouldRestoreUserPermission(status)) return;
-                try { btnSettings.Enabled = true; }
+                bool allowed = LicenseRuntime.Refresh();
+                try { btnSettings.Enabled = allowed; }
                 catch { }
             }
             catch { /* 重查永不拖垮主窗 */ }
         }
 
         /// <summary>
-        /// 授权计时器（V2.17.0，与 AgingTestSystem 的 HashTimer_Tick 对齐：每小时推一格）。
-        /// 先对 RunHash1（设备不对=新设备），再看 RunHash2（永久跳过，否则在
-        /// 0..839 格里找当前格：找到且小于 768 就写下一格；大于等于 768 或
-        /// 找不到=过期）。新设备/过期只弹框 + 置灰【系统设置】按钮，不阻断启动、
-        /// 不拦生产（PLC/相机/扫码照跑）；计时器内不自动恢复（与那边一致），
-        /// 付费成功由激活窗关闭后的重查即时解灰。Forms.Timer 在 UI 线程触发，
-        /// 可直接弹框/置灰，无需 Invoke。
+        /// 授权巡检（V2.17.0 引入，1 小时一次；V2.18.4 判定源换 ECDsa LicenseGate）。
+        /// 先 Refresh 重算全链（验签/产品隔离/指纹/挑战/到期/回拨水位），再按
+        /// IsProductionAllowed 置灰或解灰【系统设置】；不可用时弹窗提醒一次。
+        /// 生产检测不受影响（PLC/相机/扫码照跑），【选项】入口永不置灰。
+        /// Forms.Timer 在 UI 线程触发，可直接操作控件/弹窗，无需 Invoke。
         /// </summary>
         private void LicenseTimer_Tick(object sender, EventArgs e)
         {
             try
             {
                 if (IsDisposed || Disposing) return;
-                string runHash1;
-                string runHash2;
-                SoftwareActivation.ReadRunHash(out runHash1, out runHash2);
-                // CPU 序列号在整个校验过程中不会变，提到循环外只查一次 WMI
-                //（那边同款优化：在循环内调用会导致 840 次 WMI 卡 UI）。
-                string cpuId = SoftwareActivation.GetCpuSerialNumber();
-                if (!SoftwareActivation.IsDeviceBound(runHash1, cpuId))
-                {
-                    try { btnSettings.Enabled = false; }
-                    catch { }
-                    LogHelper.Warn("软件授权：新设备（RunHash1 未绑定本机），系统设置入口已置灰");
-                    MessageBox.Show(
-                        I18n.T("新设备请联系厂商激活（主界面【选项】→【软件授权】）。生产检测不受影响。",
-                               "New device, please contact the vendor for activation (Options -> Activation). Production is not affected."),
-                        I18n.T("软件授权", "Software Activation"),
-                        MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                    return;
-                }
-                if (runHash2 == SoftwareActivation.PermanentMark(cpuId)) return;
-                int slot = SoftwareActivation.FindSlot(runHash2, cpuId);
-                if (SoftwareActivation.IsSlotValid(slot))
-                {
-                    try
-                    {
-                        SoftwareActivation.WriteRunHash2(
-                            SoftwareActivation.Encrypt(cpuId + (slot + 1).ToString()));
-                    }
-                    catch { }
-                    return;
-                }
-                try { btnSettings.Enabled = false; }
+                bool allowed = LicenseRuntime.Refresh();
+                try { btnSettings.Enabled = allowed; }
                 catch { }
-                LogHelper.Warn("软件授权：已过期，系统设置入口已置灰");
+                if (allowed) return;
+
+                string reason = LicenseRuntime.LastReason;
+                string detail = string.IsNullOrEmpty(reason) ? "" : ("\n" + reason);
                 MessageBox.Show(
-                    I18n.T("软件已过期，请联系厂商（主界面【选项】→【软件授权】）。生产检测不受影响。",
-                           "Software expired, please contact the vendor (Options -> Activation). Production is not affected."),
+                    I18n.T(
+                        "软件授权不可用，请联系厂商（主界面【选项】→【软件授权】）。生产检测不受影响。" + detail,
+                        "Software license unavailable, please contact the vendor (Options -> Activation). Production is not affected." + detail),
                     I18n.T("软件授权", "Software Activation"),
                     MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
-            catch { /* 计时器永不拖垮主窗 */ }
+            catch { /* 巡检永不拖垮主窗 */ }
         }
 
         /// <summary>
@@ -2141,8 +2144,9 @@ namespace IrisVision.Views
         ///   - LoginRole.Admin → 系统设置窗体 SettingsForm（改配置，原行为）；
         ///   - LoginRole.Developer → 开发者模式窗体 DeveloperModeForm（原名 DevTestForm，相机/PLC 通讯验证 + 账号管理）。
         /// 开发者账号进入功能测试后不写盘、不改配置，且复用主窗体已建好的 PLC/相机连接。
-        /// 未激活置灰说明（V2.17.0）：新设备/过期时授权计时器会把 btnSettings 置灰
-        /// （= AgingTestSystem 置灰用户权限入口），生产检测不受影响；【选项】菜单永不置灰。
+        /// 未激活置灰说明（V2.17.0 引入；V2.18.4 判定源换 ECDsa LicenseGate）：
+        /// 未激活/试用到期/指纹不符时授权巡检会把 btnSettings 置灰（= 用户权限入口），
+        /// 生产检测不受影响；【选项】菜单永不置灰。
         /// </summary>
         private void OpenSettings()
         {

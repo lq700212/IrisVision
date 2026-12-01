@@ -25,6 +25,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Text;
@@ -32,6 +33,7 @@ using System.Windows.Forms;
 using IrisVision.Models;
 using IrisVision.Services;
 using IrisVision.Views;
+using Kaleidoscope.Security;
 
 internal static class UiProbe
 {
@@ -73,6 +75,7 @@ internal static class UiProbe
         TestSerialDialogs();
         TestActivationForm();
         TestSettingsSnRoute();
+        TestReportForm();
     }
 
     // ─────────── 设置窗体 SN 去向（V2.17.3 恢复的界面入口）───────────
@@ -204,18 +207,26 @@ internal static class UiProbe
                     Eq("结果发送下拉有 2 项", 2, cmbMode == null ? -1 : cmbMode.Items.Count);
                     Eq("默认选中【整件汇总】(索引0)", 0, cmbMode == null ? -1 : cmbMode.SelectedIndex);
                     Eq("S7 弹窗预载整件空闲超时=3000", 3000, nudIdle == null ? -1 : (int)nudIdle.Value);
+
+                    // V2.18.4 详细写入日志：界面必须有开关，且默认关闭（心跳每秒一条，常开会刷屏）
+                    var chkVerbose = dlg.Controls.Find("chkVerboseLog", true).FirstOrDefault() as CheckBox;
+                    Check("S7 弹窗存在【详细写入日志】复选框", chkVerbose != null);
+                    Check("详细写入日志默认不勾选", chkVerbose != null && !chkVerbose.Checked);
                 }
 
                 // 预载 PerStation 时下拉应落到索引 1（验证加载映射方向）
                 var cfgPer = new AppConfig();
                 cfgPer.S7Relay.ResultMode = S7ResultModes.PerStation;
                 cfgPer.S7Relay.AggregateIdleMs = 6000;
+                cfgPer.S7Relay.VerboseLog = true;
                 using (var dlg2 = new S7RelayConfigForm(cfgPer.S7Relay))
                 {
                     var cmbMode2 = dlg2.Controls.Find("cmbResultMode", true).FirstOrDefault() as ComboBox;
                     var nudIdle2 = dlg2.Controls.Find("nudAggregateIdle", true).FirstOrDefault() as NumericUpDown;
                     Eq("PerStation 预载 → 下拉索引 1", 1, cmbMode2 == null ? -1 : cmbMode2.SelectedIndex);
                     Eq("预载整件空闲超时=6000", 6000, nudIdle2 == null ? -1 : (int)nudIdle2.Value);
+                    var chkVerbose2 = dlg2.Controls.Find("chkVerboseLog", true).FirstOrDefault() as CheckBox;
+                    Check("详细写入日志=true 预载 → 已勾选", chkVerbose2 != null && chkVerbose2.Checked);
                 }
             }
             finally { f4.Close(); }
@@ -778,17 +789,30 @@ internal static class UiProbe
         if (!f3.IsDisposed) { f3.Close(); f3.Dispose(); }
     }
 
-    // ─────────── 软件授权窗（ActivationForm，只构造不 Show）───────────
+    // ─────────── 软件授权窗（ActivationForm，V2.18.4 ECDsa，只构造不 Show）───────────
+    /// <summary>
+    /// 授权窗冒烟：构造 + RefreshStatus 回填 + 控件只读性 + 状态行。
+    /// 【不点激活】新版失败原因用 MessageBox 展示（旧版是静默），headless 探针点下去会卡在模态框；
+    /// 激活判定链（验签/产品隔离/指纹/挑战）已由 TestRunner ㉑ 用纯逻辑覆盖，这里只守 UI 接线。
+    /// 【隔离】状态文件指临时路径 + KX_DEV_LICENSE=0 关 Debug 兜底，绝不读写真机授权记录。
+    /// </summary>
     private static void TestActivationForm()
     {
         Console.WriteLine();
-        Console.WriteLine("── ⑤ 软件授权窗：构造回填 + 错码静默 + 未成功位 ──");
+        Console.WriteLine("── ⑤ 软件授权窗：构造回填 IRIS 设备码 + 状态行 + 只读/可输 ──");
+
+        string savedIni = LicenseGate.StateIniPathOverride;
+        string savedEnv = Environment.GetEnvironmentVariable("KX_DEV_LICENSE");
+        string isoDir = Path.Combine(Path.GetTempPath(), "IrisVisionUiAct_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(isoDir);
+        LicenseGate.StateIniPathOverride = Path.Combine(isoDir, "LicenseState.ini");
+        Environment.SetEnvironmentVariable("KX_DEV_LICENSE", "0");
 
         var frm = new ActivationForm();
         try
         {
             Check("新窗未激活成功", frm != null && !frm.ActivatedSuccessfully);
-            // RefreshStatus 公开，探针显式触发（OnShown 在 Show 时才走，这里只构造不 Show）
+            // RefreshStatus 公开，探针显式触发（OnShown 只在 Show 时走，这里只构造不 Show）
             frm.RefreshStatus();
             var fl = typeof(ActivationForm);
             var txtId = (TextBox)fl.GetField("txtDeviceId",
@@ -799,26 +823,117 @@ internal static class UiProbe
                 BindingFlags.NonPublic | BindingFlags.Instance).GetValue(frm);
             var lbl = (Label)fl.GetField("lblStatus",
                 BindingFlags.NonPublic | BindingFlags.Instance).GetValue(frm);
-            string cpuId = SoftwareActivation.GetCpuSerialNumber();
-            Eq("设备ID回填本机CPU", cpuId, txtId.Text);
-            Eq("设备码回填方程值", SoftwareActivation.DeviceCode(cpuId), txtCode.Text);
+
+            // 指纹采集在受限环境可能失败：失败时窗口显示空值并禁用激活，也是合法分支（不能判失败）
+            Check("设备ID为空或8位hex", string.IsNullOrEmpty(txtId.Text)
+                || (txtId.Text.Length == 8 && txtId.Text.All(c =>
+                       (c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f'))));
+            Check("设备码为空或IRIS三段", string.IsNullOrEmpty(txtCode.Text)
+                || (txtCode.Text.StartsWith("IRIS-") && txtCode.Text.Split('-').Length == 4));
             Check("设备ID框只读", txtId.ReadOnly);
             Check("设备码框只读", txtCode.ReadOnly);
             Check("激活码框可输", !txtAct.ReadOnly);
-            Check("状态行非空且激活口径",
-                lbl.Text != null && lbl.Text.StartsWith("激活状态"));
-            // 错码点激活：静默无操作不抛（与 HJVision 一致；直接调 handler）
-            var actHandler = fl.GetMethod("BtnActivate_Click",
-                BindingFlags.NonPublic | BindingFlags.Instance);
-            Check("激活handler存在", actHandler != null);
-            if (actHandler != null)
-            {
-                txtAct.Text = "错的激活码";
-                actHandler.Invoke(frm, new object[] { txtAct, EventArgs.Empty });
-                Check("错码不置成功位", !frm.ActivatedSuccessfully);
-            }
+            Check("状态行非空且激活口径", lbl.Text != null && lbl.Text.StartsWith("激活状态"));
             Check("激活窗全程不崩", true);
         }
-        finally { if (!frm.IsDisposed) frm.Dispose(); }
+        finally
+        {
+            if (!frm.IsDisposed) frm.Dispose();
+            LicenseGate.StateIniPathOverride = savedIni;
+            Environment.SetEnvironmentVariable("KX_DEV_LICENSE", savedEnv);
+            try { Directory.Delete(isoDir, true); } catch { }
+        }
+    }
+
+    // ─────────── 本地数据报表窗（ReportForm，V2.18.2）───────────
+    /// <summary>
+    /// 报表窗冒烟：构造 + Show 离屏 + 查询（未启用分支）+ 控件结构断言 + 关闭不崩。
+    ///
+    /// 【为什么要有这一层】报表窗是代码式布局（无 Designer），最容易出两类现场才会发现的问题：
+    /// ① 控件没接线/名字对不上（按钮点了没反应）；② 报表未启用时查询路径抛异常（本机没库就该
+    /// 提示"未启用"，绝不能崩）。纯逻辑用例（TestRunner ㉔）覆盖不了窗口构造与未启用分支，
+    /// 故在 UI 探针补这一层。
+    /// 【隔离】用 Enabled=false 的 ReportConfig，不建库、不碰 bin\Debug\Config\report.db。
+    /// </summary>
+    private static void TestReportForm()
+    {
+        Console.WriteLine();
+        Console.WriteLine("── ⑦ 本地数据报表窗：构造/未启用提示/表格列/查询不崩 ──");
+
+        var svc = new ReportService(new ReportConfig { Enabled = false });
+        var frm = new ReportForm(svc);
+        try
+        {
+            var t = typeof(ReportForm);
+            var gridPieces = (DataGridView)t.GetField("_gridPieces", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(frm);
+            var gridStations = (DataGridView)t.GetField("_gridStations", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(frm);
+            var lblStatus = (Label)t.GetField("_lblStatus", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(frm);
+            var btnQuery = (Button)t.GetField("_btnQuery", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(frm);
+            var btnExport = (Button)t.GetField("_btnExport", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(frm);
+            var split = (SplitContainer)t.GetField("_split", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(frm);
+            // V2.18.3：无边框 + 自定义菜单栏（三按钮）；顶部库路径标签已删
+            var titleBar = (Panel)t.GetField("_titleBar", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(frm);
+            var btnMin = t.GetField("_btnMin", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(frm);
+            var btnMax = t.GetField("_btnMax", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(frm);
+            var btnCloseBar = t.GetField("_btnCloseBar", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(frm);
+            var lastCapped = t.GetField("_lastCapped", BindingFlags.NonPublic | BindingFlags.Instance);
+
+            Check("件级表格已创建", gridPieces != null);
+            Check("点位明细表格已创建", gridStations != null);
+            Eq("件级表格列数=10（时间/SN/型号/上下/总/点位数/OK/NG/耗时）", 10, gridPieces.Columns.Count);
+            Eq("点位明细列数=7（相机/点位/程序/结果/耗时/图片/时间）", 7, gridStations.Columns.Count);
+            Check("上下分割容器已创建", split != null && split.Orientation == Orientation.Horizontal);
+            Check("查询按钮已接线", btnQuery != null && btnQuery.Enabled);
+            Check("导出按钮已接线", btnExport != null);
+            Check("导出按钮文案为 Excel（V2.18.3 由 CSV 改 xlsx）", btnExport != null && btnExport.Text.Contains("Excel"));
+            Check("窗体无原生边框（自定义菜单栏）", frm.FormBorderStyle == FormBorderStyle.None);
+            Check("自定义菜单栏已创建且停靠顶部", titleBar != null && titleBar.Dock == DockStyle.Top);
+            Check("菜单栏三按钮已创建（最小化/最大化/关闭）", btnMin != null && btnMax != null && btnCloseBar != null);
+            Check("顶部库路径标签已删除（V2.18.3 按用户要求）",
+                t.GetField("_lblDb", BindingFlags.NonPublic | BindingFlags.Instance) == null);
+            Check("件级表竖直滚动条（数据多时可上下滑动）", gridPieces.ScrollBars == ScrollBars.Vertical);
+            Check("明细表竖直滚动条（点位多时可上下滑动）", gridStations.ScrollBars == ScrollBars.Vertical);
+            // 防回归：Fill 模式下给列设 MinimumWidth 会把其它列的 FillWeight 写死（曾把时间列压成 20），
+            // 明细"时间"列权重必须保持构造时的 190 量级。
+            Check("明细表时间列权重未被 MinimumWidth 吞掉", gridStations.Columns[6].FillWeight >= 150);
+            Check("未启用时状态提示出现", lblStatus.Text.Contains("未启用") || lblStatus.Text.Contains("disabled"));
+            // V2.18.4：显示上限改可配置（report.maxRows，默认 5000）——界面不得再写死旧数字
+            Eq("报表服务显示上限默认5000", 5000, svc.MaxRows);
+            Check("未启用时上限标记复位", lastCapped != null && !(bool)lastCapped.GetValue(frm));
+            Check("状态行不含旧硬编码 2000 文案", !lblStatus.Text.Contains("2000"));
+
+            // Show 离屏 + 查询（未启用分支必须安全返回，不抛）
+            frm.StartPosition = FormStartPosition.Manual;
+            frm.Location = new Point(-3000, -3000);
+            frm.Show();
+            Application.DoEvents();
+            try { btnQuery.PerformClick(); Application.DoEvents(); Check("未启用时点查询不崩", true); }
+            catch (Exception ex) { Check("未启用时点查询不崩 (异常:" + ex.GetType().Name + ")", false); }
+
+            // V2.18.3：无边框窗最大/还原走"Bounds=屏幕工作区"，不用 WindowState.Maximized
+            // （无边框窗体系统最大化会盖住任务栏；这里断言 _isMax 翻转且还原回原尺寸）
+            var toggleMax = t.GetMethod("ToggleMaximize", BindingFlags.NonPublic | BindingFlags.Instance);
+            var isMaxField = t.GetField("_isMax", BindingFlags.NonPublic | BindingFlags.Instance);
+            var boundsBefore = frm.Bounds;
+            toggleMax.Invoke(frm, null);
+            Application.DoEvents();
+            Check("最大化后 _isMax=true", isMaxField != null && (bool)isMaxField.GetValue(frm));
+            Check("最大化铺满当前屏幕工作区（不盖任务栏）",
+                frm.Bounds == Screen.FromControl(frm).WorkingArea);
+            toggleMax.Invoke(frm, null);
+            Application.DoEvents();
+            Check("还原后 _isMax=false", isMaxField != null && !(bool)isMaxField.GetValue(frm));
+            Check("还原后位置尺寸回到最大化前", frm.Bounds == boundsBefore);
+            Check("报表窗全程不崩", frm.Visible);
+        }
+        catch (Exception ex)
+        {
+            Check("报表窗构造/操作不应抛异常 (异常:" + ex.GetType().Name + ")", false);
+        }
+        finally
+        {
+            try { if (!frm.IsDisposed) { frm.Close(); frm.Dispose(); } } catch { }
+            try { svc.Dispose(); } catch { }
+        }
     }
 }

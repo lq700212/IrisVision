@@ -1,5 +1,225 @@
 # 版本改动记录
 
+## V2.18.4（2026-12-01）软件授权换 ECDsa 签名 + 报表显示上限可配置 + S7 传值日志可追溯
+
+> 本次三件事：① 旧 MD5 `RunHash` 授权体系整体退役，改用与 AgingTestSystem/HJVision 同源但
+> **产品身份独立**的 ECDsa P-256 签名授权——签发能力沉淀进 kaleidoscope 公共库
+> （`LicenseIssuerCore`），主程序只带公钥，**没有私钥数学上无法伪造激活码**，以后各项目不再重写签发逻辑；
+> ② 报表单次查询显示上限由写死 2000 改为可配置 `report.maxRows`（默认 5000、硬顶 50000），
+> 达到上限时明确提示，并如实告知导出范围；
+> ③ 给西门子 S7-300 传值的日志补全到"可追溯"——收到什么、写到哪、MES 有没有取走全有记录，
+> 并加可开关的逐信号详细日志，方便现场排查"MES 收不到 SN/判定"。
+
+### 改动范围
+
+- **kaleidoscope 公共库（V2.6.0）**：
+  - `Security/LicenseCodec.cs` 增加 `ProductIrisVision=0x4952`（ASCII 'I''R'）、设备码前缀 `IRIS`、
+    展示名 IrisVision 与解析分支；payload 布局 / Base32 / ECDsa 验签与既有产品共用同一实现。
+  - 新增 `Security/LicenseIssuerCore.cs`：密钥对生成（`GenerateKeyPair` **拒绝覆盖已有私钥**）、
+    DPAPI(CurrentUser) 私钥落盘（`KXLSK2:` 前缀，兼容旧明文）、`IssueActivationCode`（永久/试用）、
+    `ExportPlainKey/ImportPlainKey/ProtectKeyFile`（换机迁移私钥）。
+  - 新增 `Tools/LicenseIssuer/`：WinForms 签发小工具（**源码链接库内两文件、单 exe 零 DLL**）——
+    GUI 粘贴设备码实时解析→选永久/试用→生成/复制；CLI `--issue/--generate/--status/--protect/
+    --export-key/--import-key`；`AttachConsole` 等 P/Invoke 显式 `EntryPoint`。
+  - csproj 注册新文件 + `System.Security` 引用；`.gitignore` 排除 `LicenseSignKey.dat`/`*.plainkey`；
+    库 README / AGENTS / CHANGELOG 补授权与签发章节。
+- **IrisVision 主程序（授权）**：
+  - 新增 `Utils/LicenseRuntime.cs`：包装库内 `LicenseGate/LicenseCodec` 的**唯一入口**——固定宿主产品
+    `ProductIrisVision=0x4952`、注册表根 `Software\IrisVision\License`、构建日期；提供
+    `Initialize/WarmupAsync/Refresh/IsAllowed/LastReason/GetDeviceCode/TryActivate/StateText`。
+  - `Views/ActivationForm.cs` 重写为 ECDsa 流程：设备码/状态/激活码框、错误原因明确提示、双语、主题；
+    `ActivationForm.Designer.cs` 布局注释同步。
+  - `MainForm` 接线切换：启动 `LicenseRuntime.Initialize` + `OnShown` 静默暖机 + 每小时 `Refresh`；
+    未激活只置灰【系统设置】，**【选项】永不置灰**（否则进不去授权=死锁），不阻断生产。
+  - 删除 `Services/SoftwareActivation.cs` 与 `tools/auto_activate.bat/.ps1/.py`——旧 `MainSetting.ini
+    [RunHash]` 授权码全部作废（项目未上线，不做旧码兼容）。
+- **S7-300 传值日志可追溯（`s7Relay.verboseLog`，默认关）**：
+  - `Services/S7RelayService.cs` 补全"收到什么 → 写到哪 → MES 有没有取走"全链路日志：
+    `SetSerialNumber`/`SetResult` 记录收到的 SN 与逐点位判定（Aggregate 带累计进度与 NG 标记）；
+    每件写入 DB1 后记录 SN/判定/三个偏移地址；MES 回 COMPLETE 与 Read_ready 超时都带上本件 SN/判定；
+    连接建立后的全量重写也记一条 DB1 状态快照。
+  - 写入失败日志带"信号名 + DBB 偏移 + 原始字节"（如 `Result 写入失败（DB1.DBB8428，字节 00 02）`），
+    拿到日志即可区分"地址填错 / 值不对 / 网络不通"。
+  - 新增 `S7RelayConfig.VerboseLog`（默认 false）+【S7 中转配置】复选框"详细写入日志（排查用）"：
+    打开后逐信号记录心跳/Read_ready/条码/判定写入的原始字节（约 1 条/秒，短时开启）；
+    默认关闭避免心跳日志淹没业务日志。
+  - 日志文本在锁外拼装/写盘（`SetSerialNumber`/`SetResult`），不占业务缓存锁、不影响 PLC 握手节拍。
+- **报表显示上限（`report.maxRows`）**：
+  - `Models/AppConfig.cs`：`ReportConfig.MaxRows`（默认 `DefaultMaxRows=5000`）+ `MaxRowsLimit=50000`。
+  - `Services/ReportService.cs`：新增 `MaxRows` 属性与 `NormalizeMaxRows`（0/负数→5000、超大→50000）；
+    `QueryPieces` 的 limit 传 0/负数走配置、显式值仍钳到 1~50000。
+  - `Utils/ConfigStore.cs`：`ApplyDefaults` 对 `report.maxRows` 归一化（配置加载 + 服务运行时双保险）。
+  - `Views/ReportForm.cs`：查询上限统一取 `_report.MaxRows`；新增 `_lastCapped`——达到上限时状态栏提示
+    “已达显示上限，请缩小时间范围或按 SN 查询”，导出完成提示“仅当前 N 件（已达显示上限）”，
+    未达上限不显示任何上限文案。
+- **测试沉淀**：
+  - `TestRunner` ㉑ 组整体重写（产品身份/设备码 8-8-4 往返/payload 布局/Base32/临时密钥对签发验签/
+    固定公钥拒绝非厂商私钥/参数越界/门禁隔离）；㉔ 组新增 `maxRows` 契约、归一化、传 0 走配置、
+    显式 limit 优先、SN 命中不受影响、ApplyDefaults 脏值回填。
+  - `UiProbe` ⑤ 组去掉会弹模态框的错码点击路径，改断言设备指纹/设备码格式、只读性、状态行与未置成功位；
+    ⑦ 组新增显示上限默认 5000、未启用上限标记复位、状态行不含旧硬编码 2000。
+  - S7 组新增 `verboseLog` 默认关闭、JSON 键名与往返、`DescribeConfig` 含详细日志状态；
+    UiProbe ④ 组断言 S7 弹窗有【详细写入日志】复选框、默认不勾选、预载 true 时勾选。
+  - `tests.ps1` 补 `/r:System.Security.dll`（DPAPI 依赖），`uitests.ps1` 补 `Kaleidoscope.dll` 引用。
+    当前 **793 回归 + 129 UI** 全绿，授权测试全部走临时目录，不碰真实私钥 / 真实 `LicenseState.ini`。
+
+### 为什么这么改
+
+- 旧 MD5 授权码无密钥、可离线复算，防破解能力为零；ECDsa 把私钥留在厂商侧、主程序只内置公钥，
+  伪造激活码在数学上不可行。签发核心与算法放进公共库后，AgingTestSystem/HJVision/IrisVision
+  共用一套工具，不会各写一套导致“工具发的码程序不认”。
+- 报表上限写死 2000 时，现场查一周数据会被静默截断、提示还含糊；改为可配置后可按产量调整，
+  同时用硬顶 50000 防止误查整年把界面拖死，超限时明确告知“显示/导出都只是当前这批”。
+- S7 现场排查最常见的问题是"MES 说没收到"：旧日志只有成功/失败一句话，无法回看"当时到底写了什么值、
+  写到哪个偏移、MES 有没有回 COMPLETE"。补全后拿日志即可对 MES 点表逐项核对，不用再猜。
+
+### 优化点
+
+- 授权失败不再静默：激活窗用 MessageBox 给出具体原因（格式/产品不符/指纹不符/已过期等）。
+- 签发工具单 exe、私钥 DPAPI 保护；换机走“导出明文→导入→再保护”，避免私钥明文长期落盘。
+- 报表查询/导出仍全在后台线程；上限三处统一（配置归一化、服务属性、窗口文案），界面不再出现魔法数字。
+- S7 传值日志常态只记边沿与整件快照（每件一条），心跳逐次写入仅在 `verboseLog=true` 时记录，
+  避免每天数万行噪声；失败日志带原始字节，现场一眼区分地址错/值错/网络错。
+
+## V2.18.3（2026-12-01）报表窗口改版：自定义菜单栏 + 导出 Excel
+
+> 按现场使用反馈完善 V2.18.2 的本地数据报表窗口：① 顶部蓝色横幅**直接做成窗口菜单栏**，
+> 去掉原生标题栏（蓝底横幅即标题栏，拖动/双击最大化照常）；② 右上角保留**最小化 / 最大化(还原) / 关闭**
+> 三个按钮；③ 【导出 CSV】改为 **【导出 Excel】**，生成真正的 `.xlsx`（两张表：件级 + 点位明细，
+> 表头加粗灰底、冻结首行、列宽已调，Excel 打开即可用）；④ 删掉顶部那行库路径文本；
+> ⑤ 数据多时两张表格右侧都能上下滑动（明细表列宽已调，图片路径列尽量展宽）。
+
+### 改动范围
+
+- **新增 `Utils/SimpleXlsxWriter.cs`（零依赖 XLSX 生成器）**：
+  - 纯 `System.IO.Compression.ZipArchive` + 手写最小 OOXML，**不引第三方库**（符合项目"离线 + 拷 dll"依赖策略）。
+  - 产物：`[Content_Types].xml` / `_rels/.rels` / `xl/workbook.xml` / `xl/_rels/workbook.xml.rels` /
+    `xl/styles.xml` / `xl/worksheets/sheetN.xml`；文本走 `inlineStr`、数值走 `<v>`（导出后可直接求和）。
+  - 样式：表头加粗 + 浅蓝灰底（`styles.xml` 两套 cellXfs）；每张表**冻结首行**（几千行明细滚动时表头常驻）。
+  - 列宽：调用方可指定，未指定时按表头 + 前 300 行自动估算（中文按 2 字符宽，钳在 8~60）。
+  - 健壮性：XML 转义（`& < > " '`）+ 丢弃 XML 1.0 非法控制字符；工作表名清洗（非法字符替换、≤31 字符、
+    重名自动加 `(2)`）；空路径/空表抛 `ArgumentException` 由界面提示。
+  - 边生成边写入 zip 条目流，几万行导出也不把整份 XML 堆内存。
+- **`Views/ReportForm.cs` 改版**：
+  - **无边框 + 自定义菜单栏**：`FormBorderStyle.None` + 1px 主题边框；蓝底 `titleBar`（56px）左侧
+    软件图标 + 标题 + 副标题，右上角三枚**自绘按钮**（46×34，GDI 画线/方框/叉，不依赖字体，
+    工控机缺字体也不会显示方块）；关闭按钮悬停变红。
+  - 拖动：菜单栏/标题/副标题/图标 `MouseDown` → `ReleaseCapture()` +
+    `SendMessage(WM_NCLBUTTONDOWN, HTCAPTION)` 交系统拖动（`DllImport` 已显式写 `EntryPoint`，混淆安全）。
+    双击菜单栏切换最大化/还原（`e.Clicks == 2` 直接处理并 return，不另订阅 `MouseDoubleClick`，防双触发）。
+  - **最大化不用 `WindowState.Maximized`**：无边框窗用系统最大化会盖住任务栏；改为记 `_restoreBounds` +
+    `Bounds = Screen.FromControl(this).WorkingArea`，铺满当前屏幕工作区、多显示器安全。
+  - 【导出 CSV】→ **【导出 Excel】**（宽 100）：`SaveFileDialog` 过滤 `*.xlsx`，后台 `Task.Run` 生成
+    **两张工作表**——「件级」（开始/完成时间、SN、型号、上下相机、总结果、点位数、OK/NG、耗时）与
+    「点位明细」（件开始时间、SN、相机、点位、程序、结果、耗时、图片路径、时间）；删除原 `Csv()` 辅助方法。
+  - 删除顶部库路径标签 `_lblDb`（按用户要求）；库路径仍保留在底部状态条（查询完成提示里），
+    现场排查"数据写到哪个文件"不影响。
+  - 表格滚动条显式化：件级 `ScrollBars.Vertical`（右侧上下滑块）、明细 `ScrollBars.Both`
+    （上下 + 必要时左右，图片路径列最小宽 220，不被压成省略号）。
+  - 保留原有能力不变：后台查库（`Task.Run` + `BeginInvoke`）、查询序号防旧结果覆盖、选中件加载明细、
+    双击明细行打开归档图、OK 绿 / NG 红、深浅色主题与中英双语。
+- **`IrisVision.csproj`**：注册 `Utils\SimpleXlsxWriter.cs`；新增框架引用 `System.IO.Compression`
+  （`ZipArchive` 所在程序集，框架自带、无需拷 dll）；`ReportForm.cs` 注释同步 V2.18.3。
+- **测试沉淀**：
+  - `TestRunner` 新增 ㉕ 组（16 条）：xlsx 文件生成、zip 六类条目、XML 特殊字符转义、数字单元格、
+    表头冻结/列宽/表头样式、中文表名保留、非法字符替换、重名加序号、空路径/空表抛异常。
+  - `tests.ps1` 编译参数补 `System.IO.Compression.dll` 与 `System.IO.Compression.FileSystem.dll`。
+  - `UiProbe` ⑦ 组新增 12 条：无边框、菜单栏与三按钮、库路径标签已删、【导出 Excel】文案、
+    件级/明细两张表竖直滚动条、明细时间列权重未被 MinimumWidth 吞掉、`ToggleMaximize`
+    反射调用后 `_isMax` 翻转、最大化铺满工作区、还原回原尺寸。当前用例总数 **752 回归 + 125 UI**。
+
+## V2.18.2（2026-12-01）S7 通讯改用 HSL + 引入 kaleidoscope 公共库 + 本地数据报表（SN 关联结果可查）
+
+> 本次两件事：① **西门子 S7-300 通讯底层从 S7.Net 换成 HSL（HslCommunication 12.6）**——
+> S7.Net 的 `Open()` 没有连接超时，现场 S7 断网/掉电时后台写线程会卡十几秒，HSL 有真实
+> `ConnectTimeOut`，且库内早已集成同一版本；② **新增本地数据报表**——客户 MES 只收
+> "SN + 整件总结果"（点表固定 6 点，Result 只有一个 Word），现场判 NG 时无法定位是哪个相机、
+> 哪个点位、图在哪。现在本机 SQLite 按"件 + 点位"两级记录，界面可按时间/SN 查、双击看归档图、
+> 导出 CSV，**不参与生产流程、不占节拍**。
+>
+> 同时按"复用优先"把 **kaleidoscope** 以 git submodule 引入 `ThirdParty/`（自己的其它项目也要用），
+> 本工程只复用它现成的 `HslAuthorization`（HSL 授权统一加载）与 `KxSqliteStore`
+> （SQLite 唯一写线程 + 队列 + WAL + 批量事务），**库内不新增任何业务文件**。
+
+### 改动范围
+
+- **S7 通讯底层替换（`Services/S7RelayService.cs`，业务逻辑零改动）**：
+  - `S7.Net` → `HslCommunication.Profinet.Siemens.SiemensS7Net`（`SiemensPLCS.S300`），
+    删除 `S7.Net.dll` 引用；HSL 从 `ThirdParty/kaleidoscope/Kaleidoscope/libs/` 引用（离线可编译）。
+  - 连接：`ConnectTimeOut/ReceiveTimeOut` 取配置的 `ConnectTimeoutMs`（**真实 TCP 连接超时**，
+    不再有 S7.Net `Open()` 卡 21s 的问题）；Rack/Slot 钳到 byte；建连前调
+    `Kaleidoscope.Utils.HslAuthorization.EnsureRegistered()`（幂等，授权文件 `hsl.dat` 放 exe 同目录）。
+  - **HSL 的读写不抛异常、只返回 `OperateResult`**：新增 `WriteBytesNoLock/ReadFirstByte`
+    统一把失败转成 `Exception`，复用原 `WriteCycle` 的 catch → 断连标记 → 指数退避重连链路
+    （与 S7.Net 时代失败语义完全一致，上层一行未改）。
+  - 地址改为 HSL 语法 `DB{n}.DBB{offset}`（原 `DataType.DataBlock` 参数不复存在）。
+  - HSL 无 `IsConnected` 属性：用 `_connected` 标志维护（建连成功置 true，读写失败/关闭置 false）。
+  - **业务红线全部保留**：Boolean 首字节 `0x01`、Barcode 22 字节截断 18 位、Result 大端 Word、
+    `Read_ready` 三拍握手 15s 兜底、DB1 8432 越界防御、Aggregate NG 优先、`BeginPiece` 新件重置。
+  - `ClosePlcNoLock` 改 `ConnectClose()` + `Dispose()`（并置 `_connected=false`），半死连接异常一律吞掉。
+- **引入 `ThirdParty/kaleidoscope`（git submodule + `ProjectReference`）**：
+  - `.gitmodules` 记录子模块；`IrisVision.csproj` 以 `ProjectReference`
+    （`{11111111-2222-3333-4444-555555555555}`）引用 `Kaleidoscope.csproj`；
+    `HslCommunication.dll`/`System.Data.SQLite.dll` 直接 HintPath 到库内 `libs/`。
+  - **首次拉代码必须 `git submodule update --init`**，否则 HintPath 找不到文件、构建失败。
+  - 复用范围仅两处：`Kaleidoscope.Utils.HslAuthorization`（HSL 授权）、
+    `Kaleidoscope.Stores.KxSqliteStore`（报表写线程）；**业务强相关逻辑不进库**（用户明确要求）。
+- **本地数据报表（新增 `Services/ReportService.cs` + `Views/ReportForm.cs`）**：
+  - 新增配置段 `report`（`Models/AppConfig.cs` 的 `ReportConfig`）：
+    `enabled`（默认 true）、`dbPath`（默认 `Config/report.db`，相对 exe 目录；可填绝对路径）、
+    `keepDays`（默认 90，0=永不清理）。
+  - 存储两级表：`piece_report`（SN/型号/开始结束时间/**上相机结果/下相机结果/总结果**/点位数/
+    OK 数/NG 数/耗时）+ `station_report`（所在件/SN/相机/点位/程序号/结果/耗时/**归档图片路径**/时间）。
+    结果编码与 PLC/MES 一致：0=无、1=OK、2=NG。
+  - **协调器接入**（`ProductionCoordinator`）：`BeginPiece`（每轮扫码请求=一件，与 S7 Aggregate
+    同一件边界）、`SetSerial`（`DeliverSerialNumber` 收口，人工补录自动更正）、
+    `AddStation`（`DoCameraShot` 的 `finally` 必记一条，失败路径也留痕）、`FinishPiece`（下一件/
+    关窗/热更自动结算）。所有调用都只入队（微秒级），异常吞掉只记日志——**报表故障不影响生产**。
+  - **报表窗口**（【选项】→ 数据报表…）：按时间范围 + SN 关键字查件级；选中件自动加载点位明细；
+    结果列 OK 绿/NG 红；**双击明细行打开归档图片**；导出 CSV（UTF-8 BOM，件级+明细宽表）；
+    非 UI 线程查库（`Task.Run` + `BeginInvoke`，不卡界面）。
+  - 过期清理：启动 30 秒后首次、之后每 24 小时删 `keepDays` 前的记录（后台线程，Solo 独占事务）。
+- **修日志文件互相锁死（V2.18.2 血泪）**：`Utils/LogHelper` 静态构造把
+  `Kaleidoscope.Utils.LogHelper.LogAction` 接管到本项目日志。**原因**：库默认日志用**常驻
+  StreamWriter** 打开 `{BaseDirectory}\Logs\运行日志_yyyyMMdd.log`——与本项目写的是同一个文件，
+  库一写日志就长期占住文件，本项目后续写日志被拒（现场表现：日志断更），外部工具读日志也
+  IOException（自动化冒烟实测）。接管后库日志不再落盘、统一转发进本项目日志。
+- **依赖与发布**：
+  - csproj 新增 `hsl.dat` 拷贝（`Resources/hsl.dat` → exe 同目录，缺失时构建跳过、程序受限版运行）、
+    `SQLite.Interop.dll` x64/x86 两个目录拷贝（混合模式程序集运行时按位数加载）。
+  - `build-obfuscated.ps1` 补齐 `HslCommunication.dll` / `Kaleidoscope.dll` /
+    `System.Data.SQLite.dll` / `x64|x86\SQLite.Interop.dll` / `hsl.dat`，删除 `S7.Net.dll`；
+    打包 zip 加入以上文件与两个 interop 目录。
+  - `.gitignore` 新增 `hsl.dat`（商业授权码不入库）与 `Config/*.db`、`*.db-wal`、`*.db-shm`
+    （运行时报表库不入库）。
+- **自动化测试沉淀**：TestRunner 新增 ㉔ 组（报表建库/件级汇总 NG 优先/点位明细/异步写入/
+  未启用 no-op/时间过滤，临时目录测完自删）；UiProbe 新增 ⑦ 组（报表窗构造、未启用提示、
+  表格列数、未启用查询不崩）；tests.ps1 编译引用补三个新 dll。
+
+### 为什么改 S7 底层（S7.Net → HSL）
+
+S7.Net 的 `Plc.Open()` **不提供连接超时参数**，底层 TCP 连不上时按系统默认（可长达 21s）。
+本服务是 200ms 周期的后台写线程，一次建连卡住就会拖住整轮写、断线重连节拍变慢；
+HSL 的 `ConnectTimeOut` 是真实生效的连接超时（本工程取配置值，默认 3000ms），
+且 HSL 已在 kaleidoscope 库中长期使用、授权与封装都是现成的——换成它是"零新增依赖 + 真实超时"。
+
+### 为什么用 SQLite + 库的写线程（不用 CSV/日志）
+
+现场要按 SN、时间查，还要"件 → 点位"关联，CSV 做不到；SQLite 单文件、免安装、断电事务安全。
+但**直接在主流程里写库会拖慢拍照/握手节拍**，故复用库的 `KxSqliteStore`：业务线程只 `Enqueue`
+（微秒级），唯一写线程批量事务落库（WAL + 连库独立连接），磁盘慢/库损坏只影响报表自身。
+
+### 优化点
+
+- **MES 点表不改也能排查**：MES 仍只收整件总结果（S7 DB1 W4214）；上下相机分结论、逐点位明细、
+  图片路径全在本地，客户不扩展点表也不影响追溯。
+- **失败点位也留痕**：`AddStation` 在 `finally` 里调用，判定失败/取图失败/换代放弃都记一条 NG，
+  报表明细条数 = 实际收到的拍照请求数，不会"少点位还看不出来"。
+- **上报节拍零影响**：报表全部异步入队；S7 侧仍是"采集更新内存缓存、后台 200ms 批量写"，
+  两条通路都不在网络/磁盘 IO 上阻塞协调器轮询线程。
+- **结果口径唯一**：报表判定直接用写 PLC 结果寄存器的同一个 `code` 值，避免"报表说 OK、PLC 判 NG"
+  两套口径打架。
+
 ## V2.18.1（2026-12-01）S7 结果发送粒度可配（整件汇总 / 分点位）+ 修"新条码带旧判定"缺陷
 
 > 现场提出：一台相机有多个拍照点位（U171 上 20 + 下 4），上位机是"拍一个点位出一个 OK/NG"，

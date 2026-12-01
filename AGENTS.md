@@ -12,16 +12,17 @@
 - .NET Framework **4.7.2** WinForms（非 .NET Core/.NET 5+，勿引入其语法/API），C# 语言版本 `LangVersion=7.3`
 - 通讯：**NModbus 3.0.83**（汇川 PLC Modbus TCP）；相机走基恩士 TCP 无协议通信（自写 TcpClient）
 - 序列化：**Newtonsoft.Json**（配置/型号）
-- **依赖策略（重要）**：第三方库拷在 `IrisVision/libs/` 目录由 csproj `<Reference HintPath>` 直接引用，**不依赖 NuGet restore**，离线可编译。新增第三方库请同样"拷 dll 进 libs 再引用"。
+- **依赖策略（重要）**：第三方库拷在 `IrisVision/libs/` 目录由 csproj `<Reference HintPath>` 直接引用，**不依赖 NuGet restore**，离线可编译。新增第三方库请同样"拷 dll 进 libs 再引用"。**V2.18.2 起另加 `ThirdParty/kaleidoscope` 私有公共库（git submodule + `ProjectReference`）**：HSL 授权、SQLite 写线程、通讯封装、**软件授权（LicenseCodec/LicenseGate/LicenseIssuerCore）**从它复用，`HslCommunication.dll`/`System.Data.SQLite.dll` 直接 HintPath 到库内 `Kaleidoscope/libs/`。⚠️ **首次拉代码必须 `git submodule update --init`**，否则引用文件缺失、构建失败；**库内不新增业务强相关文件**（用户明确要求：库要给其它项目复用）；签发工具在库内 `Tools/LicenseIssuer/`，**私钥 `LicenseSignKey.dat` 只在厂商电脑、绝不入库**。
 - **代码混淆（V2.14.31）**：发布版必须过混淆再部署（防反编译拿类名/方法名/IP/寄存器号/相机指令），工具 `IrisVision/tools/Obfuscar/Obfuscar.Console.exe`（离线单体 exe，策略同 libs 离线），配置 `IrisVision/obfuscar.xml`（全量重命名 + HideStrings 字符串加密），一键脚本 `IrisVision/build-obfuscated.ps1`（Release 构建 → 混淆 → 补 dll/config → 冒烟 → **自动打包上传 zip**，版本号取最近 git tag），产物混淆目录 `bin/Obfuscated/` + 上传包 `bin/IrisVision_{版本号}_obfuscated.zip`（V2.16.0）。**混淆豁免红线：配置模型 `IrisVision.Models*` 命名空间必须 SkipNamespace 跳过**——`ConfigStore.Save` 用小驼峰序列化，属性名=appconfig.json 字段名，混淆属性名会让现场旧配置读不回、新配置字段错乱（改 obfuscar.xml 前先想这条）。新增/修改 P/Invoke（`DllImport`）必须显式写 `EntryPoint="..."`（混淆改方法名后默认按方法名找导出函数会 DllNotFound）。混淆版 PDB 失配不能断点，排查用 Debug 版 + 日志。**改动混淆相关逻辑必须同步 `docs/IrisVision.md` 第八部分与 `AGENTS.md` 本节**。
 
 ## 铁律（违反即返工）
 
 1. **文件编码 UTF-8**。禁止 `Add-Content`/`Out-File` 默认编码写中文（会成 GBK）。写文件用 write 工具；新增中文文件后自查：`[IO.File]::ReadAllText(path, UTF8).Contains("预期中文")` 要能命中。
-2. **不提交运行时数据与机密**：`Config/*.json`（appconfig 等运行时生成）、`Logs/`、`bin/`、`obj/` 一律 gitignore，绝不入库。
+2. **不提交运行时数据与机密**：`Config/*.json`（appconfig 等运行时生成）、`Logs/`、`bin/`、`obj/`、授权状态 `MainSetting\LicenseState.ini`、签发私钥 `LicenseSignKey.dat`/`*.plainkey` 一律 gitignore，绝不入库。
 3. **改动后必须构建验证**（命令见下），禁止提交编译不过的代码。
 4. **不主动 commit/push**，除非用户明确要求；提交前先 `git status` + `git diff` 确认只包含预期改动。
 5. **代码注释要详细，让小白能看懂**：关键方法/流程/边界/配置依赖写清"做什么 + 为什么 + 怎么改"，杜绝 `i++ // 自增` 式废话。参考本仓库 `Services/ProductionCoordinator.cs` 与 `Models/AppConfig.cs` 头部注释风格。
+6. **版本号默认只递增小版本**（用户未明确要求大版本时，V2.18.4 起强制）：新版本号 = `CHANGELOG.md` 顶部最新小节 +1 小版本（如 V2.18.3 → V2.18.4），**绝不自行跳大版本**（如 V2.19.0）；只有用户明确说"升大版本 / 发 V2.19.0"才跳。改版本时同步 CHANGELOG 小节、README badge/版本说明、`docs/IrisVision.md` 版本记录与代码注释，四处必须同号。
 
 ## 代码约定
 
@@ -158,8 +159,15 @@
   防配置填错每 200ms 抛 "Address out of range" 刷屏。
   ⑦ **偏移全部可配**：指南 4.2/8.2 明确"MES 的 `W4200` 是**字索引**（→8400）还是**字节偏移**
   （→4200）**尚未实测**"，默认按字索引填；现场按 8.2"持续翻转法"判定后改配置即可，**不用改代码**。
-  ⑧ **依赖 `libs/S7.Net.dll`**（NuGet S7netplus 0.12.0，net452、无外部依赖，同 NModbus 离线策略）；
-  **混淆发布脚本必须补拷/补打包它**（`build-obfuscated.ps1` 已含），否则发布版缺依赖起不来。
+  ⑧ **依赖 HSL（V2.18.2，取代 S7.Net）**：`HslCommunication.Profinet.Siemens.SiemensS7Net`
+  （`SiemensPLCS.S300`），dll 从 `ThirdParty/kaleidoscope/Kaleidoscope/libs/` 引用（离线、同 NModbus 策略）；
+  **连接/读写超时取 `timeoutMs`（HSL `ConnectTimeOut` 真实生效）**；HSL 读写**不抛异常**、只返回
+  `OperateResult`——必须经 `WriteBytesNoLock/ReadFirstByte` 转成异常，才能复用"失败→断连→指数退避"链路，
+  **禁止直接用返回值不检查**；HSL 无 `IsConnected`，用 `_connected` 标志（建连成功 true、读写失败/关闭 false）。
+  建连前调 `Kaleidoscope.Utils.HslAuthorization.EnsureRegistered()`（幂等）；授权文件 `Resources/hsl.dat`
+  随 exe 发布（**不入库**，混淆发布脚本已含）；缺失时 HSL 受限流运行（程序能起，不适合长时间生产）。
+  **混淆发布脚本必须补拷/补打包 `HslCommunication.dll` / `Kaleidoscope.dll` / `System.Data.SQLite.dll` /
+  `x64|x86\SQLite.Interop.dll` / `hsl.dat`**（`build-obfuscated.ps1` 已含），否则发布版缺依赖起不来。
   ⑨ **结果发送粒度可配（V2.18.1，`s7Relay.resultMode`，取值收口 `S7ResultModes`）**：一台相机有
   多个拍照点位（U171 上 20 + 下 4），协调器逐点位出 OK/NG，而 **MES 点表里 Result 只有一个 Word
   （W4214）、没有"第 N 个点位"的维度**——"一个工件发几条"必须由现场按 MES 统计口径选：
@@ -180,6 +188,12 @@
   `WriteCycle` 与 `FullRewriteNoLock` 都必须在 `_resultReady==false` 时**不写 Result**，
   避免"判定还没出就把 0 推给 MES"或"把 DB1 里上一件已发出的结果覆盖成 0"。
   改这块先读这三处（`BeginPiece`/`SetResult`/`WriteCycle`），禁止再各写一套判定逻辑。
+  ⑪ **传值日志可追溯（V2.18.4）**：`SetSerialNumber`/`SetResult` 入口记"收到什么"（SN 变化才记；
+  Aggregate 逐点位记累计进度与 NG 标记），每件写 DB1 后记 SN/判定/三个偏移地址，MES 回 COMPLETE 与
+  Read_ready 超时都带上本件 SN/判定形成闭环；写失败异常消息必须带"信号名 + DBB 偏移 + 原始字节"。
+  逐信号详细日志由 `s7Relay.verboseLog`（默认 false，S7 配置弹窗【详细写入日志（排查用）】）控制——
+  **默认关闭是红线**（心跳每秒一条会淹没业务日志），只在现场排查时短时打开。
+  日志文本必须在锁外拼装/写盘（`SetSerialNumber`/`SetResult` 不得持 `_stateLock` 做文件 IO）。
   **三拍流程**：PLC 写请求≠0 → 上位机处理完
   写结果≠0 → PLC 读走并复位请求=0 → 上位机看请求清零再复位结果=0 → 进入下一拍。**复位确认改"边沿记忆"（V2.14.41 前期段，通道释放被拖住；"NG 收不到"残留窗口治柄见 V2.14.42）**：三拍中的"复位请求=0"是**即逝中间态**——PLC 读到结果≠0 后把请求写 0、随即立刻写下一拍的新请求（≠0），PLC 扫描/轮询周期越短"0"窗口越窄；而上位机相机通道释放又多卡在 `_taskDone`（FTP 取图+归档 3~5s，远晚于 PLC 复位），旧"**当前**读到请求==0"这种瞬态判定必被错过（读到的是 PLC 已提前写入的下一个请求≠0）→ `_activeCh` 永锁相机ID、后续请求一律不受理 → PLC 拿不到 OK/NG。修复：`StepScanChannel` 步骤1/`StepCameraChannel` 步骤2 改"复位边沿记忆"（观察到一次请求==0 即永久记下 `_scanReqResetSeen`/`_reqResetSeen`，PLC 写 0 本身就是"已读走本拍结果"的回执）+ 相机通道加**点位推进兜底**（请求变成另一个点位≠本拍 `_pendStation` → PLC 必然已"读结果→复位→进下一拍"，V2.14.42 起**不再要求 `_taskDone`**）；still==0/==本拍点位（同点位连拍）时继续等真实复位，**绝不提前清零**（V2.12.5 丢结果红线不回退）、`_taskDone` 闸门保留（V2.13.7 防同相机并发取图不回退）。**"结果尽早清零"（V2.14.42，现场"每个点位都拍了、log 每次写了 1/2、但 PLC 收不到 NG（OK 正常）"根治）**：判定即写把 1/2 落进结果寄存器后，旧实现要等 `_taskDone`（FTP 取图+归档 3~5s）才清 0 → 结果寄存器存在 3~5s **残留窗口**，PLC 快轮询时下一拍 <1s 就来读走上一拍残留值、把本拍 NG（基恩士 NG 判定比 OK 更久、写入更晚）提前消费掉 → PLC 侧丢 NG。修复：`StepCameraChannel` 步骤2 拿到"PLC 已读走本拍结果"回执（`_reqResetSeen`）就**立即 `WriteCameraResult(0)`**（新增 `_resultCleared` 只清一次），残留窗口 3~5s 缩到 ~100ms；`_taskDone && _resultCleared` 才释放通道，清 0 与释放解耦、互不拖累。**【V2.14.44 保护版收紧（2026-08-16，现场"PLC 读不到 40005"疑似被"点位推进推断立即清 0"抢清）】**"立即清 0"改为**只认真回执 `_reqResetSeen`**（PLC 把请求写 0 = 真已读走本拍结果）；原"点位推进推断"（still>0 且 != `_pendStation`）拆到新增 `_reqAdvancedSeen`，**只作通道释放兜底、不再触发立即清 0**——防 PLC"先推进请求、后读走结果"（不同拍）时上位机拿推断当回执、抢在 PLC 读之前把本拍 1/2 清成 0（DevTest 读 0 / PLC 读不到）。推断放行时结果寄存器残留的上一拍值，由**下一拍 `BeginCameraChannel` 受理时统一 `WriteCameraResult(cfg, 0)` 清掉**（此刻本拍尚未写结果，清的是上拍残留，绝不误清新拍）。通道释放条件改 `_taskDone && (_resultCleared || _reqAdvancedSeen)`。恢复 V2.14.42 原行为=把"立即清 0"条件改回 `_reqResetSeen || _reqAdvancedSeen`（见 StepCameraChannel 步骤2 与 `_reqAdvancedSeen` 字段注释）。改动握手复位判定先读本段与 `docs/IrisVision.md` §5.3/5.4。改动握手复位判定先读本段与 `docs/IrisVision.md` §5.3/5.4。**【V2.14.46 协议红线（2026-08-17，现场日志坐实"PLC 读不到结果"的第一拍断点）】**上位机日志缺失上相机 2,4,6,8,10,12,14,16,19 九个点位 + 点位18 后 30s 空白，用户确认缺失点位 = **PLC 写 40002 后立刻清零（脉冲式请求）**——请求保持 < 上位机轮询周期(100ms)，上位机轮询抓不到 → 无触发日志 → 点位缺失（收不到就没日志，只看日志误以为正常）；"有的点位收到、有的缺失" = 轮询相位碰运气。**所有权澄清：请求寄存器 40002/40003 由 PLC 写、PLC 清；上位机只写/清结果寄存器（40005/40006）**——"写入后立刻清零"只可能来自 PLC 梯形图，别往上位机头上安。**要求（写给 PLC 工程师，与 V2.14.45"读后复位"合并即完整协议）**：PLC 写请求后**必须保持该值**，直到读到对应结果≠0 才清零并推进下一拍；**禁止"写入请求后立刻清零"**。上位机侧无需改（它从不写请求寄存器）。改动握手复位判定先读本段与 docs §5.3/5.5。**新一轮清窗（V2.14.11）**：`ProductionCoordinator.BeginScanChannel`（收到 40001=1 扫码请求、本轮生产启动）触发 `RoundStarted` 事件，MainForm 订阅后清空各窗口图片（`SetImage(null)` 回深灰空态）——新的一轮第一个动作就是扫码，上一轮图片已过时，提前清掉避免与新结果混淆，**同时徽标一并重置为默认绿 OK（V2.14.47——上一轮判定随旧件作废，避免旧件的 NG 红框残留误导）**；**标题栏计数随扫码清零（V2.14.28）**：同一事件里 `_total/_ok/_ng` 归 0 并 `RefreshTitle()`——扫码=新的检测件到位，总数/OK/NG 统计的是**当前一个工件**的检测点，完成一件清一件、不跨件累加；事件在轮询后台线程触发、UI 侧 BeginInvoke 回 UI 线程再遍历 `_windowControls` 清空。**上电/开机初始化复位（V2.13.8）**：PLC 与上位机各把各的结果寄存器先写 0，防断电重启残留旧值（上次 1/2/3）被误当新结果——PLC 侧由梯形图上电清 0；上位机侧 `PlcService.EnsureConnected` 每次成功建站（软件启动/断线重建/热更重建）都自动调 `ResetResultRegisters()` 把扫码结果（`ScanResultAddress`）+ 各相机结果（`PlcResultAddress`，MainForm.BuildServices 经 `SetCameraResultAddresses` 注册，0=未配置跳过）清 0，日志见"上电初始化：上位机结果寄存器已全部复位为 0"。**热更重建必须释放旧从站网络（V2.14.23 血泪，改动重建/释放必须遵守）**：热更重建或 `Dispose` PlcService 时，除 `_cts.Cancel()`/`_listener.Stop()` 外**必须调用 `_network?.Dispose()`**（NModbus 3.0.83 `ModbusTcpSlaveNetwork` 实现了 IDisposable，其 Dispose() 会停止 TcpListener 并逐个关闭所有已连入的 master TCP 会话 `ModbusMasterTcpConnection`；只 Stop listener 已 accept 的 master socket 会残留 → SettingsForm 保存后 PLC 主站认为连接还活着、不重连新从站 → 主界面 PLC 灯卡黄、PLC 发请求上位机收不到，必现）。三处清理点统一补：`EnsureConnected` 重建前/catch 分支、`ResetConnection`（被 Dispose 复用）与 `Dispose` 锁外强停分支。**相机结果"判定即写"（V2.13.7 定稿，重要）**：相机 OK/NG 判定在 T2 触发+读判定返回时就已知，`DoCameraShot` 判定一返回**立即** `WriteCameraResult` 落 PLC 结果（1/2），**不等 FTP 取图+归档**（那会让 PLC 陪跑数百 ms~2s 图传输）——取图/归档/显示降级为纯异步补充，图中途没到/归档失败只记日志+报警、**结果不回退**（以相机判定为准，图缺失只影响显示/存图）；同时通道释放必须等"PLC 已复位请求 **且** `_taskDone`（拍照 Task 完全结束）"（`StepCameraChannel` step2 闸门），否则判定即写让 PLC 提前复位请求、通道过早释放，下一拍请求进来会开新 Task 造成**同相机并发取图/删源混图**——改动握手流程必须同步本段与 `docs/IrisVision.md` §5.3/5.4。**地址约定（V2.12.3 定稿）**：配置里统一存** DataStore 索引**（PLC 协议号 = 索引 + 40000，如协议 40002 上相机请求 → 索引 2，就是汇川 D2/D3/D5 这类数字，填 2 就是 2）；现场实测 PLC 写 40002 → 从站 DataStore[2]（曾误以为"零偏移直接用协议号"导致读 DataStore[40002] 永远读不到请求；V2.12.2 曾做"协议号-40000 换算"中间方案，V2.12.3 起按"改就改干净"删掉 `ProtocolToIndex`，业务层【零换算】）；地址全部收进 `PlcConfig`（`ScanRequestAddress/ScanResultAddress/
 ProductModelIndexAddress/ProductModelAddress/ProductModelLen/ModelIndexes/ScanSerialNumberAddress/ScanSerialNumberLen`）+ 顶层 `ProductModel`
@@ -243,6 +257,34 @@ ProductModelIndexAddress/ProductModelAddress/ProductModelLen/ModelIndexes/ScanSe
    `DoCameraShot` 调用处传 `() => !_disposed`，窗口收敛到最小。DeveloperModeForm 不传（默认 null=旧行为）。仍非完全
    原子（volatile 读 + 后续 Write），彻底根治需 CancellationToken（改动量大未实施，见 TriggerAndRead 注释）。
    改动 PLC 或相机通讯或握手流程必须同步 `docs/IrisVision.md`。
+- **本地数据报表（V2.18.2，`Services/ReportService.cs` + `Views/ReportForm.cs`，改前必读）**：
+  MES 只收"SN + 整件总结果"（点表固定），现场判 NG 无法定位相机/点位/图，故本机 SQLite 记
+  **件级 + 点位级**两级数据，界面【选项】→【数据报表…】查/导出。红线：
+  ① **件边界 = 一次 PLC 扫码请求**（协调器 `BeginScanChannel` 调 `ReportService.BeginPiece`，
+  与 S7 Aggregate 同口径）；`DeliverSerialNumber` 调 `SetSerial`（人工补录自动更正）；
+  `DoCameraShot` 的 `finally` 调 `AddStation`（**失败路径也必须留痕**，判定失败/取图失败/换代放弃都记 NG）。
+  ② **写库只入队、绝不阻塞生产**：复用 kaleidoscope `KxSqliteStore`（唯一写线程 + 批量事务 + WAL），
+  所有 `ReportService` 调用异常一律吞掉只记日志——**报表故障绝不能影响拍照/握手/PLC 结果**。
+  ③ **报表归 MainForm 所有**（`BuildServices` 创建、`SwitchModel` 只重建协调器复用同一实例、
+  热更/关窗显式 `Dispose`）；协调器 `Dispose` **不结算在产件**（切型号/热更会重建，避免截半），
+  结算发生在下一件 `BeginPiece` 与 `ReportService.Dispose`。
+  ④ 结果编码与 PLC/MES 一致（0=无、1=OK、2=NG）；件总结果 **任一 NG 即 NG（NG 优先）**。
+  ⑤ **UI 线程禁查库**：窗口查询/导出全走 `Task.Run` + `BeginInvoke`，并带"查询序号"防慢查询覆盖新结果。
+  ⑥ 部署依赖 SQLite 三件套（`System.Data.SQLite.dll` + `x64/x86\SQLite.Interop.dll`），发布脚本已带；
+  库文件默认 `Config/report.db`，`.gitignore` 排除 `Config/*.db*`。
+  ⑦ 日志接管：`Utils/LogHelper` 静态构造把 `Kaleidoscope.Utils.LogHelper.LogAction` 转进本项目日志——
+  **库默认用常驻 StreamWriter 打开同名日志文件，会锁住文件**（本项目写不进、外部工具读 IOException），
+  不要移除这段接管，也不要再让库直接落盘。
+  ⑧ **导出 Excel（V2.18.3）**：报表窗口【导出 Excel】用 `Utils/SimpleXlsxWriter.cs`（**零依赖手写
+  OOXML + `System.IO.Compression`，禁止为此引 NPOI/ClosedXML**）生成 `.xlsx` 两张表（件级 + 点位明细），
+  带表头加粗灰底、冻结首行、列宽；XML 特殊字符/非法控制字符必须过滤（否则 Excel 报"内容有问题"）。
+  **窗口为无边框 + 自定义菜单栏**：拖动走 `ReleaseCapture + WM_NCLBUTTONDOWN`（P/Invoke 显式
+  `EntryPoint`）；**最大化禁止用 `WindowState.Maximized`**（无边框窗会盖住任务栏），必须
+  `Bounds = Screen.FromControl(this).WorkingArea` 并记 `_restoreBounds` 还原。改报表窗口先读这两条。
+  ⑨ **显示上限可配置（V2.18.4）**：`report.maxRows`（默认 5000、硬顶 50000）由
+  `ReportService.NormalizeMaxRows` 归一化（0/负数→5000、超大→50000，ConfigStore.ApplyDefaults 与
+  服务双重兜底），窗口查询与文案统一走 `ReportService.MaxRows`——**禁止界面再写死 2000/5000**；
+  结果达到上限时状态栏提示"缩小时间范围或按 SN 查询"，导出仍只导出当前结果并明确告知"仅当前 N 件"。
 - **相机 FTP 双文件归档 + 点位程序号（V1.12.18；V1.12.24 起取图改"扫目录取最新"，V2.14.37 起"事件路径优先"）**：现场方案是"一台相机=一个 FTP 目录、所有点位图混放"——FTP 目录只当**中转暂存区**：基恩士每次拍照生成 jpeg+iv4p 两个文件（**文件名不保证恒为 `0000`（现场实测有 `0084` 等任意编号），上位机不写死文件名**），上位机等图 = `WaitForFtpImage`：**V2.13.6 起事件信号加速 + 轮询兜底双保险**：
    MainForm.BuildServices 为每台相机 `ImageStore.AddMonitor` 启动 FileSystemWatcher，相机一推图触发
    `FtpFileArrived` → **① 记住"事件实际到达的文件路径"（`_ftpArrivedPath[相机下标]`，V2.14.37）
@@ -327,8 +369,35 @@ OK/NG 才回退标准格式逐位判定。改动相机读应答/判定逻辑必�
 
 - **品牌与图标单一来源（V2.16.5，必须遵守；V2.16.9 起工程彻底更名）**：软件显示名中文"光阑视界"/英文"IrisVision"（主窗体标题 `I18n.T("光阑视界","IrisVision")` + AssemblyTitle/Product）；**工程名 / exe 文件名 `IrisVision.exe` / 命名空间 `IrisVision.*` / 单实例互斥名 `IrisVision_SingleInstance` 统一为 IrisVision**（V2.16.9 由 CommandCenter 彻底更名，项目未上线、不兼容旧名；此前 V2.16.5 曾保留旧 exe/命名空间名，现已作废）。图标唯一来源 `IrisVision/Resources/app.ico`（`app.png` 源图重制 7 层 16~256 多尺寸），经 csproj `<ApplicationIcon>` 打进 exe——exe 文件图标/资源管理器/桌面快捷方式/任务栏（运行中+固定）自动取它；9 个窗体标题栏图标统一走 `Utils/AppIcon.Get()`（取自身 exe 内嵌图标，设计时返回 null，失败返回 null 绝不拖累启动），禁止各窗体各写一套取法、禁止按文件路径读 Resources（现场不部署它）。桌面快捷方式用 `IrisVision/tools/Create-DesktopShortcut.ps1` 一键建"光阑视界 IrisVision.lnk"（`IconLocation=exe,0`）。换图标=重制 app.ico 多尺寸 + 重编 + 重跑快捷方式脚本；品牌/图标改动同步 CHANGELOG + README + docs 主文档第一/八部分 + 操作说明书中英。
 
-- **软件授权铁律（V2.17.0，与 AgingTestSystem/HJVision 同源，同一套《获取激活码》工具与一键脚本通用；涉及授权的改动必读）**：
-  **公式逐字节照抄，改一字工具就对不上**：`Encrypt`=MD5 取前 15 字节 hex（30 字符）；设备ID=WMI 第一块 CPU 的 ProcessorId；设备ID码=`Encrypt(ID+"A")`/设备码=`Encrypt(ID+"1")`/30天码=`Encrypt(设备码+"30")`/永久码=`Encrypt(设备码+"ALL")`/`RunHash2`=`Encrypt(ID+i)`（i=0..839，<768 有效≈30天）/永久=`Encrypt(ID+"ALL")`。**设备码恒 "1" 是照抄不是 bug**（HJVision 的 `currentTime` 恒 0001-01-01，Day 恒 "1"），**不许"顺手修成当天"**。**无密钥、无试用、无启动闸**：新机无 ini 即"新设备"，每小时提醒一次；不阻断启动、不拦生产（失败只置灰【系统设置】按钮，【选项】菜单永不置灰否则进不去授权=死锁；计时器内不自动恢复，激活成功关窗即重查解灰，不用重启）。不要加试用/宽限/点数/到期——加了工具发不出。**存储**：程序目录 `MainSetting.ini [RunHash] RunHash1/RunHash2`（与那边同名同结构，kernel32 INI API 读写，gitignore 绝不入库）；判定逻辑只进纯函数（`VerifyActivationCode`/`FindSlot`/`ComputeStatus`），Timer 与激活窗共用。**P/Invoke 已显 `EntryPoint`**（混淆红线，加了行为不变）。**回归锁**：TestRunner ㉑分组 + UiProbe ⑤分组；ini 测试走显式 path，不碰真实文件；激活窗只构造不 Show（错码调 handler，对码写盘不测，防污染开发机 ini）。
+- **软件授权铁律（V2.18.4 起 ECDsa 体系，取代旧 MD5；涉及授权/激活/签发必须整段读完）**：
+  **唯一事实源在库内**：`ThirdParty/kaleidoscope/Kaleidoscope/Security/LicenseCodec.cs`（产品身份/设备码/
+  payload 布局/Base32/验签）、`LicenseGate.cs`（门禁状态机）、`LicenseIssuerCore.cs`（签发核心）；
+  主程序唯一入口 `IrisVision/Utils/LicenseRuntime.cs`（Initialize/WarmupAsync/Refresh/IsAllowed/GetDeviceCode/
+  TryActivate/StateText），**禁止在界面或业务层直接拼激活码、算指纹、比日期**。
+  **产品身份**：`ProductIrisVision = 0x4952`（ASCII 'I''R'）、设备码前缀 `IRIS`、展示名 IrisVision；
+  设备码格式 `IRIS-<指纹8hex>-<挑战8hex>-<校验4hex>`（8-8-4），挑战按"指纹+30天档"确定性派生、档内恒定。
+  **算法**：ECDsa P-256 + SHA-256；payload 16 字节（产品 u16、指纹 4、挑战 4、类型 1〔P=永久/T=试用〕、
+  天数 1、起始日 u32〔自 2000-01-01 起的天数〕），签名 64 字节，Base32 编码。**payload 布局只许改
+  LicenseCodec**——主程序验签、签发工具 `LicenseIssuerCore.IssueActivationCode` 都调它；各写一套会导致
+  "工具发的码程序不认"。
+  **私钥边界（防破解的全部承诺）**：私钥 `LicenseSignKey.dat` 只在厂商电脑（默认 DPAPI(CurrentUser) 保护、
+  `KXLSK2:` 前缀、库 `.gitignore` 已排除；导出 `*.plainkey` 也排除），**主程序只内置公钥**——没有私钥
+  数学上无法伪造合法签名，这是"主程序无私钥"唯一可承诺的防护；不做反调试/反注入（易绕过、误伤售后），
+  重打包防护靠宿主混淆发布链。**换钥=所有已发激活码作废**（重决策），`GenerateKeyPair` 拒绝覆盖已有私钥。
+  **签发工具**：`ThirdParty/kaleidoscope/Tools/LicenseIssuer/`（WinForms 小工具；源码链接库内两文件、
+  单 exe 零 DLL；GPL 无关）。GUI 粘贴设备码即出码；CLI `--issue/--generate/--status/--protect/--export-key/
+  --import-key`；`AttachConsole` 等 P/Invoke 已显式 `EntryPoint`（混淆红线）。
+  **门禁语义（不得加严）**：无启动闸、不拦生产、无试用/宽限/点数/到期。未激活每小时提醒一次，
+  只置灰【系统设置】按钮（PLC 轮询/相机/扫码照跑）；**【选项】菜单永不置灰**（否则进不去授权=死锁）；
+  激活成功关窗即重查解灰，不用重启。状态文件 `MainSetting\LicenseState.ini`（gitignore 绝不入库）；
+  Debug 构建有 90 天兜底，仅开发方便（`KX_DEV_LICENSE=0` 可关，测试必须关）。`LicenseGate.Refresh()`
+  在 NotActivated/FingerprintError 分支早退、不写防回拨水位——测试不会污染开发机注册表。
+  **旧体系已删除**：`Services/SoftwareActivation.cs`（MD5 RunHash）与 `tools/auto_activate.*` 三件套已删，
+  旧 `MainSetting.ini [RunHash]` 授权码全部作废，不要再加回来。
+  **回归锁（隔离红线）**：TestRunner ㉑ 组 + UiProbe ⑤ 组。测试只用**临时目录现场生成的临时密钥对**
+  （`LicenseIssuerCore.KeyFilePath` 覆盖）+ `LicenseGate.StateIniPathOverride` + `RegRootOverride` +
+  `KX_DEV_LICENSE=0`；**绝不碰真实私钥、真实 LicenseState.ini、真实注册表根**。授权改动必须同步
+  `README.md` 授权章节、`docs/IrisVision.md` 授权部分与 `CHANGELOG.md`。
 
 ## 关键文件导航
 
@@ -342,7 +411,10 @@ OK/NG 才回退标准格式逐位判定。改动相机读应答/判定逻辑必�
 | `IrisVision/Services/ImageStore.cs` | 相机 FTP 推图监听 + 图片归档（SaveImageFilePair 双格式 jpeg+iv4p） |
 | `IrisVision/Services/S7RelayService.cs` | **S7-300 / MES 协议中转（V2.18.0）**：把本件 SN / 判定(OK=1,NG=2) / 心跳按固定偏移写进 S7 的 DB1，客户 MES 只读 DB1。采集与写入解耦（业务只更缓存、后台 200ms 写）、指数退避重连、Boolean 按首字节写、条码截断 18 位、Read_ready 三拍握手。**改动先读下方"S7-300 / MES 协议中转"八条红线** |
 | `IrisVision/Views/S7RelayConfigForm.cs` | S7 中转配置弹窗（V2.18.0，设置页【S7 中转配置…】按钮打开）：编辑 `s7Relay` 段全部参数（IP/CPU/Rack/Slot/DB/超时/两周期/6 个字节偏移/条码长度）；编辑副本深拷贝、取消不影响原配置 |
-| `IrisVision/Models/AppConfig.cs` | 全部可配置项模型（相机/PLC/显示/图像/扫码/安全/SN 去向/S7 中转） |
+| `IrisVision/Services/ReportService.cs` | **本地数据报表（V2.18.2）**：SQLite 两级表 `piece_report`（SN/型号/时间/上相机/下相机/总结果/点位数/OK/NG/耗时）+ `station_report`（相机/点位/程序号/结果/耗时/归档图片路径）；复用 `KxSqliteStore` 唯一写线程（业务只入队）、过期清理定时器、`QueryPieces/QueryStations` 查询。**改动先读下方"本地数据报表"八条红线** |
+| `IrisVision/Views/ReportForm.cs` | 本地数据报表窗口（V2.18.2 引入，V2.18.3 改版：无边框 + 自定义蓝色菜单栏〔图标/标题/副标题 + 右上角最小化/最大化/关闭，可拖动、双击最大化，最大化用 Bounds=屏幕工作区不盖任务栏〕；【导出 Excel】生成 .xlsx 两张表；主界面【选项】→【数据报表…】）：时间+SN 查件级、选中件看点位明细、双击明细打开归档图；查询/导出后台线程，`AppTheme`/`I18n` 双语 |
+| `IrisVision/Utils/SimpleXlsxWriter.cs` | **零依赖 XLSX 生成器（V2.18.3）**：`System.IO.Compression.ZipArchive` + 手写最小 OOXML（不引 NPOI/ClosedXML），支持多工作表、表头加粗灰底、冻结首行、自定义/自动列宽、inlineStr 文本 + 数字单元格、XML 转义与非法控制字符过滤、表名清洗/重名加序号；报表窗口导出 Excel 用 |
+| `IrisVision/Models/AppConfig.cs` | 全部可配置项模型（相机/PLC/显示/图像/扫码/安全/SN 去向/S7 中转/**本地报表**） |
 | `IrisVision/Utils/ConfigStore.cs` | appconfig.json 读写（小驼峰序列化） |
 | `IrisVision/Utils/I18n.cs` | 界面国际化（V2.15.0）：`I18n.T("中文","English")` 双参内联翻译，`I18n.Language`（zh-CN/en-US，默认中文，setter 触发 LanguageChanged 由 MainForm 热刷新）；日志保持中文，OK/NG/PLC/IP/SN 专有名词不翻译。新增界面文本一律用 `I18n.T` 双语。**切换入口在主界面标题栏【选项】下拉菜单第一项（V2.17.0 起收进菜单，此前 V2.15.1 为独立 `btnToggleLanguage`，点击即切即存）** |
 | `IrisVision/Utils/AppTheme.cs` | 界面深浅色主题（V2.16.2，与 I18n 对等）：`AppTheme.Theme`（Light/Dark，默认浅色，setter 触发 ThemeChanged 由 MainForm.ApplyTheme 热刷新）+ `ApplyTo/ApplyOne` 递归上色 + `ApplyGridTheme` 表格适配 + `IsSemanticColor` 语义色保留（OK绿/NG红/PLC黄/主按钮蓝/白字命中保留，新增语义色先加进它）。**切换入口在【选项】下拉菜单第二项（V2.17.0 起收进菜单，此前为独立 `btnToggleTheme`，点击即切即存）**；新窗体构造末尾调 `ApplyTheme()`（模态打开瞬间上色，无需订阅事件）；老式 csproj 新文件须显式注册 Compile Include，否则 CS0103 |
@@ -350,9 +422,9 @@ OK/NG 才回退标准格式逐位判定。改动相机读应答/判定逻辑必�
 | `IrisVision/Utils/AppIcon.cs` | 软件主图标统一入口（V2.16.5）：取自身 exe 内嵌主图标（ApplicationIcon 打进去的那个），进程缓存单例，9 个窗体标题栏图标共用；设计时 null、失败 null（见类注释） |
 | `IrisVision/tools/Create-DesktopShortcut.ps1` | 桌面快捷方式一键创建（V2.16.5）：建"光阑视界 IrisVision.lnk"（目标按 混淆版→Release→Debug 自动找，可 -ExePath 指定，图标取 exe 内嵌；ps1 含中文须 UTF-8 with BOM） |
 | `IrisVision/Views/LoginForm.cs` | 账号登录对话框（管理员 admin / 开发者 dev 双账号，按角色分流进设置或功能测试，V1.9.0/V1.12.0） |
-| `IrisVision/Services/SoftwareActivation.cs` | 软件授权算法（V2.17.0，与 AgingTestSystem/HJVision 同源同口径，同一套《获取激活码》工具通用；P/Invoke 已显 EntryPoint，混淆安全；改动先读下方"软件授权铁律"） |
-| `IrisVision/Views/ActivationForm.cs` | 软件授权窗（V2.17.0，原生 WinForms，外观对齐 LoginForm；入口=主界面【选项】下拉第三项，人人可开） |
-| `IrisVision/tools/auto_activate.ps1` / `.bat` / `.py` | 工控机一键激活三件套（V2.17.0，与 AgingTestSystem 同逻辑，产品名 IrisVision；双击 bat 即永久激活；ps1/bat 含中文须 UTF-8 with BOM） |
+| `IrisVision/Utils/LicenseRuntime.cs` | **软件授权唯一入口（V2.18.4）**：包装库内 `LicenseGate/LicenseCodec`，固定宿主产品 `ProductIrisVision=0x4952`、注册表根 `Software\IrisVision\License`、构建日期，提供 `Initialize/WarmupAsync/Refresh/IsAllowed/LastReason/GetDeviceCode/TryActivate/StateText`；主窗体/激活窗只调它，禁止各写一套 |
+| `IrisVision/Views/ActivationForm.cs` | 软件授权窗（V2.18.4 改 ECDsa：显示设备码/状态/激活码输入，成功置 `ActivatedSuccessfully`；入口=主界面【选项】→【软件授权】，人人可开）。失败原因用 MessageBox 明确提示；**探针只构造不点激活**（防模态卡死） |
+| `ThirdParty/kaleidoscope/Tools/LicenseIssuer/` | **激活码签发工具（V2.18.4）**：库内 WinForms 小工具，产品侧生成永久/试用码；私钥 `LicenseSignKey.dat` 只在本目录 `bin/`（DPAPI、gitignore），发布/提交时绝不带上 |
 | `IrisVision/Views/DeveloperModeForm.cs` | 开发者模式窗体（V2.15.10 由 DevTestForm 更名，开发者专用：相机 T1/T2 触发（T2 取图闪图存图，V1.12.24）+ PLC 寄存器交互 + 扫码枪读码展示/发触发指令 + 账号管理（V2.15.10，重置账号密码），复用主窗体连接，V1.12.0） |
 | `IrisVision/Views/SerialInputForm.cs` | 手动输入序列号对话框（V2.14.6 恢复；V2.14.7 外观改到 Designer 分部文件 SerialInputForm.Designer.cs，可用 VS 设计器拖拽微调 UI，本类只留业务：预填全选/回车确定/Esc取消/空提交拦截；V2.14.48 构造新增可选 `scanners` 参数，打开期间读到真码自动关闭）：外观对齐 LoginForm（顶部蓝色横幅+白面板+蓝主按钮），点标题栏"人工补录"按钮弹出（V2.14.7 起双击序列号框入口已取消） |
 | `IrisVision/Views/ScannerFailForm.cs` | 扫码枪异常提醒对话框（V2.14.32）：扫码枪读码失败（推 ERROR 等错误文本）时弹窗，提醒检查扫码枪或【人工补录】接手本件；外观对齐 LoginForm（蓝横幅+白面板+【人工补录】蓝主按钮/【稍后处理】白次按钮），回 OK 由 MainForm 调 PromptManualSerial 接手；【稍后处理】**不是放行本件**（V2.14.33：PLC 死等 2，需稍后补录覆盖成 1）；**☐ 今日不再提醒 复选框（V2.14.32 增强）**：勾选后 MainForm 记 `_scannerFailMuteDate=Today`，当日后续失败不再弹窗（次日自动恢复，业务照常）；**打开期间读到真码自动关闭（V2.14.48）**：构造新增可选 `scanners` 参数，订阅每台枪 `SerialNumberScanned`，读到真码自动以"稍后处理"语义关闭（免人工补录） |
@@ -379,6 +451,9 @@ OK/NG 才回退标准格式逐位判定。改动相机读应答/判定逻辑必�
 ```
 
 - 构建成功标准：输出 `IrisVision -> ...\bin\Debug\IrisVision.exe` 且无 error。
+- ⚠️ **首次拉代码 / 换机器必须先 `git submodule update --init`**（V2.18.2）：工程用 `ProjectReference` 引
+  `ThirdParty/kaleidoscope/Kaleidoscope/Kaleidoscope.csproj`，HSL/SQLite 的 dll 也 HintPath 到该库的 `libs\`。
+  子模块没拉 → 构建报"引用的项目不存在 / 找不到 HslCommunication.dll"，发布脚本会直接抛"先执行 git submodule update --init"。
 - 改构建输出（csproj 路径/bin 目录/主 exe 名）时，同步改全局技能 `winforms-ui-debug` 附录 A 的 IrisVision 行（防开工查表拿到旧值）。
 - 无单元测试框架；以构建通过 + 冒烟测试为验证手段——**已固化为自动化测试 skill（V2.15.18）**，见下节。
 
@@ -388,10 +463,13 @@ OK/NG 才回退标准格式逐位判定。改动相机读应答/判定逻辑必�
 powershell -ExecutionPolicy Bypass -File ".opencode\skills\irisvision-test\scripts\run-all.ps1"
 ```
 
-- **三层验证一条命令跑完**：① 构建（MSBuild Debug 零 error）→ ② 回归用例集（**约 660 条**，
+- **三层验证一条命令跑完**：① 构建（MSBuild Debug 零 error）→ ② 回归用例集（**793 条**，
   `TestRunner.cs` 经 Roslyn csc 编译到 `bin\Debug` 运行，覆盖 SN/型号 ASCII 打包、PLC 从站读写往返、
   配置默认值与旧 json 兼容、扫码错误文本过滤、窗口布局统一模型、点位→程序号映射、密码哈希/DPAPI、
-  SN 去向路由、**S7-300 中转（配置/偏移/Boolean 写法/条码截断）**、I18n；离线可跑不需要现场设备）
+  SN 去向路由、**S7-300 中转（配置/偏移/Boolean 写法/条码截断）**、**本地数据报表（建库/件级汇总/
+  点位明细/异步写入/未启用 no-op/显示上限 maxRows）**、**报表导出 Excel（XLSX zip 结构/转义/多表名）**、
+  **软件授权 ECDsa（产品身份/设备码/payload/临时密钥签发验签/门禁隔离）**、I18n；
+  离线可跑不需要现场设备）
   → ③ 进程冒烟（启动真实 exe 两轮：存活 + 建站/上电初始化日志关键字）。
 - 任一层失败即非零退出并打印 FAIL 明细（含"期望=…实际=…"）；先甄别是"产品 bug（修代码）"还是
   "既有行为锚点变更（确认约定后同步文档再改断言）"，**禁止为了让测试变绿而盲改断言**。

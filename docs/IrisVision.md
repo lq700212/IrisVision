@@ -151,8 +151,21 @@
   ② **条码必须 ≤18 位**（19 位起会覆盖 Result，需与 MES 方协商改地址）；
   ③ 开工第一件事把残留的 8400=111、4200=222 **清零**（MES 正在轮询会当成真实数据）；
   ④ MES 的 `W4200` 是"字索引"还是"字节偏移"**尚未实测**，按指南 8.2 用"持续翻转法"确认后
-  改【S7 中转配置】里的偏移即可（默认按字索引 8400）。完整步骤见
-  `docs/S7-300_MES中转_上位机二次开发指南.md`。
+  改【S7 中转配置】里的偏移即可（默认按字索引 8400）；⑤ **V2.18.2 起底层改用 HSL `SiemensS7Net`**，
+  连接超时取 `timeoutMs`（真实生效），授权文件 `hsl.dat` 放 exe 同目录（不入库，发布脚本自动带）。
+  完整步骤见 `docs/S7-300_MES中转_上位机二次开发指南.md`。
+- **本地数据报表（V2.18.2，V2.18.3 窗口改版）**：主界面【选项】→【数据报表…】打开。窗口为
+  **无边框 + 自定义蓝色菜单栏**（左上图标/标题，右上角最小化/最大化/关闭，按住菜单栏可拖动、
+  双击最大化），不再显示原生标题栏。上方按**时间范围 + SN 关键字**查"件级"（时间/SN/型号/
+  上相机结果/下相机结果/总结果/点位数/OK/NG/耗时）；选中一件，下方显示该件"点位级"明细
+  （相机/点位/程序号/结果/耗时/归档图片路径）；**双击明细行打开归档图片**；
+  **【导出 Excel】把当前查询结果导出为 `.xlsx` 两张工作表**（件级 + 点位明细，表头加粗灰底、
+  冻结首行、列宽已调），可直接用 Excel/WPS 打开筛选统计；数据多时表格右侧有上下滚动滑块。
+  数据只记在本机 `Config/report.db`（`report.keepDays` 控制保留天数，默认 90 天），
+  **不参与生产流程、不影响节拍**；报表服务未启用时窗口会明确提示"未启用"。
+  **单次查询显示上限可配（V2.18.4，`report.maxRows`，默认 5000、硬顶 50000）**：结果达到上限时
+  状态栏提示"已达显示上限，请缩小时间范围或按 SN 查询"；导出仍是当前这批结果，完成提示会写明
+  "仅当前 N 件"，不会让人误以为导出了全量历史。
 - **扫码枪读码失败自动识别（V2.14.30/33）**：扫码枪读不到码时会发送错误文本（如 `ERROR`、`NG`），
   程序已自动过滤——**不会**把 ERROR 当序列号显示/存图，并立即把扫码结果写 2 通知 PLC（不用干等 30 秒）。
   过滤名单在"系统设置→扫码枪列表→忽略文本"列配置（默认 `ERROR,ERR,NG,NOREAD`，逗号分隔、
@@ -360,12 +373,14 @@
   （主界面与全部对话框立即换肤、无需重启），**点击即写盘**（`appconfig.json` 顶层 `theme`，默认
   `Light`，重启保持）。OK绿/NG红、PLC红黄绿灯、主按钮蓝、对话框蓝横幅等语义色两主题不变；
   切换入口只在主界面标题栏选项菜单（模态对话框打开期间主题不会变，各弹窗打开瞬间按当前主题上色即可）。
-- **软件授权（V2.17.0，与 AgingTestSystem/HJVision 同源，同一套《获取激活码》工具通用）**：
-  【选项】下拉第三项"软件授权"——打开显示设备ID/设备码/激活状态，把设备码报给厂商换
-  激活码，粘进激活码框点【激活】（对不上静默无操作）。也可双击 `tools/auto_activate.bat`
-  一键激活（读本机 CPU 号→算两键→备份写入程序目录 `MainSetting.ini [RunHash]`→回读校验）。
-  无启动闸、不拦生产：新设备/过期每小时提醒一次，只置灰【系统设置】按钮（生产检测照跑）；
-  激活成功关闭授权窗即自动解灰，不用重启。`MainSetting.ini` 跟机器、绝不入库。
+- **软件授权（V2.18.4 起 ECDsa 签名，取代旧 MD5）**：
+  【选项】下拉第三项"软件授权"——打开显示设备ID/设备码/激活状态，把设备码
+  （`IRIS-XXXXXXXX-XXXXXXXX-XXXX`）报给厂商，厂商用 `ThirdParty/kaleidoscope/Tools/LicenseIssuer`
+  签发永久/试用激活码；粘进激活码框点【激活】，失败会弹出具体原因（格式错/产品不符/指纹不符/已过期）。
+  **主程序只内置公钥**：签名私钥只在厂商电脑（DPAPI 保护、不入库），没有私钥数学上无法伪造激活码。
+  无启动闸、不拦生产：新设备每小时提醒一次，只置灰【系统设置】按钮（生产检测照跑）；
+  激活成功关闭授权窗即自动解灰，不用重启。授权状态在 `MainSetting\LicenseState.ini`
+  跟机器、绝不入库；旧版 `MainSetting.ini [RunHash]` 授权码已作废。
 
 > ⚠️ **FTP 取图（V1.12.22 定稿；V2.13.3 修正目录配对）**：FTP 推图由**基恩士工程师在相机软件（IV Navigator）里
 > 配置**，相机作 FTP 客户端把照片推到**本机 `D:\IV存图\2`（相机1/上相机 19.87.6.213）与 `D:\IV存图\1`
@@ -1026,10 +1041,25 @@ jpeg 先到 iv4p 迟到（或未推/被误删）时返回 `iv4p=null` 记 WARN�
 > （是数据上报、不参与控制）。报文格式当前为通用占位，客户 MES 协议定稿后由开发者按
 > `docs/MES对接说明.md` §5 适配。
 >
-> **S7-300 中转（V2.18.0）**：`s7Relay` 段配置 S7 IP / Rack(0) / Slot(**2**) / DB(1) / 写入周期 /
+> **S7-300 中转（V2.18.0；V2.18.2 底层由 S7.Net 换 HSL）**：`s7Relay` 段配置 S7 IP / Rack(0) / Slot(**2**) / DB(1) / 写入周期 /
 > 心跳周期 / 6 个字节偏移（默认按字索引 8400/8402/8404/8406/8408/8428）。上位机写 **SN（截断 18 位）**
 > 与 **判定（OK=1 / NG=2）** 进 DB1，Boolean 统一按"首字节 `0x01` + 次字节 `0x00`"写，
-> `READY` 走三拍握手。完整说明见 `docs/S7-300_MES中转_上位机二次开发指南.md`。
+> `READY` 走三拍握手。**通讯底层用 HSL `HslCommunication.Profinet.Siemens.SiemensS7Net`**
+> （`SiemensPLCS.S300`，连接/读写超时取 `timeoutMs`，真实 TCP 连接超时；授权文件 `hsl.dat`
+> 放 exe 同目录）。**传值日志可追溯（V2.18.4）**：常态每件至少留三条——收到本件 SN、
+> 已写 DB1 并置 Read_ready（带 SN/判定/三个偏移地址）、MES 回 COMPLETE（带 SN/判定）；
+> 写入失败日志带"信号名 + DBB 偏移 + 原始字节"；逐信号明细（心跳/Read_ready/条码/判定每次写入）
+> 由 `s7Relay.verboseLog`（**默认 false**，设置页【详细写入日志（排查用）】）控制，排查时短时打开。
+> 完整说明见 `docs/S7-300_MES中转_上位机二次开发指南.md`。
+>
+> **本地数据报表（V2.18.2，`report` 段）**：按"件 + 点位"两级把检测数据记进本机 SQLite
+> （`Config/report.db`，保留 `keepDays` 天）。件边界 = 一次 PLC 扫码请求，与 `s7Relay`
+> 的 Aggregate 同口径；写入复用 kaleidoscope 库的 `KxSqliteStore`（唯一写线程 + 队列 + WAL），
+> 只入队不阻塞生产。**报表不参与任何判定与上报**，仅用于现场排查（上下相机分结果、点位明细、
+> 归档图片路径）。界面【选项】→【数据报表…】按时间/SN 查询，**V2.18.3 起可把当前查询结果导出
+> Excel（`.xlsx`，件级 + 点位明细两张表）**，便于交班/质量复盘。
+> **V2.18.4 起单次查询显示上限可配**（`report.maxRows`，默认 5000、硬顶 50000）：达到上限时
+> 状态栏提示缩小时间范围或按 SN 查询，导出只导出当前结果并明确告知"仅当前 N 件"。
 >
 > **结果发送粒度（V2.18.1，`s7Relay.resultMode`）**：一台相机有多个拍照点位（U171 上 20 + 下 4），
 > 而 MES 点表里 Result 只有一个 Word、**没有"点位"维度**，"一个工件发几条"由现场按 MES 统计口径选：
@@ -1805,8 +1835,17 @@ SubDirs 为空时用模型默认含 `{相机}` 的四层 `{年月日}/{SN}/{相�
     //   "一个工件发几条"必须由现场按 MES 统计口径选。
     "resultMode": "Aggregate",   // Aggregate=整件汇总（默认，所有点位拍完只发一条、NG 优先）
                                  // PerStation=分点位（每点位立即发一条，同 SN 多条、后写覆盖前写）
-    "aggregateIdleMs": 3000      // 整件空闲超时（仅 Aggregate）：距最后点位超时无新点位就结算，
+    "aggregateIdleMs": 3000,     // 整件空闲超时（仅 Aggregate）：距最后点位超时无新点位就结算，
                                  // 防 PLC 没发满全部点位时本件结果永远发不出去
+    "verboseLog": false          // V2.18.4：逐信号详细写入日志（心跳/Read_ready/条码/判定每次写，
+                                 // 含原始字节）。默认关；排查"MES 收不到"时短时开，避免刷屏
+  },
+  "report": {                                              // 本地数据报表（V2.18.2）
+    "enabled": true,              // 关掉则不建库、不写任何报表数据（不影响生产）
+    "dbPath": "Config/report.db", // 相对 exe 目录；也可填绝对路径
+    "keepDays": 90,               // 记录保留天数，0=永不清理（启动 30s 后首次、之后每天清一次）
+    "maxRows": 5000               // V2.18.4：报表窗口单次查询最多显示件数（1~50000 硬顶；
+                                  // 0/负数按 5000、超大钳 50000；超限时状态栏提示、导出仅当前这批）
   }
 }
 ```
@@ -1830,6 +1869,84 @@ SubDirs 为空时用模型默认含 `{相机}` 的四层 `{年月日}/{SN}/{相�
 # 第八部分 版本
 
 > 本部分保留原 `通讯接入.md` 的版本演进记录，最新在前。
+
+- V2.18.4（2026-12-01，软件授权换 ECDsa 签名 + 报表显示上限可配置 + S7 传值日志可追溯）：
+  ① **授权体系整体替换**：库 `Kaleidoscope.Security` 新增 `ProductIrisVision=0x4952`（ASCII 'I''R'）、
+  设备码前缀 `IRIS`、展示名 IrisVision，payload/Base32/验签与既有产品共用同一实现；新增
+  `LicenseIssuerCore`（密钥对生成、DPAPI(CurrentUser) 私钥、永久/试用签发、导入导出）与
+  `Tools/LicenseIssuer` 签发工具（源码链接库内两文件、单 exe 零 DLL，GUI + CLI）。
+  主程序新增 `Utils/LicenseRuntime` 作为唯一入口（固定宿主产品/注册表根/构建日期），`ActivationForm`
+  改 ECDsa 流程（失败弹具体原因），`MainForm` 启动暖机 + 每小时刷新，未激活只置灰【系统设置】。
+  删除旧 `Services/SoftwareActivation.cs`（MD5 RunHash）与 `tools/auto_activate.*`，旧 `[RunHash]` 码作废。
+  **主程序只带公钥，私钥只在厂商侧（DPAPI、不入库）**，没有私钥数学上无法伪造激活码；无启动闸、不拦生产。
+  ② **报表 `maxRows` 可配（V2.18.4，默认 5000、硬顶 50000）**：`ReportService.NormalizeMaxRows`
+  归一化（0/负数→5000、超大→50000），`QueryPieces` 传 0/负数走配置、显式值仍钳 1~50000；
+  `ConfigStore.ApplyDefaults` 加载/保存双重兜底；窗口达到上限时提示"缩小时间范围或按 SN 查询"，
+  导出仅当前结果并在完成提示写明"仅当前 N 件"。
+  ③ **S7 传值日志可追溯（V2.18.4）**：`S7RelayService` 补齐"收到什么 → 写到哪 → MES 有没有取走"
+  全链路日志——`SetSerialNumber`/`SetResult` 入口记 SN 与逐点位判定（Aggregate 带累计进度/NG 标记），
+  每件写 DB1 后记 SN/判定/三个偏移地址，MES 回 COMPLETE 与 Read_ready 超时都带本件 SN/判定；
+  写入失败消息带"信号名 + DBB 偏移 + 原始字节"。新增 `s7Relay.verboseLog`（默认 false）+
+  设置页复选框"详细写入日志（排查用）"：打开后逐信号记录心跳/Read_ready/条码/判定的原始字节，
+  默认关闭避免心跳日志刷屏；日志文本在锁外拼装写盘，不占业务缓存锁。
+  ④ 测试：TestRunner ㉑ 组重写（产品身份/设备码 8-8-4/payload/Base32/临时密钥对签发验签/门禁隔离），
+  ㉔ 组补 `maxRows` 契约与脏值回填，㉓ 组补 `verboseLog` 默认关闭/JSON 往返/配置摘要；
+  UiProbe ⑤/⑦ 组同步更新、④ 组补详细日志复选框断言；`tests.ps1` 补 `System.Security.dll`、
+  `uitests.ps1` 补 `Kaleidoscope.dll`。当前用例数 **793 回归 + 129 UI**，授权测试全程临时目录、
+  不碰真实私钥 / `LicenseState.ini` / 注册表根。
+
+- V2.18.3（2026-12-01，报表窗口改版：自定义菜单栏 + 导出 Excel）：
+  ① **无边框 + 自定义菜单栏**：`Views/ReportForm` 改 `FormBorderStyle.None`，原蓝色横幅升级为
+  窗口菜单栏（左图标/标题/副标题，右上角自绘最小化/最大化(还原)/关闭三按钮，46×34，GDI 画符号
+  不依赖字体）；按住菜单栏拖动走 `ReleaseCapture() + SendMessage(WM_NCLBUTTONDOWN, HTCAPTION)`
+  （`DllImport` 显式 `EntryPoint`，混淆安全），双击菜单栏最大化/还原（`e.Clicks==2` 直接处理，
+  不另订阅 `MouseDoubleClick` 防双触发）；**最大化不用 `WindowState.Maximized`**（无边框窗用系统
+  最大化会盖任务栏），改记 `_restoreBounds` + `Bounds=Screen.FromControl(this).WorkingArea`。
+  ② **新增 `Utils/SimpleXlsxWriter.cs`（零依赖 XLSX 生成器）**：纯 `System.IO.Compression.ZipArchive`
+  + 手写最小 OOXML（不引第三方 dll）；工作表支持表头加粗灰底、冻结首行、自定义/自动列宽；
+  文本 `inlineStr`、数值 `<v>`；XML 转义 + 非法控制字符过滤；表名非法字符替换/≤31 字符/重名加序号。
+  `IrisVision.csproj` 注册该文件并新增框架引用 `System.IO.Compression`。
+  ③ **导出 CSV → 导出 Excel**：`DoExport` 后台生成 `.xlsx` **两张工作表**（件级 + 点位明细），
+  删除原 `Csv()` 辅助方法；顶部库路径标签 `_lblDb` 删除（库路径仍在底部状态条提示）；
+  表格滚动条显式化（件级/明细均 `Vertical`）。
+  ④ 测试：`TestRunner` 新增 ㉕ 组 16 条（zip 结构/XML 转义/数字格/表名规则/异常边界），
+  `tests.ps1` 补 `System.IO.Compression(.FileSystem).dll` 引用；`UiProbe` ⑦ 组新增 12 条
+  （无边框/菜单栏三按钮/库路径标签已删/导出 Excel 文案/两张表滚动条/最大化还原）。
+  当前用例数 **752 回归 + 125 UI**。
+
+- V2.18.2（2026-12-01，S7 通讯换 HSL + 引入 kaleidoscope 公共库 + 本地数据报表）：
+  ① **S7 底层 S7.Net → HSL**：`Services/S7RelayService` 改用
+  `HslCommunication.Profinet.Siemens.SiemensS7Net`（`SiemensPLCS.S300`），
+  `ConnectTimeOut/ReceiveTimeOut` 取配置 `timeoutMs`（**真实连接超时**，不再有 S7.Net `Open()`
+  无超时卡十几秒的问题）；HSL 读写不抛异常、只返回 `OperateResult`，新增
+  `WriteBytesNoLock/ReadFirstByte` 统一把失败转异常，复用原"失败 → 断连标记 → 指数退避重连"链路；
+  地址语法改 `DB{n}.DBB{offset}`；HSL 无 `IsConnected`，用 `_connected` 标志维护；
+  `ClosePlcNoLock` 用 `ConnectClose()+Dispose()`。**业务红线一行未动**（Boolean 首字节 0x01、
+  Barcode 22 字节截断 18 位、Result 大端 Word、READY 三拍 15s 兜底、DB1 越界防御、Aggregate NG 优先、
+  BeginPiece 新件重置）。授权文件 `Resources/hsl.dat` 随 exe 发布（`hsl.dat` 已 gitignore；
+  建连前 `Kaleidoscope.Utils.HslAuthorization.EnsureRegistered()` 幂等注册）。
+  ② **引入 `ThirdParty/kaleidoscope`（git submodule + ProjectReference）**：复用
+  `Kaleidoscope.Utils.HslAuthorization`（HSL 授权）与 `Kaleidoscope.Stores.KxSqliteStore`
+  （SQLite 唯一写线程 + 队列 + WAL + 批量事务），**库内不新增任何业务文件**；
+  `HslCommunication.dll`/`System.Data.SQLite.dll` HintPath 到库内 `libs/`，离线可编译；
+  首次拉代码需 `git submodule update --init`。
+  ③ **本地数据报表（新增 `Services/ReportService.cs` + `Views/ReportForm.cs`）**：
+  新配置段 `report`（`enabled`/`dbPath`/`keepDays`）；两级表 `piece_report`（SN/型号/时间/
+  **上相机结果/下相机结果/总结果**/点位数/OK/NG/耗时）与 `station_report`（件/SN/相机/点位/
+  程序号/结果/耗时/**归档图片路径**/时间），结果编码 0/1/2 与 PLC/MES 一致。
+  协调器接入点：`BeginScanChannel`→`BeginPiece`（件边界=一轮扫码，与 S7 Aggregate 同口径）、
+  `DeliverSerialNumber`→`SetSerial`（人工补录自动更正）、`DoCameraShot` 的 `finally`→`AddStation`
+  （失败也留痕）、下一件/关窗/热更→结算；全部只入队，异常吞掉只记日志，**报表故障不影响生产**。
+  窗口入口【选项】→【数据报表…】：时间+SN 查询、选中件看点位明细、双击打开归档图、
+  导出 CSV（UTF-8 BOM）；查询/导出全在后台线程。
+  ④ **修日志文件互锁**：`Utils/LogHelper` 静态构造把 `Kaleidoscope.Utils.LogHelper.LogAction`
+  接管到本项目日志——库默认用常驻 `StreamWriter` 打开同名日志文件，会占住句柄导致本项目写不进
+  日志、外部工具读取 IOException；接管后库日志统一转发、文件只有本项目一个写者。
+  ⑤ 依赖与发布：csproj 补 `hsl.dat` 拷贝与 SQLite interop x64/x86 两个目录；
+  `build-obfuscated.ps1` 补 `HslCommunication.dll` / `Kaleidoscope.dll` / `System.Data.SQLite.dll` /
+  `x64|x86\SQLite.Interop.dll` / `hsl.dat`，删除 `S7.Net.dll`；`.gitignore` 排除 `hsl.dat` 与
+  `Config/*.db*`。回归用例新增 ㉔ 组（报表建库/件级汇总/点位明细/未启用 no-op/时间过滤），
+  UiProbe 新增 ⑦ 组（报表窗构造/未启用提示/列数/查询不崩）。
 
 - V2.18.1（2026-12-01，S7 结果发送粒度可配 + 修"新条码带旧判定"缺陷）：现场提出"一台相机有多个
   拍照点位，而 MES 只有一个判定地址"——`一个工件发几条` 不能写死，故做成配置项
@@ -1862,7 +1979,8 @@ SubDirs 为空时用模型默认含 `{相机}` 的四层 `{年月日}/{SN}/{相�
   **同时去掉向汇川 PLC 写 SN**：`SnRouteConfig.Target` 默认 `Plc`→**`Off`**，
   `Normalize()` 回落值同步改 `Off`（新增 `SerialNumberTargets.Off`）；写 PLC 的代码保留、
   显式配 `Plc` 即可恢复。设置页新增【S7 中转配置…】按钮 + `S7RelayConfigForm` 弹窗，
-  "SN 传往"下拉扩为 3 项。依赖 `libs/S7.Net.dll`（S7netplus 0.12.0，离线引用）。
+  "SN 传往"下拉扩为 3 项。依赖 `libs/S7.Net.dll`（S7netplus 0.12.0，离线引用；
+  **V2.18.2 起已改用 HSL，该依赖删除**）。
 
 - V2.17.3（2026-11-14，SN 传给 PLC：默认路由改回 Plc）：现场"PLC 需要扫码信息、之前没传"的
   根治。**写 PLC 的代码 V2.15.17 就有**（`40013~40024`，ASCII 每寄存器 2 字符高字节在前、
@@ -1888,6 +2006,7 @@ SubDirs 为空时用模型默认含 `{相机}` 的四层 `{年月日}/{SN}/{相�
   授权 Timer 每小时一格，新设备/过期弹框 + 置灰【系统设置】（不拦生产），激活成功
   关窗即解灰；`MainSetting.ini` 跟机器不入库。同步 CHANGELOG（V2.17.0）/
   README（通用节入口 + 授权小节）/ AGENTS.md（授权铁律 + 导航表）。
+  > ⚠️ **V2.18.4 已整体废弃**：MD5 体系删除，改 ECDsa 签名体系，旧 `[RunHash]` 授权码作废。
 - V2.16.5（2026-09-17，品牌更名光阑视界 IrisVision + 全套图标替换）：`Resources/app.ico`
   由 `app.png`（1600px）重制 7 层多尺寸（16/24/32/48/64/128/256），csproj 新增
   `<ApplicationIcon>` 打进 exe（exe 文件图标/资源管理器/桌面快捷方式/任务栏同一来源）；

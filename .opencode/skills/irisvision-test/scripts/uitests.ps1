@@ -24,6 +24,7 @@ $probePdb = Join-Path $binDir "cc_ui_probe.pdb"
 & $csc /nologo /target:exe /platform:AnyCPU /codepage:65001 /out:$probe `
     /r:$exe `
     /r:"$(Join-Path $binDir 'Newtonsoft.Json.dll')" `
+    /r:"$(Join-Path $binDir 'Kaleidoscope.dll')" `
     /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll `
     $cs
 if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $probe)) {

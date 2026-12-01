@@ -37,6 +37,9 @@ $ObfuscarCfg = Join-Path $ScriptDir "obfuscar.xml"
 $ReleaseDir  = Join-Path $ScriptDir "bin\Release"
 $OutDir      = Join-Path $ScriptDir "bin\Obfuscated"
 $LibsDir     = Join-Path $ScriptDir "libs"
+# V2.18.2：HSL/SQLite 依赖来自 ThirdParty/kaleidoscope 库（submodule，离线 HintPath 引用），
+# 混淆产物目录必须补齐这些 dll，否则发布版启动即报"找不到程序集"。
+$KxLibsDir   = Join-Path $RepoRoot "ThirdParty\kaleidoscope\Kaleidoscope\libs"
 
 # ---- 工具存在性 ----
 if (-not (Test-Path $MsBuild))          { throw "找不到 MSBuild：$MsBuild（请检查 AGENTS.md 约定的 VS 路径）" }
@@ -72,8 +75,32 @@ Write-Host "[3/3] 补齐运行依赖并冒烟 ..." -ForegroundColor Cyan
 # 混淆只处理了 exe，运行还要第三方 dll + 配置文件，一并拷进发布目录
 Copy-Item (Join-Path $LibsDir "Newtonsoft.Json.dll") $OutDir -Force
 Copy-Item (Join-Path $LibsDir "NModbus.dll")         $OutDir -Force
-# V2.18.0：S7-300 中转依赖西门子 S7 协议库（libs 离线引用，混淆只处理 exe，dll 需单独补齐）
-Copy-Item (Join-Path $LibsDir "S7.Net.dll")          $OutDir -Force
+# V2.18.2：S7-300 通讯改用 HSL（HslCommunication），S7 中转 + 本地报表依赖 kaleidoscope 库
+#（Kaleidoscope.dll）与 SQLite（System.Data.SQLite.dll + x64/x86 原生 interop）。
+# 注意：混淆只处理 IrisVision.exe，这些第三方 dll 原样拷贝（库内部有反射/原生调用，混淆必崩）。
+# HSL/SQLite 的二进制放在库的 libs\ 下（离线 HintPath 引用）；Kaleidoscope.dll 是 ProjectReference
+# 的构建产物（MSBuild 已把 Release 版拷进 IrisVision\bin\Release），不能去 libs\ 找。
+foreach ($name in @("HslCommunication.dll", "System.Data.SQLite.dll")) {
+    $src = Join-Path $KxLibsDir $name
+    if (-not (Test-Path $src)) { throw "缺少库依赖：$src（先执行 git submodule update --init）" }
+    Copy-Item $src $OutDir -Force
+}
+$KxDll = Join-Path $ReleaseDir "Kaleidoscope.dll"
+if (-not (Test-Path $KxDll)) { throw "缺少库产物：$KxDll（Release 构建未生成 Kaleidoscope.dll）" }
+Copy-Item $KxDll $OutDir -Force
+# SQLite 原生 interop：运行时按进程位数从 exe 目录的 x64/x86 子目录加载，缺了报表库打不开
+foreach ($arch in @("x64", "x86")) {
+    $srcDir = Join-Path $KxLibsDir $arch
+    $dstDir = Join-Path $OutDir $arch
+    if (-not (Test-Path (Join-Path $srcDir "SQLite.Interop.dll"))) { throw "缺少 SQLite interop：$srcDir" }
+    New-Item -ItemType Directory -Force -Path $dstDir | Out-Null
+    Copy-Item (Join-Path $srcDir "SQLite.Interop.dll") $dstDir -Force
+}
+# HSL 商业授权文件（不入库；构建前放 Resources\hsl.dat）：存在就随包发布，
+# 缺失时只告警——未授权版 HSL 受限流运行，程序能起但不适合长时间生产。
+$HslDat = Join-Path $ScriptDir "Resources\hsl.dat"
+if (Test-Path $HslDat) { Copy-Item $HslDat $OutDir -Force }
+else { Write-Host "  [WARN] 未找到 Resources\hsl.dat：发布版 HSL 将按未授权受限流运行" -ForegroundColor Yellow }
 if (Test-Path (Join-Path $ReleaseDir "IrisVision.exe.config")) {
     Copy-Item (Join-Path $ReleaseDir "IrisVision.exe.config") $OutDir -Force
 }
@@ -96,18 +123,29 @@ if (-not $VersionTag) { $VersionTag = Get-Date -Format 'yyyyMMdd' }
 # 纯 ASCII 文件名：防中文文件名跨机器/网盘/上传控件乱码
 $ZipPath = Join-Path $ScriptDir "bin\IrisVision_${VersionTag}_obfuscated.zip"
 if (Test-Path $ZipPath) { Remove-Item $ZipPath -Force }
-# 只打固定 5 个发布文件（不复用"限定通配"以免把 Logs 等运行时文件混进包）
+# 只打固定发布文件（不复用"限定通配"以免把 Logs 等运行时文件混进包）；
+# x64/x86 是 SQLite 原生 interop 目录，必须整目录随包。hsl.dat 若存在也要带上，
+# 否则现场 HSL 未授权、S7 通讯受限流运行。
 $PackFiles = @(
     (Join-Path $OutDir "IrisVision.exe"),
     (Join-Path $OutDir "IrisVision.exe.config"),
     (Join-Path $OutDir "Mapping.txt"),
     (Join-Path $OutDir "Newtonsoft.Json.dll"),
     (Join-Path $OutDir "NModbus.dll"),
-    (Join-Path $OutDir "S7.Net.dll")
+    (Join-Path $OutDir "HslCommunication.dll"),
+    (Join-Path $OutDir "Kaleidoscope.dll"),
+    (Join-Path $OutDir "System.Data.SQLite.dll"),
+    (Join-Path $OutDir "x64"),
+    (Join-Path $OutDir "x86")
 )
+$HslDatOut = Join-Path $OutDir "hsl.dat"
+if (Test-Path $HslDatOut) { $PackFiles += $HslDatOut }
 foreach ($f in $PackFiles) { if (-not (Test-Path $f)) { throw "打包文件缺失：$f" } }
 Compress-Archive -Path $PackFiles -DestinationPath $ZipPath -Force
 
 Write-Host "`n混淆发布完成！`n  - 混淆目录：$OutDir`n  - 上传包：$ZipPath" -ForegroundColor Green
-Write-Host "  上传包内含：IrisVision.exe（已混淆）/ Newtonsoft.Json.dll / NModbus.dll / S7.Net.dll / IrisVision.exe.config"
+Write-Host "  上传包内含：IrisVision.exe（已混淆）/ Newtonsoft.Json.dll / NModbus.dll /"
+Write-Host "             HslCommunication.dll / Kaleidoscope.dll / System.Data.SQLite.dll /"
+Write-Host "             x64|x86\SQLite.Interop.dll / IrisVision.exe.config[ / hsl.dat]"
 Write-Host "  另含 obfuscar 的 Mapping.txt（原名↔混淆名对照表，仅内部排查崩溃栈用，勿对外泄露）"
+Write-Host "  [SECURITY] hsl.dat 是 HSL 商业授权文件：随包发布后请勿再转发给无关方。"

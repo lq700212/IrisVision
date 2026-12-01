@@ -79,6 +79,10 @@ namespace IrisVision.Services
         /// 归 MainForm 所有（BuildServices 创建/释放），协调器只调用不 Dispose。可为 null（未启用/未传时
         /// 等于没有 S7 中转通路，不影响汇川 PLC 的扫码/相机流程）。</summary>
         private readonly S7RelayService _s7;
+        /// <summary>本地数据报表服务（V2.18.2）：按"件 + 点位"两级记录 SN/上下相机结果/点位明细/图片路径。
+        /// 归 MainForm 所有（BuildServices 创建/释放），协调器只调用不 Dispose。可为 null（报表未启用/
+        /// 未传时等于不记录）——报表故障绝不影响扫码/拍照/PLC 握手节拍（写入只入队，见 ReportService）。</summary>
+        private readonly ReportService _report;
         /// <summary>窗口↔点位独立映射（V2.13，当前型号解析结果）：Points[i] = 窗口 i+1 对应的
         /// (相机ID CameraId, 点位号)。PLC 请求点位据此反查唯一窗口（见 TryResolveActiveWindow）。</summary>
         private readonly List<WindowPointItem> _windowPointMap;
@@ -305,7 +309,8 @@ namespace IrisVision.Services
                                      int windowCount,
                                      SnRouteConfig snRoute = null,
                                      MesService mes = null,
-                                     S7RelayService s7 = null)
+                                     S7RelayService s7 = null,
+                                     ReportService report = null)
         {
             _plc = plc;
             _cameras = cameras ?? new List<KeyenceIV4Camera>();
@@ -321,6 +326,8 @@ namespace IrisVision.Services
             // V2.18.0：S7-300 中转服务（SN/判定写 DB1 给 MES 读）。可空——未启用时传 null，
             // 协调器只是少了 S7 那条上报通路，汇川扫码/相机/握手流程完全不受影响。
             _s7 = s7;
+            // V2.18.2：本地数据报表（按件+点位记 SQLite）。可空——报表未启用时协调器照常生产。
+            _report = report;
             // V2.13：窗口↔点位独立映射（按型号分表）。解析当前型号的映射（缺表/长度不对回退
             // 默认铺排），PLC 请求点位据此反查唯一窗口（见 TryResolveActiveWindow）。
             // V2.14.18：映射表长度 = 布局窗口总数 windowCount（非自适=行列乘积、含空窗口），
@@ -611,6 +618,12 @@ namespace IrisVision.Services
             try { _s7?.BeginPiece(CountActiveStations()); }
             catch (Exception ex) { LogHelper.Warn("S7 中转重置整件状态失败（不影响汇川流程）：" + ex.Message); }
 
+            // 【V2.18.2 本地报表：新件开始】与 S7 中转同口径——一次 PLC 扫码请求 = 一件产品，
+            // BeginPiece 内部先把上一件未结算记录结算掉（不依赖"工件离开"信号）。
+            // 只更新内存、写库在报表自己的线程（微秒级返回）；异常吞掉，绝不影响扫码/握手节拍。
+            try { _report?.BeginPiece(_productModel, CountActiveStations()); }
+            catch (Exception ex) { LogHelper.Warn("本地报表开始新件失败（不影响生产流程）：" + ex.Message); }
+
             // 码时间窗过滤（V2.14.9）：已有码，但太旧（超过请求前 ScanCodeKeepMs）→ 当残留丢弃。
             if (_serialReceived &&
                 (DateTime.UtcNow - _serialArrivedUtc).TotalMilliseconds > ScanCodeKeepMs)
@@ -669,6 +682,14 @@ namespace IrisVision.Services
             // 放在最前面：这是"MES 拿到 SN"的正式通路，与 sn.target 解耦（现场口径已改）。
             try { _s7?.SetSerialNumber(serial); }
             catch (Exception ex) { LogHelper.Warn("S7 中转更新 SN 失败（不影响汇川流程）：" + ex.Message); }
+
+            // 【V2.18.2 本地报表：补齐本件 SN】只在拿到有效 SN 时补（传 "" 是"本件无有效码"的清区语义，
+            // 不该把流程中已记下的 SN 抹掉）；人工补录覆盖成 1 也走本收口，报表 SN 自动跟着更正。
+            if (!string.IsNullOrEmpty(serial))
+            {
+                try { _report?.SetSerial(serial); }
+                catch (Exception ex) { LogHelper.Warn("本地报表记录 SN 失败（不影响生产流程）：" + ex.Message); }
+            }
 
             // 汇川 PLC 侧：仅 target=Plc 才写 SN 区（V2.18.0 起默认 Off=不写，
             // serial="" 时整区清 0 是 Plc 目标下的既有语义）；Mes/Off 跳过。
@@ -1028,6 +1049,10 @@ namespace IrisVision.Services
             // 同名文件靠 ImageStore 的目录 {相机} 层按相机隔开（见 ImageStore 类注释），不再用全局窗口编号。
             // windowIndex 仅用于"显示窗口定位 / WindowEnabled/是否跳过"判定。
             int storeStation = stationNo;
+            // 【V2.18.2 本地报表】本拍程序号与耗时提到方法级：finally 记点位明细要用。
+            // programNo：-1=未切换（OF/PW 失败或映射未命中），报表里能看出"这拍没切成功"。
+            int programNo = -1;
+            var shotSw = Stopwatch.StartNew();
             // 相机名（存图目录 {相机} 层 / 日志归属用；配置名空时优先 CameraId 真编号、其次"相机N"）
             string camName = string.IsNullOrWhiteSpace(cfg.Name)
                 ? (cfg.CameraId > 0 ? $"相机{cfg.CameraId}" : $"相机{camIdx + 1}")
@@ -1067,7 +1092,7 @@ namespace IrisVision.Services
                     ErrorRaised?.Invoke($"相机[{camName}] 点位{stationNo} 设置输出格式失败");
                     return;
                 }
-                int programNo = ResolveProgramForStation(cfg, stationNo);
+                programNo = ResolveProgramForStation(cfg, stationNo);
                 if (programNo >= 0 && !cam.SwitchProgram(programNo))
                 {
                     code = 2;
@@ -1324,6 +1349,20 @@ namespace IrisVision.Services
                 }
                 _chanResult = code; // 兜底：与判定即写阶段已写出的 PLC 结果一致（幂等）；失败路径靠这里落 NG
                 _taskDone = true;   // V2.13.7：拍照 Task 完全结束（判定+取图+归档+显示），放行通道复位
+
+                // 【V2.18.2 本地报表：点位明细】任何路径（成功/失败/换代放弃/异常）都记一条，
+                // 保证"报表明细条数 = 实际收到的拍照请求数"，排查时能看出"这个点位根本没拍成"。
+                // 判定直接用 code（1=OK、其他按 NG），与写 PLC 的结果寄存器完全一致，不会两处口径打架。
+                // 只入队（微秒级），写库在报表线程；异常吞掉绝不影响 _taskDone/通道释放。
+                try
+                {
+                    _report?.AddStation(camIdx, camName, stationNo, programNo,
+                        code == 1, (int)shotSw.ElapsedMilliseconds, archived);
+                }
+                catch (Exception ex)
+                {
+                    LogHelper.Warn($"本地报表记录点位失败（不影响生产流程）：相机[{camName}] 点位{stationNo} {ex.Message}");
+                }
             }
         }
 

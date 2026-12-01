@@ -13,6 +13,23 @@ namespace IrisVision.Utils
         private static readonly object _lock = new object();
         private static string Dir => Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Logs");
 
+        /// <summary>
+        /// 静态构造：把 Kaleidoscope 库（ThirdParty/kaleidoscope）的日志出口接管到本类。
+        ///
+        /// 【为什么必须接管（V2.18.2 血泪）】库的默认日志用**常驻 StreamWriter** 打开
+        /// `{BaseDirectory}\Logs\运行日志_yyyyMMdd.log`——与本类写的是**同一个文件**。
+        /// 常驻流一旦打开（库首次写日志，如 HslAuthorization 授权提示、KxSqliteStore 建库日志），
+        /// 它持有写句柄且共享模式不含"允许他人写"，本类的 File.AppendAllText 就会被拒（日志写不进）；
+        /// 反过来外部工具/测试脚本读日志也会撞共享冲突（实测：进程冒烟读日志直接 IOException，
+        /// 因为库流一直占着文件）。库自带 `LogHelper.LogAction` 桥接设计，宿主接管后它不再落盘，
+        /// 全部转发到这里——日志文件恢复"只有本类一个写者"，且库日志也进本项目日志便于现场排查。
+        /// 【注意】委托内不能再调用库日志（会递归）；本类 Write 自身吞异常，绝不因日志失败影响业务。
+        /// </summary>
+        static LogHelper()
+        {
+            Kaleidoscope.Utils.LogHelper.LogAction = (level, message) => Write(level ?? "INFO", message ?? "");
+        }
+
         /// <summary>写入一条信息日志</summary>
         public static void Info(string message) => Write("INFO", message);
 

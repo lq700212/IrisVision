@@ -24,7 +24,7 @@
 //   ⑲ 扫码串口与TCP约定（StopBits/Parity/SendTrigger三态/串口空操作）
 //   ⑳ 杂项（PlaceholderLocalizer中英互逆/ColorFromName/徽标开关/出厂账号/ScanConfig默认/
 //       MES在途上限与空URL/AppTheme剩余分支/I18n事件）
-//   ㉑ 软件授权（V2.17.0：Encrypt方程/公式关系/激活比对/计数格/判定/ini隔离往返）
+//   ㉑ 软件授权（V2.18.4 ECDsa：产品身份/设备码/payload/签发核心临时密钥验签/门禁隔离）
 //   ㉒ 选项下拉尺寸（V2.17.1：ComputePopupItemSize下限/撑开/钳制/真实文本，纯函数）
 //
 // 【红线】禁止调用 ConfigStore.Load()/Save()——无参版本固定读写 bin\Debug\Config\
@@ -38,9 +38,11 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
+using System.IO.Compression;   // ㉕ XLSX 导出用例要读 zip 包内 XML（tests.ps1 同步加 /r）
 using System.IO.Ports;
 using System.Linq;
 using System.Reflection;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Windows.Forms;   // ⑩ 组要 new DataGridView 单元格做 UI 取值用例（tests.ps1 同步加了 /r）
@@ -48,6 +50,7 @@ using IrisVision.Models;
 using IrisVision.Services;
 using IrisVision.Utils;
 using IrisVision.Views;
+using Kaleidoscope.Security;
 using Newtonsoft.Json;
 
 internal static class TestRunner
@@ -121,9 +124,11 @@ internal static class TestRunner
         TestScanSerial();           // ⑲ 扫码串口与TCP约定（无设备）
         TestMisc2();                // ⑳ 杂项（全纯内存/内存控件，I18n/主题状态结尾还原）
         TestAppTheme();           // ⑪ V2.16.2：深色/浅色主题（改全局主题状态，放 I18n 紧前，结尾还原浅色）
-        TestSoftActivation();     // ㉑ V2.17.0 软件授权（AgingTestSystem/HJVision 同源，ini 走隔离目录）
+        TestSoftActivation();     // ㉑ V2.18.4 软件授权（ECDsa：临时密钥签发验签 + 门禁隔离，不碰真私钥）
         TestAboutPopupSize();       // ㉒ V2.17.1 选项下拉尺寸（纯函数，无窗口可跑）
         TestS7Relay();              // ㉓ V2.18.0 S7-300 中转（配置/偏移/Boolean 写法/条码截断，不连真 PLC）
+        TestReportService();        // ㉔ V2.18.2 本地数据报表（临时目录建库，件级+点位级查询）
+        TestXlsxExport();           // ㉕ V2.18.3 报表导出 Excel（零依赖 XLSX 生成器，临时文件）
         TestI18n();               // ⑧ 放最后（改全局语言状态）
     }
 
@@ -771,6 +776,10 @@ internal static class TestRunner
         Check("DescribeConfig 含 slot2", desc.Contains("slot2"));
         Check("DescribeConfig 含心跳偏移", desc.Contains("8400"));
         Check("DescribeConfig null 入参不崩", IrisVision.Views.S7RelayConfigForm.DescribeConfig(null).Length > 0);
+        // V2.18.4：详细日志开关必须在摘要里可见（现场靠它确认"排查模式到底开没开"）
+        Check("DescribeConfig 含详细日志状态",
+            IrisVision.Views.S7RelayConfigForm.DescribeConfig(new S7RelayConfig { VerboseLog = true })
+                .Contains("详细日志=True"));
 
         // ───────────── V2.18.1 结果发送粒度（Aggregate / PerStation）─────────────
         // 【为什么加这组】一台相机有多个点位、而 MES 只有一个 Result 地址，"一个工件发几条"
@@ -781,6 +790,7 @@ internal static class TestRunner
         var rm = new S7RelayConfig();
         Eq("默认结果发送=整件汇总 Aggregate", "Aggregate", rm.ResultMode);
         Eq("默认整件空闲超时=3000ms", 3000, rm.AggregateIdleMs);
+        Check("默认详细写入日志关闭（防心跳日志刷屏）", !rm.VerboseLog);
         Eq("Normalize(null)=Aggregate", "Aggregate", S7ResultModes.Normalize(null));
         Eq("Normalize(空串)=Aggregate", "Aggregate", S7ResultModes.Normalize(""));
         Eq("Normalize(乱写)=Aggregate", "Aggregate", S7ResultModes.Normalize("Whatever"));
@@ -794,12 +804,15 @@ internal static class TestRunner
         var app2 = new AppConfig();
         app2.S7Relay.ResultMode = S7ResultModes.PerStation;
         app2.S7Relay.AggregateIdleMs = 5000;
+        app2.S7Relay.VerboseLog = true;
         string json2 = JsonConvert.SerializeObject(app2, settings);
         Check("json 含 s7Relay.resultMode 键", json2.Contains("\"resultMode\":"));
         Check("json 含 s7Relay.aggregateIdleMs 键", json2.Contains("\"aggregateIdleMs\":"));
+        Check("json 含 s7Relay.verboseLog 键", json2.Contains("\"verboseLog\":"));
         var back2 = JsonConvert.DeserializeObject<AppConfig>(json2, settings);
         Eq("往返 s7Relay.resultMode=PerStation", "PerStation", back2.S7Relay.ResultMode);
         Eq("往返 s7Relay.aggregateIdleMs=5000", 5000, back2.S7Relay.AggregateIdleMs);
+        Check("往返 s7Relay.verboseLog=true", back2.S7Relay.VerboseLog);
 
         // ⑫ ApplyDefaults 归一脏值 + 钳制空闲超时
         var dirty = new AppConfig();
@@ -886,6 +899,283 @@ internal static class TestRunner
     {
         var f = obj.GetType().GetField(field, BindingFlags.NonPublic | BindingFlags.Instance);
         return f != null && (bool)f.GetValue(obj);
+    }
+
+    // ─────────────────── ㉔ 本地数据报表 ReportService（V2.18.2） ───────────────────
+    /// <summary>
+    /// 本地数据报表：临时目录建库 → 记一件（2 个点位，上 OK / 下 NG）→ 结算 → 查询校验两级数据。
+    ///
+    /// 【为什么这样测】报表的全部价值在于"件级汇总 + 点位明细能对上"，且必须满足三个硬约束：
+    /// ① 写库异步、业务线程只入队（测试要等写线程排干再查）；② 一件只有部分点位时总结果按
+    /// "任一 NG 即 NG"（与 S7 中转/MES 口径一致）；③ 未 BeginPiece 的零散点位不落半截数据。
+    /// 用临时目录的库文件，测完删除，绝不碰 bin\Debug\Config\report.db（现场数据）。
+    /// </summary>
+    private static void TestReportService()
+    {
+        Group("㉔ 本地数据报表 ReportService（建库/件级汇总/点位明细/异步写入/显示上限）");
+
+        // —— 显示上限契约（V2.18.4 可配置 report.maxRows）——
+        Eq("报表显示上限默认5000", 5000, new ReportConfig().MaxRows);
+        Eq("报表显示上限硬顶50000", 50000, ReportConfig.MaxRowsLimit);
+        Eq("上限归一化 0→默认", 5000, ReportService.NormalizeMaxRows(0));
+        Eq("上限归一化 负数→默认", 5000, ReportService.NormalizeMaxRows(-100));
+        Eq("上限归一化 1 保留", 1, ReportService.NormalizeMaxRows(1));
+        Eq("上限归一化 8000 保留", 8000, ReportService.NormalizeMaxRows(8000));
+        Eq("上限归一化 超硬顶→50000", 50000, ReportService.NormalizeMaxRows(999999));
+
+        string dir = NewTempDir("report");
+        string dbPath = Path.Combine(dir, "report.db");
+        var svc = new ReportService(new ReportConfig { Enabled = true, DbPath = dbPath, KeepDays = 90, MaxRows = 2 });
+        try
+        {
+            svc.Start();
+            Check("启用后库就绪 IsReady=true", svc.IsReady);
+            Eq("库路径=配置路径", Path.GetFullPath(dbPath), Path.GetFullPath(svc.DbFilePath));
+            Check("库文件已创建", File.Exists(dbPath));
+            Eq("服务暴露配置上限", 2, svc.MaxRows);
+
+            // 件 1：上相机点位1 OK、下相机点位1 NG → 总结果 NG（任一 NG 即 NG，NG 优先）
+            svc.BeginPiece("U171", 2);
+            svc.SetSerial("SN-UT-0001");
+            svc.AddStation(0, "上相机", 1, 10, true, 120, @"C:\imgs\a.jpeg");
+            svc.AddStation(1, "下相机", 1, -1, false, 90, null);
+            svc.FinishPiece();
+            WaitReportQueue(svc);
+
+            var pieces = svc.QueryPieces(DateTime.Now.AddMinutes(-5), DateTime.Now.AddMinutes(5), "SN-UT-0001", 10);
+            Eq("件级查询命中 1 条", 1, pieces.Count);
+            if (pieces.Count == 1)
+            {
+                var p = pieces[0];
+                Eq("件 SN", "SN-UT-0001", p.Sn);
+                Eq("件型号", "U171", p.Model);
+                Eq("上相机结果=OK(1)", 1, p.UpperResult);
+                Eq("下相机结果=NG(2)", 2, p.LowerResult);
+                Eq("总结果=NG(2)（NG 优先）", 2, p.TotalResult);
+                Eq("点位数=2", 2, p.StationCount);
+                Eq("OK 数=1", 1, p.OkCount);
+                Eq("NG 数=1", 1, p.NgCount);
+
+                var stations = svc.QueryStations(p.Id);
+                Eq("点位明细 2 条", 2, stations.Count);
+                if (stations.Count == 2)
+                {
+                    Eq("明细1 相机下标=0（上）", 0, stations[0].CameraIndex);
+                    Eq("明细1 相机名", "上相机", stations[0].CameraName);
+                    Eq("明细1 点位=1", 1, stations[0].StationNo);
+                    Eq("明细1 程序号=10", 10, stations[0].ProgramNo);
+                    Eq("明细1 结果=OK(1)", 1, stations[0].Result);
+                    Eq("明细1 图片路径", @"C:\imgs\a.jpeg", stations[0].ImagePath);
+                    Eq("明细2 相机下标=1（下）", 1, stations[1].CameraIndex);
+                    Eq("明细2 程序号=-1（未切换）", -1, stations[1].ProgramNo);
+                    Eq("明细2 结果=NG(2)", 2, stations[1].Result);
+                    Eq("明细2 图片路径为空（无图标量）", "", stations[1].ImagePath);
+                }
+            }
+
+            // 件 2：只拍上相机 → 下相机结果=0（无/未出），总结果按已拍点位判定 OK
+            svc.BeginPiece("Z121", 2);
+            svc.SetSerial("SN-UT-0002");
+            svc.AddStation(0, "上相机", 2, 11, true, 80, "");
+            svc.FinishPiece();
+            WaitReportQueue(svc);
+
+            var p2 = svc.QueryPieces(DateTime.Now.AddMinutes(-5), DateTime.Now.AddMinutes(5), "SN-UT-0002", 10);
+            Eq("件2 命中 1 条", 1, p2.Count);
+            if (p2.Count == 1)
+            {
+                Eq("件2 下相机=0（没拍）", 0, p2[0].LowerResult);
+                Eq("件2 总结果=OK(1)", 1, p2[0].TotalResult);
+            }
+
+            // 未 BeginPiece 的零散点位：不落半截数据（保持"件→点位"结构完整）
+            svc.FinishPiece();
+            svc.AddStation(0, "上相机", 9, -1, false, 10, "");
+            WaitReportQueue(svc);
+            var p3 = svc.QueryPieces(DateTime.Now.AddMinutes(-5), DateTime.Now.AddMinutes(5), "SN-UT-0003", 10);
+            Eq("未开始件时 AddStation 不产生件级记录", 0, p3.Count);
+
+            // 时间范围过滤：把查询窗口挪到 1 小时前应查不到（证明按时间过滤生效，不是全表返回）
+            var old = svc.QueryPieces(DateTime.Now.AddHours(-3), DateTime.Now.AddHours(-2), "SN-UT-0001", 10);
+            Eq("时间范围外查不到", 0, old.Count);
+
+            // 显示上限（report.maxRows=2）：传 0 = 走配置；显式 limit 优先；SQL 只取前 N 条。
+            svc.BeginPiece("U171", 1);
+            svc.SetSerial("SN-UT-0003");
+            svc.AddStation(0, "上相机", 3, 12, true, 70, "");
+            svc.FinishPiece();
+            WaitReportQueue(svc);
+            var capped = svc.QueryPieces(DateTime.Now.AddMinutes(-5), DateTime.Now.AddMinutes(5), "", 0);
+            Eq("传0走配置上限（库3件只出2件）", 2, capped.Count);
+            var oneRow = svc.QueryPieces(DateTime.Now.AddMinutes(-5), DateTime.Now.AddMinutes(5), "", 1);
+            Eq("显式limit优先于配置", 1, oneRow.Count);
+            var exact = svc.QueryPieces(DateTime.Now.AddMinutes(-5), DateTime.Now.AddMinutes(5), "SN-UT-0001", 0);
+            Eq("SN命中1件不受上限影响", 1, exact.Count);
+        }
+        finally
+        {
+            try { svc.Dispose(); } catch { }
+            try { Directory.Delete(dir, true); } catch { }
+        }
+
+        // 未启用：不建库、IsReady=false、所有写入安全 no-op（报表故障绝不能影响生产）
+        string dir2 = NewTempDir("reportoff");
+        var off = new ReportService(new ReportConfig { Enabled = false, DbPath = Path.Combine(dir2, "report.db") });
+        try
+        {
+            off.Start();
+            bool offReady = off.IsReady;
+            off.BeginPiece("U171", 1);
+            off.SetSerial("SN-OFF");
+            off.AddStation(0, "上相机", 1, 0, true, 1, "");
+            off.FinishPiece();
+            Check("未启用：IsReady=false", !offReady);
+            Check("未启用：不创建库文件", !File.Exists(Path.Combine(dir2, "report.db")));
+        }
+        finally
+        {
+            try { off.Dispose(); } catch { }
+            try { Directory.Delete(dir2, true); } catch { }
+        }
+
+        // 配置兜底：report 段缺失 / 手改成 null / 脏值时 ApplyDefaults 必须补默认（纯内存，不碰磁盘配置）
+        var bare = new AppConfig { Report = null };
+        InvokePrivateStatic(typeof(ConfigStore), "ApplyDefaults", bare);
+        Check("ApplyDefaults 补 report 段（null → 默认实例）", bare.Report != null);
+        if (bare.Report != null)
+        {
+            Eq("report.dbPath 默认", "Config/report.db", bare.Report.DbPath);
+            Eq("report.keepDays 默认", 90, bare.Report.KeepDays);
+            Eq("report.enabled 默认", true, bare.Report.Enabled);
+            Eq("report.maxRows 默认", 5000, bare.Report.MaxRows);
+        }
+        var dirtyRpt = new AppConfig { Report = new ReportConfig { DbPath = "  ", KeepDays = -5 } };
+        InvokePrivateStatic(typeof(ConfigStore), "ApplyDefaults", dirtyRpt);
+        Eq("report 空白路径回落默认", "Config/report.db", dirtyRpt.Report.DbPath);
+        Eq("report 负保留天数归 0", 0, dirtyRpt.Report.KeepDays);
+
+        // maxRows 脏值归一化：0/负数回默认 5000、超硬顶钳 50000（防手改 json 卡死界面）
+        var zeroMax = new AppConfig { Report = new ReportConfig { MaxRows = 0 } };
+        InvokePrivateStatic(typeof(ConfigStore), "ApplyDefaults", zeroMax);
+        Eq("report.maxRows=0 回默认5000", 5000, zeroMax.Report.MaxRows);
+        var bigMax = new AppConfig { Report = new ReportConfig { MaxRows = 999999 } };
+        InvokePrivateStatic(typeof(ConfigStore), "ApplyDefaults", bigMax);
+        Eq("report.maxRows 超硬顶钳50000", 50000, bigMax.Report.MaxRows);
+    }
+
+    // ───────────────────── ㉕ 报表导出 Excel（零依赖 XLSX 生成器，V2.18.3）──────────────────────
+    // 【背景】V2.18.3 按现场要求把报表导出从 CSV 改成真正的 Excel（.xlsx，两张表：件级 + 点位明细）。
+    // 生成器是手写最小 OOXML（不引第三方 dll，符合"离线 + 拷 dll"依赖策略），这里锚四件事：
+    // ① zip 包结构齐全（Excel 才认）；② 特殊字符转义（< & > " 不能把 XML 写坏，Excel 打开报"内容有问题"）；
+    // ③ 多工作表 / 中文表名 / 非法字符替换 / 重名自动加序号；④ 数值写数字单元格（导出后能直接求和）。
+    // 全部用临时文件，测完删除，不产生任何交付物。
+    private static void TestXlsxExport()
+    {
+        Group("㉕ 报表导出 Excel SimpleXlsxWriter（zip 结构/XML 转义/多表名/数字格）");
+        string dir = NewTempDir("xlsx");
+        string path = Path.Combine(dir, "out.xlsx");
+        try
+        {
+            var sheets = new List<XlsxSheet>
+            {
+                new XlsxSheet
+                {
+                    Name = "件级",
+                    Headers = new[] { "时间", "SN", "结果", "点位数", "耗时(ms)" },
+                    Rows = new List<object[]>
+                    {
+                        new object[] { "2026-12-01 10:00:00", "SN<A&B>\"Q\"", "OK", 21, 123 },
+                        new object[] { "2026-12-01 10:00:01", "SN2026120100002", "NG", 21, 456 }
+                    },
+                    ColumnWidths = new[] { 21, 22, 9, 8, 10 }
+                },
+                new XlsxSheet
+                {
+                    Name = "点位明细/非法名",
+                    Headers = new[] { "相机", "点位", "图片路径" },
+                    Rows = new List<object[]>
+                    {
+                        new object[] { "上相机", 1, @"D:\IV存图\2\a.jpeg" },
+                        new object[] { "下相机", 2, null }
+                    }
+                },
+                new XlsxSheet
+                {
+                    Name = "点位明细/非法名",      // 与上一张重名 → 写入器必须自动加序号
+                    Headers = null,
+                    Rows = new List<object[]> { new object[] { "x", 3 } }
+                }
+            };
+            SimpleXlsxWriter.Write(path, sheets);
+            Check("xlsx 文件已生成", File.Exists(path) && new FileInfo(path).Length > 1000);
+
+            using (var zip = ZipFile.OpenRead(path))
+            {
+                Check("含 [Content_Types].xml", zip.GetEntry("[Content_Types].xml") != null);
+                Check("含 _rels/.rels", zip.GetEntry("_rels/.rels") != null);
+                Check("含 xl/workbook.xml", zip.GetEntry("xl/workbook.xml") != null);
+                Check("含 xl/styles.xml", zip.GetEntry("xl/styles.xml") != null);
+                Check("含多张工作表（sheet1/sheet2/sheet3）",
+                    zip.GetEntry("xl/worksheets/sheet1.xml") != null
+                    && zip.GetEntry("xl/worksheets/sheet2.xml") != null
+                    && zip.GetEntry("xl/worksheets/sheet3.xml") != null);
+
+                string s1 = ReadZipEntry(zip, "xl/worksheets/sheet1.xml");
+                Check("XML 特殊字符已转义（< & \" 不会把文件写坏）",
+                    s1.Contains("SN&lt;A&amp;B&gt;&quot;Q&quot;"));
+                Check("数值写成数字单元格（导出后可直接求和）", s1.Contains("<v>123</v>"));
+                Check("表头冻结首行（滚动时表头始终可见）", s1.Contains("state=\"frozen\""));
+                Check("列宽已设置", s1.Contains("customWidth=\"1\""));
+                Check("表头样式已引用（加粗/灰底）", s1.Contains("s=\"1\""));
+
+                string wb = ReadZipEntry(zip, "xl/workbook.xml");
+                Check("中文工作表名保留", wb.Contains("件级"));
+                Check("表名非法字符 / 被替换（Excel 硬限制）",
+                    !wb.Contains("点位明细/非法名") && wb.Contains("点位明细_非法名"));
+                Check("重名工作表自动加序号", wb.Contains("点位明细_非法名(2)"));
+            }
+
+            // 边界：空路径 / 空工作表必须抛 ArgumentException（由调用方弹窗提示，不能悄悄生成坏文件）
+            bool threw = false;
+            try { SimpleXlsxWriter.Write("", new List<XlsxSheet> { new XlsxSheet { Name = "a" } }); }
+            catch (ArgumentException) { threw = true; }
+            Check("空路径抛 ArgumentException", threw);
+
+            threw = false;
+            try { SimpleXlsxWriter.Write(Path.Combine(dir, "empty.xlsx"), new List<XlsxSheet>()); }
+            catch (ArgumentException) { threw = true; }
+            Check("空工作表列表抛 ArgumentException", threw);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
+
+    /// <summary>读 zip 包内一个文本条目（XLSX 用例专用；条目不存在返回空串）。</summary>
+    private static string ReadZipEntry(ZipArchive zip, string name)
+    {
+        var e = zip.GetEntry(name);
+        if (e == null) return "";
+        using (var sr = new StreamReader(e.Open(), Encoding.UTF8)) return sr.ReadToEnd();
+    }
+
+    /// <summary>
+    /// 等报表写线程排干队列：KxSqliteStore 是"入队即返回、唯一线程批量落库"，
+    /// 查询前必须等它把队列写完，否则断言会偶发"查不到刚写的行"（测试专用，最多等 3 秒）。
+    /// </summary>
+    private static void WaitReportQueue(ReportService svc)
+    {
+        for (int i = 0; i < 60; i++)
+        {
+            if (!svc.IsReady) return;
+            var store = svc.GetType().GetField("_store", BindingFlags.NonPublic | BindingFlags.Instance)?.GetValue(svc);
+            if (store == null) return;
+            var backlog = store.GetType().GetProperty("BacklogCount");
+            int n = backlog == null ? 0 : (int)backlog.GetValue(store, null);
+            if (n == 0) { Thread.Sleep(80); return; }   // 队列空后再让写线程提交一次事务
+            Thread.Sleep(50);
+        }
     }
 
     /// <summary>反射读 S7RelayService 的私有 int 字段（测试专用）。</summary>
@@ -2408,129 +2698,251 @@ internal static class TestRunner
         I18n.Language = "zh-CN";
     }
 
-    // ───────────────────── ㉑ 软件授权（V2.17.0，与 AgingTestSystem/HJVision 同源）────────────────────
+    // ───────────────────── ㉑ 软件授权（V2.18.4，ECDsa 体系）────────────────────
+    /// <summary>
+    /// 授权体系回归（V2.18.4 由 MD5 RunHash 换成 ECDsa P-256 签名）。
+    /// 覆盖四层：① 产品身份/设备码编解码（纯函数，锁死 IRIS 前缀与 8-8-4 格式）；
+    /// ② payload 布局与日期编码（主程序与签发工具共用同一份 BuildPayload/TryParsePayload）；
+    /// ③ 签发核心（临时目录 + 现场生成的临时密钥对，**绝不使用真实私钥**）：
+    ///    密钥对拒绝覆盖、DPAPI 落盘、永久/试用签发、临时公钥验签、固定公钥拒绝；
+    /// ④ 门禁隔离（状态文件/注册表全指临时目录，KX_DEV_LICENSE=0 关 Debug 兜底）：
+    ///    未激活不放行、伪造码/空码拒绝且不写状态文件。
+    /// 【隔离红线】全程不碰真实 MainSetting\LicenseState.ini、真实注册表根、真实私钥。
+    /// </summary>
     private static void TestSoftActivation()
     {
-        Group("㉑ 软件授权 SoftwareActivation（Encrypt 方程/公式关系/激活比对/计数格/判定/ini 隔离往返）");
-        // —— Encrypt 标准向量（RFC1321：MD5("")/MD5("a") 取前 15 字节 hex，锁死算法与工具对版）——
-        Eq("Encrypt空串标准向量", "d41d8cd98f00b204e9800998ecf842", SoftwareActivation.Encrypt(""));
-        Eq("Encrypt(a)标准向量", "0cc175b9c0f1b6a831c399e2697726", SoftwareActivation.Encrypt("a"));
-        Check("Encrypt恒30字符小写hex",
-            SoftwareActivation.Encrypt("178BFBFF00860F01A").Length == 30
-            && SoftwareActivation.Encrypt("178BFBFF00860F01A").All(ch => (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f')));
-        Check("Encrypt稳定", SoftwareActivation.Encrypt("abc1") == SoftwareActivation.Encrypt("abc1"));
-        Eq("常量格总数840", 840, SoftwareActivation.TotalSlots);
-        Eq("常量有效格768", 768, SoftwareActivation.ValidSlots);
-        Eq("ini文件名", "MainSetting.ini", SoftwareActivation.IniFileName);
-        Eq("ini段名", "RunHash", SoftwareActivation.Section);
+        Group("㉑ 软件授权 ECDsa（产品身份/设备码/payload/签发验签/门禁隔离）");
 
-        // —— 公式关系式（设备ID码/设备码/30天码/永久码/永久标记/30天起点）——
-        const string cpu = "TESTCPU123";
-        string dev = SoftwareActivation.DeviceCode(cpu);
-        Eq("设备ID码=Encrypt(cpu+A)", SoftwareActivation.Encrypt(cpu + "A"), SoftwareActivation.DeviceIdCode(cpu));
-        Eq("设备码=Encrypt(cpu+1)", SoftwareActivation.Encrypt(cpu + "1"), dev);
-        Eq("30天码=Encrypt(设备码+30)", SoftwareActivation.Encrypt(dev + "30"), SoftwareActivation.Code30(dev));
-        Eq("永久码=Encrypt(设备码+ALL)", SoftwareActivation.Encrypt(dev + "ALL"), SoftwareActivation.CodePermanent(dev));
-        Eq("永久标记=Encrypt(cpu+ALL)", SoftwareActivation.Encrypt(cpu + "ALL"), SoftwareActivation.PermanentMark(cpu));
-        Eq("30天起点=Encrypt(cpu+0)", SoftwareActivation.Encrypt(cpu + "0"), SoftwareActivation.TrialStartMark(cpu));
+        // —— ① 产品身份与常量：宿主覆盖点必须与库常量一致，否则激活码产品隔离会误拦 ——
+        Eq("IrisVision产品ID", (ushort)0x4952, LicenseCodec.ProductIrisVision);
+        Eq("HJVision产品ID历史值", (ushort)0xFFFF, LicenseCodec.ProductHuaJiVision);
+        Eq("CureLine产品ID", (ushort)0x434C, LicenseCodec.ProductCureLine);
+        Eq("IRIS设备码前缀", "IRIS", LicenseCodec.GetDeviceCodePrefix(LicenseCodec.ProductIrisVision));
+        Eq("HUAJI设备码前缀", "HUAJI", LicenseCodec.GetDeviceCodePrefix(LicenseCodec.ProductHuaJiVision));
+        Eq("CURE设备码前缀", "CURE", LicenseCodec.GetDeviceCodePrefix(LicenseCodec.ProductCureLine));
+        Check("未知产品无设备码前缀", LicenseCodec.GetDeviceCodePrefix(0x0001) == null);
+        Eq("IrisVision展示名", "IrisVision", LicenseCodec.GetProductName(LicenseCodec.ProductIrisVision));
+        Eq("未知产品展示名", "未知产品", LicenseCodec.GetProductName(0x0001));
+        Eq("payload长度16", 16, LicenseCodec.PayloadLength);
+        Eq("签名长度64", 64, LicenseCodec.SignatureLength);
+        Eq("永久类型P", (byte)'P', LicenseCodec.TypePermanent);
+        Eq("试用类型T", (byte)'T', LicenseCodec.TypeTrial);
 
-        // —— 激活比对（先永久后30天，错码/空静默）——
-        Eq("对上永久码", SoftwareActivation.ActivationKind.Permanent,
-            SoftwareActivation.VerifyActivationCode(SoftwareActivation.CodePermanent(dev), dev));
-        Eq("对上30天码", SoftwareActivation.ActivationKind.ThirtyDays,
-            SoftwareActivation.VerifyActivationCode(SoftwareActivation.Code30(dev), dev));
-        Eq("错码=None", SoftwareActivation.ActivationKind.None,
-            SoftwareActivation.VerifyActivationCode("错的激活码", dev));
-        Eq("空码=None", SoftwareActivation.ActivationKind.None,
-            SoftwareActivation.VerifyActivationCode("", dev));
-        Eq("null码=None", SoftwareActivation.ActivationKind.None,
-            SoftwareActivation.VerifyActivationCode(null, dev));
-        Eq("空设备码=None", SoftwareActivation.ActivationKind.None,
-            SoftwareActivation.VerifyActivationCode(SoftwareActivation.CodePermanent(dev), ""));
+        // —— ② 设备码：IRIS-指纹8-挑战8-校验4；解析往返；校验和产品隔离 ——
+        const string fp = "A1B2C3D4";
+        const string ch = "11223344";
+        string dev = LicenseCodec.BuildDeviceCode(LicenseCodec.ProductIrisVision, fp, ch);
+        Check("设备码IRIS前缀", dev.StartsWith("IRIS-", StringComparison.Ordinal));
+        string[] segs = dev.Split('-');
+        Check("设备码四段8-8-4", segs.Length == 4 && segs[1].Length == 8 && segs[2].Length == 8 && segs[3].Length == 4);
+        ushort pid; string fp8, ch8;
+        Check("设备码可解析", LicenseCodec.TryParseDeviceCode(dev, out pid, out fp8, out ch8));
+        Eq("解析产品ID=IRIS", LicenseCodec.ProductIrisVision, pid);
+        Eq("解析指纹原文", fp, fp8);
+        Eq("解析挑战原文", ch, ch8);
+        Check("设备码大小写/空白宽容", LicenseCodec.TryParseDeviceCode(
+            " " + dev.ToLowerInvariant() + " ", out pid, out fp8, out ch8));
+        Check("截断设备码解析失败", !LicenseCodec.TryParseDeviceCode(
+            "IRIS-A1B2C3D4-11223344", out pid, out fp8, out ch8));
+        Check("抄错一位校验失败", !LicenseCodec.TryParseDeviceCode(
+            "IRIS-A1B2C3D4-11223345-" + segs[3], out pid, out fp8, out ch8));
+        Check("HUAJI设备码解析为历史产品", LicenseCodec.TryParseDeviceCode(
+            LicenseCodec.BuildDeviceCode(LicenseCodec.ProductHuaJiVision, fp, ch), out pid, out fp8, out ch8)
+            && pid == LicenseCodec.ProductHuaJiVision);
+        Check("校验和含产品前缀（跨产品不可冒用）",
+            LicenseCodec.DeviceChecksum(LicenseCodec.ProductIrisVision, fp, ch)
+            != LicenseCodec.DeviceChecksum(LicenseCodec.ProductHuaJiVision, fp, ch));
 
-        // —— 设备绑定（对上/错位/空=新设备）——
-        Check("绑定对上", SoftwareActivation.IsDeviceBound(SoftwareActivation.DeviceIdCode(cpu), cpu));
-        Check("绑定错位", !SoftwareActivation.IsDeviceBound(SoftwareActivation.DeviceIdCode("OTHER"), cpu));
-        Check("绑定空串", !SoftwareActivation.IsDeviceBound("", cpu));
-        Check("绑定null", !SoftwareActivation.IsDeviceBound(null, cpu));
+        // —— ③ Base32 / 激活码编解码往返（16B payload + 64B 伪签名）——
+        byte[] raw16 = new byte[16];
+        for (int i = 0; i < raw16.Length; i++) raw16[i] = (byte)(i * 17 + 3);
+        string b32 = LicenseCodec.Base32Encode(raw16);
+        Eq("Base32编解码往返", LicenseCodec.BytesToHex(raw16),
+            LicenseCodec.BytesToHex(LicenseCodec.Base32Decode(b32)));
+        Check("Base32忽略连字符/大小写", LicenseCodec.BytesToHex(LicenseCodec.Base32Decode(
+            b32.Substring(0, 4) + "-" + b32.Substring(4).ToLowerInvariant())) == LicenseCodec.BytesToHex(raw16));
+        Check("Base32非法字符返回null", LicenseCodec.Base32Decode("U$%") == null);
+        byte[] fakeSig = new byte[LicenseCodec.SignatureLength];
+        string fakeCode = LicenseCodec.EncodeActivationCode(raw16, fakeSig);
+        byte[] payloadBack, sigBack;
+        Check("激活码编解码往返", LicenseCodec.TryDecodeActivationCode(fakeCode, out payloadBack, out sigBack));
+        Eq("往返payload等长16", 16, payloadBack == null ? -1 : payloadBack.Length);
+        Eq("往返签名等长64", 64, sigBack == null ? -1 : sigBack.Length);
+        Eq("往返payload内容一致", LicenseCodec.BytesToHex(raw16), LicenseCodec.BytesToHex(payloadBack));
+        Check("非法字符激活码解码失败",
+            !LicenseCodec.TryDecodeActivationCode("KX!@#", out payloadBack, out sigBack));
+        Check("空激活码解码失败", !LicenseCodec.TryDecodeActivationCode("", out payloadBack, out sigBack));
+        Check("全零伪签名验签失败（固定公钥）", !LicenseCodec.VerifyActivation(raw16, fakeSig));
 
-        // —— 计数格（0/767/839找到，840外/乱串找不到；768分界）——
-        Eq("0格找到", 0, SoftwareActivation.FindSlot(SoftwareActivation.Encrypt(cpu + "0"), cpu));
-        Eq("767格找到", 767, SoftwareActivation.FindSlot(SoftwareActivation.Encrypt(cpu + "767"), cpu));
-        Eq("768格找到（无效格但找得到）", 768, SoftwareActivation.FindSlot(SoftwareActivation.Encrypt(cpu + "768"), cpu));
-        Eq("839格找到", 839, SoftwareActivation.FindSlot(SoftwareActivation.Encrypt(cpu + "839"), cpu));
-        Eq("840格外找不到", -1, SoftwareActivation.FindSlot(SoftwareActivation.Encrypt(cpu + "840"), cpu));
-        Eq("乱串找不到", -1, SoftwareActivation.FindSlot("zzz_not_a_slot", cpu));
-        Eq("空串找不到", -1, SoftwareActivation.FindSlot("", cpu));
-        Eq("null找不到", -1, SoftwareActivation.FindSlot(null, cpu));
-        Check("0格有效", SoftwareActivation.IsSlotValid(0));
-        Check("767格有效", SoftwareActivation.IsSlotValid(767));
-        Check("768格无效", !SoftwareActivation.IsSlotValid(768));
-        Check("-1无效", !SoftwareActivation.IsSlotValid(-1));
-        Eq("0格30天", 30, SoftwareActivation.SlotDaysLeft(0));
-        Eq("24格29天", 29, SoftwareActivation.SlotDaysLeft(24));
+        // —— ④ payload 布局：产品/指纹/挑战/类型/天数/起点日 全字段往返 ——
+        DateTime startDay = new DateTime(2026, 12, 1);
+        byte[] payload = LicenseCodec.BuildPayload(LicenseCodec.ProductIrisVision,
+            LicenseCodec.HexToBytes(fp), LicenseCodec.HexToBytes(ch),
+            LicenseCodec.TypeTrial, 30, LicenseCodec.DateToDays(startDay));
+        ushort pid2; byte[] fp4, ch4; byte type; byte days; uint startDays;
+        Check("payload可解析", LicenseCodec.TryParsePayload(payload,
+            out pid2, out fp4, out ch4, out type, out days, out startDays));
+        Eq("payload产品ID", LicenseCodec.ProductIrisVision, pid2);
+        Eq("payload类型试用T", LicenseCodec.TypeTrial, type);
+        Eq("payload试用天数30", (byte)30, days);
+        Eq("payload起点日编码", LicenseCodec.DateToDays(startDay), startDays);
+        Eq("payload指纹前4字节", fp, LicenseCodec.BytesToHex(fp4));
+        Eq("payload挑战前4字节", ch, LicenseCodec.BytesToHex(ch4));
+        Eq("日期天数往返", startDay, LicenseCodec.DaysToDate(LicenseCodec.DateToDays(startDay)));
 
-        // —— 综合判定（新设备/永久/试用/768过期/找不到过期）+ 四档文案 + 付费即恢复 ——
-        int slot, days;
-        Eq("绑定+永久=永久", SoftwareActivation.ActivationStatus.Permanent,
-            SoftwareActivation.ComputeStatus(SoftwareActivation.DeviceIdCode(cpu),
-                SoftwareActivation.PermanentMark(cpu), cpu, out slot, out days));
-        Eq("绑定+0格=试用", SoftwareActivation.ActivationStatus.InTrial,
-            SoftwareActivation.ComputeStatus(SoftwareActivation.DeviceIdCode(cpu),
-                SoftwareActivation.Encrypt(cpu + "0"), cpu, out slot, out days));
-        Eq("试用剩余30天", 30, days);
-        Eq("绑定+767格=试用", SoftwareActivation.ActivationStatus.InTrial,
-            SoftwareActivation.ComputeStatus(SoftwareActivation.DeviceIdCode(cpu),
-                SoftwareActivation.Encrypt(cpu + "767"), cpu, out slot, out days));
-        Eq("绑定+768格=过期", SoftwareActivation.ActivationStatus.Expired,
-            SoftwareActivation.ComputeStatus(SoftwareActivation.DeviceIdCode(cpu),
-                SoftwareActivation.Encrypt(cpu + "768"), cpu, out slot, out days));
-        Eq("绑定+乱串=过期", SoftwareActivation.ActivationStatus.Expired,
-            SoftwareActivation.ComputeStatus(SoftwareActivation.DeviceIdCode(cpu),
-                "zzz", cpu, out slot, out days));
-        Eq("错位=新设备", SoftwareActivation.ActivationStatus.NewDevice,
-            SoftwareActivation.ComputeStatus("wrong", SoftwareActivation.PermanentMark(cpu), cpu, out slot, out days));
-        Eq("空=新设备", SoftwareActivation.ActivationStatus.NewDevice,
-            SoftwareActivation.ComputeStatus("", "", cpu, out slot, out days));
-        Eq("永久文案", "激活状态: 永久使用",
-            SoftwareActivation.StatusText(SoftwareActivation.ActivationStatus.Permanent, -1, 0));
-        Check("试用文案含天数",
-            SoftwareActivation.StatusText(SoftwareActivation.ActivationStatus.InTrial, 0, 30).Contains("30"));
-        Eq("新设备文案", "激活状态: 未绑定设备",
-            SoftwareActivation.StatusText(SoftwareActivation.ActivationStatus.NewDevice, -1, 0));
-        Eq("过期文案", "激活状态: 软件已过期",
-            SoftwareActivation.StatusText(SoftwareActivation.ActivationStatus.Expired, -1, 0));
-        Check("永久应恢复", SoftwareActivation.ShouldRestoreUserPermission(SoftwareActivation.ActivationStatus.Permanent));
-        Check("试用应恢复", SoftwareActivation.ShouldRestoreUserPermission(SoftwareActivation.ActivationStatus.InTrial));
-        Check("新设备不恢复", !SoftwareActivation.ShouldRestoreUserPermission(SoftwareActivation.ActivationStatus.NewDevice));
-        Check("过期不恢复", !SoftwareActivation.ShouldRestoreUserPermission(SoftwareActivation.ActivationStatus.Expired));
-
-        // —— ini 隔离往返（显式 path，不碰真实 MainSetting.ini；finally 删隔离目录）——
-        string isoDir = Path.Combine(Path.GetTempPath(), "IrisVisionAct_" + Guid.NewGuid().ToString("N"));
+        // —— ⑤ 签发核心（临时密钥对；绝不碰真实私钥）——
+        string isoDir = Path.Combine(Path.GetTempPath(), "IrisVisionLic_" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(isoDir);
-        string isoIni = Path.Combine(isoDir, "MainSetting.ini");
+        string oldKeyPath = LicenseIssuerCore.KeyFilePath;
         try
         {
-            Eq("缺文件读空", "", SoftwareActivation.ReadValueFrom(isoIni, SoftwareActivation.KeyDevice));
-            SoftwareActivation.EnsureIniTemplateTo(isoIni);
-            Check("缺文件建出模板", File.Exists(isoIni));
-            string t1, t2;
-            SoftwareActivation.ReadRunHashFrom(isoIni, out t1, out t2);
-            Eq("模板两键读空", "", t1 + t2);
-            SoftwareActivation.WriteValueTo(isoIni, SoftwareActivation.KeyDevice, SoftwareActivation.DeviceIdCode(cpu));
-            SoftwareActivation.WriteValueTo(isoIni, SoftwareActivation.KeyRuntime, SoftwareActivation.Encrypt(cpu + "5"));
-            SoftwareActivation.ReadRunHashFrom(isoIni, out t1, out t2);
-            Eq("双键写读往返RunHash1", SoftwareActivation.DeviceIdCode(cpu), t1);
-            Eq("推进格5找回5", 5, SoftwareActivation.FindSlot(t2, cpu));
-            SoftwareActivation.EnsureIniTemplateTo(isoIni);
-            SoftwareActivation.ReadRunHashFrom(isoIni, out t1, out t2);
-            Eq("已有不覆盖", SoftwareActivation.DeviceIdCode(cpu), t1);
-            Eq("永久组合判定", SoftwareActivation.ActivationStatus.Permanent,
-                SoftwareActivation.ComputeStatus(SoftwareActivation.DeviceIdCode(cpu),
-                    SoftwareActivation.PermanentMark(cpu), cpu, out slot, out days));
+            LicenseIssuerCore.KeyFilePath = Path.Combine(isoDir, "LicenseSignKey.dat");
+            Check("临时目录初始无私钥", !LicenseIssuerCore.HasPrivateKey());
+            string pubB64 = LicenseIssuerCore.GenerateKeyPair();
+            Check("生成密钥对已落盘", LicenseIssuerCore.HasPrivateKey());
+            Check("私钥为DPAPI保护格式", LicenseIssuerCore.IsProtectedKeyFile());
+            Check("保护前缀KXLSK2", File.ReadAllText(LicenseIssuerCore.KeyFilePath, Encoding.UTF8)
+                .Trim().StartsWith(LicenseIssuerCore.ProtectedKeyPrefix, StringComparison.Ordinal));
+            bool refusedOverwrite = false;
+            try { LicenseIssuerCore.GenerateKeyPair(); }
+            catch (InvalidOperationException) { refusedOverwrite = true; }
+            Check("拒绝覆盖已有私钥（换钥是重决策）", refusedOverwrite);
+
+            // 永久码：类型 P、天数 0、产品/指纹/挑战与设备码一致
+            string permCode = LicenseIssuerCore.IssueActivationCode(dev, true, 0);
+            byte[] pPerm, sPerm;
+            Check("永久码可解码", LicenseCodec.TryDecodeActivationCode(permCode, out pPerm, out sPerm));
+            ushort pidP; byte[] fpP, chP; byte typeP, daysP; uint startP;
+            Check("永久码payload可解析", LicenseCodec.TryParsePayload(pPerm,
+                out pidP, out fpP, out chP, out typeP, out daysP, out startP));
+            Eq("永久码产品ID=IRIS", LicenseCodec.ProductIrisVision, pidP);
+            Eq("永久码类型P", LicenseCodec.TypePermanent, typeP);
+            Eq("永久码天数0", (byte)0, daysP);
+            Eq("永久码指纹", fp, LicenseCodec.BytesToHex(fpP));
+            Eq("永久码挑战", ch, LicenseCodec.BytesToHex(chP));
+            // 临时公钥验签通过 = 签发核心真的用私钥对 payload 签了名
+            Check("临时公钥验签通过", VerifyWithTempKey(pubB64, pPerm, sPerm));
+            // 固定公钥（主程序内置）必须验不过临时私钥签的码：信任根不匹配即拒绝
+            Check("主程序固定公钥拒绝非厂商私钥签的码", !LicenseCodec.VerifyActivation(pPerm, sPerm));
+
+            // 试用码：类型 T、天数 30、到期=签发日+30（跨午夜容差 1 天）
+            string trialCode = LicenseIssuerCore.IssueActivationCode(dev, false, 30);
+            byte[] pTrial, sTrial;
+            Check("试用码可解码", LicenseCodec.TryDecodeActivationCode(trialCode, out pTrial, out sTrial));
+            ushort pidT; byte[] fpT, chT; byte typeT, daysT; uint startT;
+            Check("试用码payload可解析", LicenseCodec.TryParsePayload(pTrial,
+                out pidT, out fpT, out chT, out typeT, out daysT, out startT));
+            Eq("试用码类型T", LicenseCodec.TypeTrial, typeT);
+            Eq("试用码天数30", (byte)30, daysT);
+            Check("试用码起点=今天（容差1天）",
+                Math.Abs((LicenseCodec.DaysToDate(startT) - DateTime.Now.Date).TotalDays) <= 1);
+
+            // 非法参数：天数越界/设备码格式错 必须显式抛，绝不静默出空码
+            bool badZero = false, badBig = false, badDev = false;
+            try { LicenseIssuerCore.IssueActivationCode(dev, false, 0); }
+            catch (ArgumentOutOfRangeException) { badZero = true; }
+            try { LicenseIssuerCore.IssueActivationCode(dev, false, 256); }
+            catch (ArgumentOutOfRangeException) { badBig = true; }
+            try { LicenseIssuerCore.IssueActivationCode("NOT-A-DEVICE-CODE", true, 0); }
+            catch (ArgumentException) { badDev = true; }
+            Check("试用0天拒绝签发", badZero);
+            Check("试用256天拒绝签发", badBig);
+            Check("非法设备码拒绝签发", badDev);
+
+            // 工具多产品：HUAJI 设备码也能签，payload 产品 ID 随设备码
+            string huaDev = LicenseCodec.BuildDeviceCode(LicenseCodec.ProductHuaJiVision, fp, ch);
+            string huaCode = LicenseIssuerCore.IssueActivationCode(huaDev, true, 0);
+            byte[] pHua, sHua;
+            ushort pidH = 0; byte[] fpH, chH; byte typeH, daysH; uint startH;
+            Check("HUAJI设备码可签发", LicenseCodec.TryDecodeActivationCode(huaCode, out pHua, out sHua)
+                && LicenseCodec.TryParsePayload(pHua, out pidH, out fpH, out chH, out typeH, out daysH, out startH));
+            Eq("HUAJI码产品ID", LicenseCodec.ProductHuaJiVision, pidH);
+
+            // 私钥导出/导入（换机迁移路径）：导出明文 → 新目录导入 → 能签出临时公钥可验的码
+            string plainPath = Path.Combine(isoDir, "export.plainkey");
+            Check("导出明文私钥成功", LicenseIssuerCore.ExportPlainKey(plainPath));
+            Check("导出文件不是DPAPI格式", File.Exists(plainPath)
+                && !File.ReadAllText(plainPath, Encoding.UTF8).Trim()
+                       .StartsWith(LicenseIssuerCore.ProtectedKeyPrefix, StringComparison.Ordinal));
+            string isoDir2 = Path.Combine(isoDir, "second");
+            Directory.CreateDirectory(isoDir2);
+            LicenseIssuerCore.KeyFilePath = Path.Combine(isoDir2, "LicenseSignKey.dat");
+            LicenseIssuerCore.ImportPlainKey(plainPath, false);
+            Check("导入后私钥可用", LicenseIssuerCore.HasPrivateKey());
+            string importedCode = LicenseIssuerCore.IssueActivationCode(dev, true, 0);
+            byte[] pImp, sImp;
+            Check("导入私钥签的码可验签", LicenseCodec.TryDecodeActivationCode(importedCode, out pImp, out sImp)
+                && VerifyWithTempKey(pubB64, pImp, sImp));
+            Check("导入后可升级DPAPI保护", LicenseIssuerCore.ProtectKeyFile() && LicenseIssuerCore.IsProtectedKeyFile());
+            Check("重复保护幂等", LicenseIssuerCore.ProtectKeyFile());
         }
-        finally { try { Directory.Delete(isoDir, true); } catch { } }
-        Check("隔离目录已清理", !Directory.Exists(isoDir));
+        finally
+        {
+            LicenseIssuerCore.KeyFilePath = oldKeyPath;   // 恢复（null=回默认入口目录）
+            try { Directory.Delete(isoDir, true); } catch { }
+        }
+        Check("授权隔离目录已清理", !Directory.Exists(isoDir));
+
+        // —— ⑥ 门禁判定隔离（状态文件/注册表指临时目录；KX_DEV_LICENSE=0 关 Debug 兜底）——
+        string oldIni = LicenseGate.StateIniPathOverride;
+        string oldReg = LicenseGate.RegRootOverride;
+        string oldEnv = Environment.GetEnvironmentVariable("KX_DEV_LICENSE");
+        string stateDir = Path.Combine(Path.GetTempPath(), "IrisVisionState_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(stateDir);
+        string stateIni = Path.Combine(stateDir, "LicenseState.ini");
+        string testReg = @"Software\IrisVision\LicenseTest_" + Guid.NewGuid().ToString("N");
+        try
+        {
+            LicenseRuntime.Initialize();                      // 宿主覆盖：产品身份 IRIS（幂等）
+            LicenseGate.StateIniPathOverride = stateIni;      // 覆盖必须在 Initialize 之后（它会设生产注册表根）
+            LicenseGate.RegRootOverride = testReg;
+            Environment.SetEnvironmentVariable("KX_DEV_LICENSE", "0");
+            Eq("宿主产品身份=IRIS", LicenseCodec.ProductIrisVision, LicenseGate.HostProductId);
+
+            LicenseRuntime.Refresh();
+            Check("无授权记录时未激活/指纹异常（绝不放行）",
+                LicenseGate.CurrentState == LicenseState.NotActivated
+                || LicenseGate.CurrentState == LicenseState.FingerprintError);
+            Check("未激活不放行生产", !LicenseRuntime.IsAllowed);
+            Check("状态文案以激活状态开头", LicenseRuntime.StateText().StartsWith("激活状态"));
+            Check("未激活原因可读", !string.IsNullOrEmpty(LicenseRuntime.LastReason));
+
+            string challenge = LicenseGate.CurrentChallenge();
+            Check("挑战值8位大写hex", challenge != null && challenge.Length == 8
+                && challenge.All(c => (c >= '0' && c <= '9') || (c >= 'A' && c <= 'F')));
+
+            // 伪造码三条路径全部拒绝，且失败不落盘（状态文件不该出现激活记录）
+            Check("空激活码被拒绝", LicenseRuntime.TryActivate("") != null);
+            Check("乱串激活码被拒绝", LicenseRuntime.TryActivate("IRIS-FAKE-CODE") != null);
+            string forged = LicenseCodec.EncodeActivationCode(payload, fakeSig);
+            Check("伪签名激活码被拒绝", LicenseRuntime.TryActivate(forged) != null);
+            bool wroteRecord = File.Exists(stateIni)
+                && File.ReadAllText(stateIni, Encoding.UTF8).IndexOf("LicenseCode", StringComparison.OrdinalIgnoreCase) >= 0;
+            Check("失败激活不写授权记录", !wroteRecord);
+            Check("失败后仍不放行", !LicenseRuntime.IsAllowed);
+
+            LicenseGate.ClearActivation();   // 文件不存在/空记录也不许抛
+            Check("清空授权记录安全", true);
+        }
+        finally
+        {
+            LicenseGate.StateIniPathOverride = oldIni;
+            LicenseGate.RegRootOverride = oldReg;
+            Environment.SetEnvironmentVariable("KX_DEV_LICENSE", oldEnv);
+            try { Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(testReg, false); } catch { }
+            try { Directory.Delete(stateDir, true); } catch { }
+        }
+    }
+
+    /// <summary>用临时公钥验签（㉩ 签发核心用例；只用临时密钥，不涉及真实私钥）。</summary>
+    private static bool VerifyWithTempKey(string pubB64, byte[] payload, byte[] sig)
+    {
+        using (CngKey k = CngKey.Import(Convert.FromBase64String(pubB64), CngKeyBlobFormat.EccPublicBlob))
+        using (ECDsaCng v = new ECDsaCng(k))
+        {
+            v.HashAlgorithm = CngAlgorithm.Sha256;
+            return v.VerifyData(payload, sig);
+        }
     }
 
     // ───────────────────── ㉒ 选项下拉尺寸（V2.17.1 真按钮列表＋V2.17.2 等宽收紧）────────────────────

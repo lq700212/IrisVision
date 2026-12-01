@@ -63,7 +63,8 @@ namespace IrisVision.Views
                 ResultOffset = _target.ResultOffset,
                 BarcodeMaxChars = _target.BarcodeMaxChars,
                 ResultMode = _target.ResultMode ?? S7ResultModes.Aggregate,
-                AggregateIdleMs = _target.AggregateIdleMs
+                AggregateIdleMs = _target.AggregateIdleMs,
+                VerboseLog = _target.VerboseLog
             };
 
             InitializeComponent();
@@ -115,6 +116,7 @@ namespace IrisVision.Views
             nudBarcodeOffset.Value = Clamp(_edits.BarcodeOffset, nudBarcodeOffset);
             nudResultOffset.Value = Clamp(_edits.ResultOffset, nudResultOffset);
             nudAggregateIdle.Value = Clamp(_edits.AggregateIdleMs, nudAggregateIdle);
+            chkVerboseLog.Checked = _edits.VerboseLog;
             // 结果发送粒度：0=整件汇总（Aggregate，默认）、1=分点位（PerStation）
             cmbResultMode.SelectedIndex = S7ResultModes.IsAggregate(_edits.ResultMode) ? 0 : 1;
         }
@@ -195,6 +197,7 @@ namespace IrisVision.Views
             _edits.ResultOffset = (int)nudResultOffset.Value;
             _edits.ResultMode = cmbResultMode.SelectedIndex == 1 ? S7ResultModes.PerStation : S7ResultModes.Aggregate;
             _edits.AggregateIdleMs = (int)nudAggregateIdle.Value;
+            _edits.VerboseLog = chkVerboseLog.Checked;
 
             // 写回目标对象（整体赋值：目标对象是配置里的同一引用，保存时自然带上）
             _target.Enabled = _edits.Enabled;
@@ -215,6 +218,7 @@ namespace IrisVision.Views
             _target.ResultOffset = _edits.ResultOffset;
             _target.ResultMode = _edits.ResultMode;
             _target.AggregateIdleMs = _edits.AggregateIdleMs;
+            _target.VerboseLog = _edits.VerboseLog;
 
             DialogResult = DialogResult.OK;
             Close();
@@ -255,6 +259,7 @@ namespace IrisVision.Views
             lblResultOffset.Text = I18n.T("判定偏移:", "Result off:");
             lblResultMode.Text = I18n.T("结果发送:", "Result mode:");
             lblAggregateIdle.Text = I18n.T("整件空闲超时(ms):", "Piece idle (ms):");
+            chkVerboseLog.Text = I18n.T("详细写入日志（排查用）", "Verbose write log");
             // 下拉项文案（索引与 LoadFromConfig/OnOk 的 0=Aggregate、1=PerStation 保持一致）
             int modeIdx = cmbResultMode.SelectedIndex;
             cmbResultMode.Items.Clear();
@@ -294,7 +299,7 @@ namespace IrisVision.Views
                 + $"偏移 心跳{c.HeartbeatOffset}/MES心跳{c.MesHeartbeatOffset}/ready{c.ReadReadyOffset}/"
                 + $"complete{c.ReadCompleteOffset}/barcode{c.BarcodeOffset}/result{c.ResultOffset}，"
                 + $"周期 写{c.WriteIntervalMs}ms/心跳{c.HeartbeatIntervalMs}ms，条码≤{c.BarcodeMaxChars}字符，"
-                + $"结果发送={c.ResultMode}(空闲{c.AggregateIdleMs}ms)";
+                + $"结果发送={c.ResultMode}(空闲{c.AggregateIdleMs}ms)，详细日志={c.VerboseLog}";
         }
     }
 }

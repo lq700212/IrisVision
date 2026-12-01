@@ -130,6 +130,13 @@ namespace IrisVision.Models
         /// 施工依据见 docs/S7-300_MES中转_上位机二次开发指南.md。
         /// </summary>
         public S7RelayConfig S7Relay { get; set; } = new S7RelayConfig();
+
+        /// <summary>
+        /// 本地数据报表配置（V2.18.2，JSON 段 `report`，见 ReportConfig）。
+        /// 按"件"记录 SN、型号、上下相机各自结果、总结果、点位数与点位明细（含图片路径），
+        /// 存 SQLite（复用 Kaleidoscope 的 KxSqliteStore 写线程），供现场排查/追溯，不影响生产流程。
+        /// </summary>
+        public ReportConfig Report { get; set; } = new ReportConfig();
     }
 
     /// <summary>
@@ -1492,5 +1499,79 @@ namespace IrisVision.Models
         /// 若现场节拍很慢（点位间隔 >3s），调大到 5000~8000，避免"还没拍完就提前结算"。
         /// </summary>
         public int AggregateIdleMs { get; set; } = 3000;
+
+        /// <summary>
+        /// 详细写入日志（V2.18.4，默认 false）：给西门子 S7-300 传值时是否逐信号记日志。
+        ///
+        /// 【为什么要有这个开关】现场排查"MES 收不到 SN/判定"时，需要看清每个信号
+        /// （PLC_heartbeat / Read_ready / Barcord / Result）在什么时刻、写了什么值、写到哪个偏移；
+        /// 但 PLC_heartbeat 每秒翻转一次，若常开会让日志文件每天多出数万行、淹没正常业务日志。
+        /// 故默认关闭——常态只记"收到 SN/判定 + 每件写入 DB1 的快照 + 握手完成 + 失败"，
+        /// 已足够追溯一件产品是否传出去；需要逐信号追踪时在【S7 中转配置】里临时勾上。
+        ///
+        /// 打开后额外记录：每次心跳翻转、每次 Read_ready 写、每次条码/判定写入的原始字节
+        /// （约 1 条/秒，可短时开启；排查完记得关回去）。
+        /// </summary>
+        public bool VerboseLog { get; set; }
+    }
+
+    /// <summary>
+    /// 本地数据报表配置（V2.18.2，JSON 段 `report`）。
+    ///
+    /// 【干什么】把每一件产品的检测数据按"件 + 点位"两级记进本地 SQLite：
+    ///   - 件级（piece_report）：SN、型号、开始/结束时间、上相机结果、下相机结果、总结果、
+    ///     点位数、OK 数、NG 数、耗时；
+    ///   - 点位级（station_report）：所属件、SN、相机、点位号、程序号、判定、耗时、图片路径。
+    /// 用途是现场排查（"这个 SN 为什么判 NG？哪个点位出问题？图在哪？"）与出货追溯，
+    /// **不参与生产流程**——报表写入失败/停用只记日志，绝不阻断扫码/拍照/PLC 握手。
+    ///
+    /// 【为什么用 SQLite 而不是 CSV】现场按 SN/日期查询、按件关联点位明细，CSV 做不到；
+    /// 且 SQLite 是单文件、免安装、断电事务安全，适合工控机长期无人值守。
+    /// 存储引擎复用 Kaleidoscope 库的 KxSqliteStore（唯一写线程 + 队列 + WAL + 批量提交），
+    /// 业务线程只入队（微秒级返回），磁盘 IO 不占生产节拍。
+    ///
+    /// 【与 S7 中转的关系】S7 中转给 MES 的是【整件一条总结果】（MES 点表只有一个 Result Word）；
+    /// 本地报表额外记录上相机/下相机各自结论与每个点位明细——MES 点表不改也能排查。
+    /// </summary>
+    public class ReportConfig
+    {
+        /// <summary>
+        /// 是否启用本地数据报表（默认 true）。false 时不建库、不起写线程、不记录任何数据；
+        /// 现场不需要追溯的机器可关掉（省磁盘/内存）。
+        /// </summary>
+        public bool Enabled { get; set; } = true;
+
+        /// <summary>
+        /// 数据库文件路径（默认 `Config/report.db`，相对 exe 所在目录；也可填绝对路径如
+        /// `D:\IrisVisionData\report.db`）。目录不存在时自动创建。
+        /// 建议放在数据盘、不要放在网络盘（SQLite 对网络共享支持差，容易锁库）。
+        /// </summary>
+        public string DbPath { get; set; } = "Config/report.db";
+
+        /// <summary>
+        /// 数据保留天数（默认 90，0=永不自动清理）。
+        /// 现场每件一行 + 每点位一行，按 21 点位/件、每天 1000 件估算约 2 万行/天，
+        /// 90 天约 180 万行（约 300~500MB）；磁盘紧张或有追溯周期要求时改这里。
+        /// 清理只删本地报表记录，绝不动存图目录（存图保留天数见 image.keepDays）。
+        /// </summary>
+        public int KeepDays { get; set; } = 90;
+
+        /// <summary>
+        /// 报表窗口单次查询最多显示的件数（默认 <see cref="DefaultMaxRows"/>）。
+        /// 【干什么】报表查询按时间倒序取前 N 件，防止误选一年时间范围时把几十万行一次拉进
+        /// DataGridView——那会让界面卡死几十秒甚至内存爆掉。真正需要翻更早数据时，用 SN 查询
+        /// 或缩小时间范围，不要靠调大这个值。
+        /// 【范围】1 ~ <see cref="MaxRowsLimit"/>（硬顶 50000）。配置手改成 0/负数按默认 5000 处理，
+        /// 超过 50000 钳到 50000（由 ConfigStore.ApplyDefaults 与 ReportService 双重兜底）。
+        /// 【超限表现】结果正好达到上限时，状态栏提示"已达显示上限，请缩小时间范围或按 SN 查询"，
+        /// 导出仍是"当前结果"（即这 N 件），并在导出完成提示里写明，绝不悄悄导出全库。
+        /// </summary>
+        public int MaxRows { get; set; } = DefaultMaxRows;
+
+        /// <summary>报表显示上限的默认值（5000 件；现场约 5 天产量，足够日常排查）。</summary>
+        public const int DefaultMaxRows = 5000;
+
+        /// <summary>报表显示上限的硬顶（50000 件；再大会显著拖慢查询与表格渲染）。</summary>
+        public const int MaxRowsLimit = 50000;
     }
 }

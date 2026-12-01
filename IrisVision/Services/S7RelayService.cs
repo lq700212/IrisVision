@@ -1,9 +1,10 @@
 using System;
 using System.Text;
 using System.Threading;
+using HslCommunication;
+using HslCommunication.Profinet.Siemens;
 using IrisVision.Models;
 using IrisVision.Utils;
-using S7.Net;
 
 namespace IrisVision.Services
 {
@@ -44,10 +45,16 @@ namespace IrisVision.Services
     public class S7RelayService : IDisposable
     {
         private readonly S7RelayConfig _cfg;
-        private readonly object _lock = new object();      // 保护 _plc 建连/释放与所有网络 IO（单例连接串行化）
+        private readonly object _lock = new object();      // 保护 _s7 建连/释放与所有网络 IO（单例连接串行化）
         private readonly object _stateLock = new object(); // 保护业务缓存（_serial/_result）
 
-        private Plc _plc;                  // S7.Net 连接实例（惰性创建；断线时置 null 重建）
+        private SiemensS7Net _s7;          // HSL 西门子连接实例（惰性创建；断线时置 null 重建）
+        /// <summary>
+        /// 当前是否已与 S7 建立连接（HSL 没有公开的 IsConnected 属性，用本标志维护）：
+        /// ConnectServer 成功置 true，任何读写失败/主动关闭置 false。
+        /// volatile：写线程与 UI 线程（状态灯）跨线程读。
+        /// </summary>
+        private volatile bool _connected;
         private Timer _writeTimer;         // 后台写入定时器（WriteIntervalMs 周期）
         private volatile bool _disposed;
         private int _writing;              // 重入令牌（Interlocked）：上一轮写入未完成则跳过本轮，防堆积
@@ -94,7 +101,7 @@ namespace IrisVision.Services
         private const int ReadReadyTimeoutMs = 15000;
 
         /// <summary>连接状态（供主界面状态灯/开发者模式窗体展示）。</summary>
-        public bool IsConnected => _plc != null && _plc.IsConnected;
+        public bool IsConnected => _connected;
 
         /// <summary>最近一次错误信息（供界面展示排查，空串=无错误）。</summary>
         public string LastError { get; private set; } = "";
@@ -121,7 +128,8 @@ namespace IrisVision.Services
             int period = Math.Max(100, Math.Min(5000, _cfg.WriteIntervalMs));
             _writeTimer = new Timer(WriteCycle, null, period, period);
             LogHelper.Info($"S7-300 中转已启动：{_cfg.IpAddress} rack{_cfg.Rack}/slot{_cfg.Slot}，"
-                + $"DB{_cfg.DataBlock}，写入周期 {period}ms（SN/判定 → MES 中转）");
+                + $"DB{_cfg.DataBlock}，写入周期 {period}ms（SN/判定 → MES 中转），"
+                + $"结果发送={S7ResultModes.Normalize(_cfg.ResultMode)}，详细日志={(_cfg.VerboseLog ? "开" : "关")}");
         }
 
         /// <summary>
@@ -133,9 +141,20 @@ namespace IrisVision.Services
         public void SetSerialNumber(string serial)
         {
             if (!_cfg.Enabled || _disposed) return;
+            string s = serial ?? "";
+            string old;
             lock (_stateLock)
             {
-                _serial = serial ?? "";
+                old = _serial;
+                _serial = s;
+            }
+            // 日志放锁外：写日志是文件 IO（毫秒级），不能占着缓存锁拖慢协调器的握手节拍。
+            // 值变化才记（同一件重复补录同 SN 不刷屏）；空 SN 也记——那是"本件没有条码"的关键证据。
+            if (!string.Equals(old, s, StringComparison.Ordinal))
+            {
+                LogHelper.Info(s.Length == 0
+                    ? $"S7 中转：收到空 SN（扫码失败/超时），将写空条码，避免上一件 SN 残留被 MES 误读（DB{_cfg.DataBlock}）"
+                    : $"S7 中转：收到本件 SN=\"{s}\"（{s.Length} 字符），待写入 DB{_cfg.DataBlock}.DBB{_cfg.BarcodeOffset}");
             }
         }
 
@@ -157,6 +176,7 @@ namespace IrisVision.Services
             // 编码归一：1=OK，其它（2/异常值）=NG——与汇川结果寄存器口径一致，绝不把脏值当 OK
             bool isOk = code == 1;
             int normalized = isOk ? 1 : 2;
+            string log = null;   // 先在锁内拼好日志文本，锁外再写盘（日志 IO 不占业务锁）
 
             if (!S7ResultModes.IsAggregate(_cfg.ResultMode))
             {
@@ -166,32 +186,47 @@ namespace IrisVision.Services
                     _result = normalized;
                     _resultReady = true;
                 }
-                return;
+                log = $"S7 中转：收到点位判定={ResultText(normalized)}"
+                    + $"（ResultMode=PerStation，下个写入周期即写 DB{_cfg.DataBlock}.DBW{_cfg.ResultOffset}）";
+            }
+            else
+            {
+                // Aggregate：累加本点位判定，够数/超时才结算
+                lock (_stateLock)
+                {
+                    if (!_pieceStarted)
+                    {
+                        // 极端兜底：协调器从未调 BeginPiece（旧调用路径/单点位场景）——
+                        // 直接把本次当作"整件唯一的一个点位"，立即结算，绝不把结果丢掉。
+                        _result = normalized;
+                        _resultReady = true;
+                        log = $"S7 中转：收到判定={ResultText(normalized)}"
+                            + "（从未 BeginPiece，按整件唯一一个点位立即结算）";
+                    }
+                    else
+                    {
+                        _aggShot++;
+                        if (!isOk) _aggNg = true;
+                        _aggLastUtc = DateTime.UtcNow;
+                        if (_aggTarget > 0 && _aggShot >= _aggTarget)
+                        {
+                            // 所有点位都拍完了 → 结算整件最终判定（NG 优先）
+                            _result = _aggNg ? 2 : 1;
+                            _resultReady = true;
+                            log = $"S7 中转：本件{_aggShot}个点位已全部完成，汇总判定={ResultText(_result)}"
+                                + $"（ResultMode=Aggregate，待写 DB{_cfg.DataBlock}.DBW{_cfg.ResultOffset}）";
+                        }
+                        else
+                        {
+                            // 未凑满：逐点位留痕，便于现场核对"这一件到底收到了几个点位、有没有 NG"
+                            log = $"S7 中转：收到点位判定={ResultText(normalized)}（Aggregate 累计 {_aggShot}"
+                                + (_aggTarget > 0 ? "/" + _aggTarget : "/?") + "，本件已出现 NG={_aggNg}）";
+                        }
+                    }
+                }
             }
 
-            // Aggregate：累加本点位判定，够数/超时才结算
-            lock (_stateLock)
-            {
-                if (!_pieceStarted)
-                {
-                    // 极端兜底：协调器从未调 BeginPiece（旧调用路径/单点位场景）——
-                    // 直接把本次当作"整件唯一的一个点位"，立即结算，绝不把结果丢掉。
-                    _result = normalized;
-                    _resultReady = true;
-                    return;
-                }
-                _aggShot++;
-                if (!isOk) _aggNg = true;
-                _aggLastUtc = DateTime.UtcNow;
-                if (_aggTarget > 0 && _aggShot >= _aggTarget)
-                {
-                    // 所有点位都拍完了 → 结算整件最终判定（NG 优先）
-                    _result = _aggNg ? 2 : 1;
-                    _resultReady = true;
-                    LogHelper.Info($"S7 中转：本件{_aggShot}个点位已全部完成，汇总判定="
-                        + (_aggNg ? "NG(2)" : "OK(1)") + "（ResultMode=Aggregate）");
-                }
-            }
+            if (log != null) LogHelper.Info(log);
         }
 
         /// <summary>
@@ -237,6 +272,7 @@ namespace IrisVision.Services
         {
             if (S7ResultModes.IsAggregate(_cfg.ResultMode) == false) return false;
             int idleMs = Math.Max(500, _cfg.AggregateIdleMs);
+            string log = null;
             lock (_stateLock)
             {
                 if (_resultReady) return false;             // 已经结算过（或 PerStation 已出结果）
@@ -245,11 +281,13 @@ namespace IrisVision.Services
 
                 _result = _aggNg ? 2 : 1;
                 _resultReady = true;
-                LogHelper.Info($"S7 中转：整件空闲超过 {idleMs}ms 未再有新点位（已收 {_aggShot}"
+                log = $"S7 中转：整件空闲超过 {idleMs}ms 未再有新点位（已收 {_aggShot}"
                     + (_aggTarget > 0 ? $"/{_aggTarget}" : "") + " 个），按已攒结果结算判定="
-                    + (_aggNg ? "NG(2)" : "OK(1)") + "（ResultMode=Aggregate 超时兜底）");
-                return true;
+                    + ResultText(_result) + "（ResultMode=Aggregate 超时兜底）";
             }
+            // 锁外写日志（本方法由后台写线程调用，虽不占业务锁但保持统一纪律）
+            if (log != null) LogHelper.Info(log);
+            return true;
         }
 
         /// <summary>
@@ -287,14 +325,16 @@ namespace IrisVision.Services
                     {
                         _readReady = false;
                         WriteBool(_cfg.ReadReadyOffset, false, "Read_ready");
-                        LogHelper.Info("S7 中转：MES 已回 COMPLETE，Read_ready 已清 0（本件握手完成）");
+                        LogHelper.Info($"S7 中转：MES 已回 COMPLETE，Read_ready 已清 0（本件握手完成）——"
+                            + $"SN=\"{_lastWrittenSerial}\"，判定={ResultText(_lastWrittenResult)}");
                     }
                     else if ((DateTime.UtcNow - _readReadySetUtc).TotalMilliseconds >= ReadReadyTimeoutMs)
                     {
                         _readReady = false;
                         WriteBool(_cfg.ReadReadyOffset, false, "Read_ready");
                         LogHelper.Warn($"S7 中转：Read_ready 置 1 后 {ReadReadyTimeoutMs}ms 未收到 MES 的 COMPLETE，"
-                            + "已强制清 0（防后续件数据卡在握手里，请检查 MES 侧订阅）");
+                            + $"已强制清 0（本件 SN=\"{_lastWrittenSerial}\"，判定={ResultText(_lastWrittenResult)}；"
+                            + "请检查 MES 侧订阅/COMPLETE 偏移配置）");
                     }
                 }
 
@@ -326,8 +366,9 @@ namespace IrisVision.Services
                     _readReady = true;
                     _readReadySetUtc = DateTime.UtcNow;
                     WriteBool(_cfg.ReadReadyOffset, true, "Read_ready");
-                    LogHelper.Info($"S7 中转：已写 DB{_cfg.DataBlock} 并置 Read_ready——SN={serial}，"
-                        + $"判定={(result == 1 ? "OK(1)" : "NG(2)")}，等待 MES 取走");
+                    LogHelper.Info($"S7 中转：已写 DB{_cfg.DataBlock} 并置 Read_ready——SN=\"{serial}\"（{serial.Length} 字符）"
+                        + $" → DBB{_cfg.BarcodeOffset}；判定={ResultText(result)} → DBW{_cfg.ResultOffset}；"
+                        + $"Read_ready=1 → DBB{_cfg.ReadReadyOffset}；等待 MES 取走");
                 }
 
                 // ④ 读回 MES_heartbeat（只读，文档 7.3 注意 1：上位机不覆盖 MES 写的点位）。
@@ -375,7 +416,7 @@ namespace IrisVision.Services
             lock (_lock)
             {
                 if (_disposed) return false;
-                if (_plc != null && _plc.IsConnected) return true;
+                if (_s7 != null && _connected) return true;
 
                 // 退避未到：本轮直接跳过（不打日志，防刷屏）
                 if (DateTime.UtcNow < _nextConnectUtc) return false;
@@ -385,14 +426,25 @@ namespace IrisVision.Services
 
                 try
                 {
+                    // HSL 是商业授权库：每次建连前确保授权已注册（幂等快路径，已授权直接返回；
+                    // 未授权时按 30s 节流记 Warn，不阻断通讯——受限流运行，由现场补 hsl.dat）
+                    Kaleidoscope.Utils.HslAuthorization.EnsureRegistered();
+
                     int timeout = Math.Max(500, Math.Min(30000, _cfg.TimeoutMs));
-                    _plc = new Plc(MapCpuType(_cfg.CpuType), (_cfg.IpAddress ?? "").Trim(),
-                        _cfg.Rack, _cfg.Slot);
-                    _plc.ReadTimeout = timeout;
-                    _plc.WriteTimeout = timeout;
-                    _plc.Open();
-                    if (!_plc.IsConnected)
-                        throw new Exception("Open 后 IsConnected=false");
+                    _s7 = new SiemensS7Net(MapSiemensPlc(_cfg.CpuType), (_cfg.IpAddress ?? "").Trim());
+                    // Rack/Slot 是 byte：配置是 short，必须钳位再转（越界会抛 OverflowException）
+                    _s7.Rack = (byte)Math.Max(0, Math.Min(7, (int)_cfg.Rack));
+                    _s7.Slot = (byte)Math.Max(0, Math.Min(31, (int)_cfg.Slot));
+                    // ConnectTimeOut 是 HSL 真正生效的 TCP 建连超时（对比 S7.Net 的 Open() 会卡 21s）
+                    _s7.ConnectTimeOut = timeout;
+                    _s7.ReceiveTimeOut = timeout;
+                    // HSL 12.x 起 DeviceTcpNet 由 CommunicationPipe 统一管理连接、默认即持久连接，
+                    // 旧的 SetPersistentConnection() 已标记过时，不再调用。
+
+                    OperateResult connect = _s7.ConnectServer();
+                    if (!connect.IsSuccess)
+                        throw new Exception(connect.Message);
+                    _connected = true;
 
                     _retrySeconds = 1;                        // 连上即重置退避
                     LastError = "";
@@ -424,19 +476,31 @@ namespace IrisVision.Services
         {
             try
             {
+                // 取一份业务缓存快照（_serial/_result 受 _stateLock 保护，写线程必须锁内读，防读到撕裂值）
+                string serial;
+                bool resultReady;
+                int result;
+                lock (_stateLock) { serial = _serial; resultReady = _resultReady; result = _result; }
+
                 WriteBoolNoLock(_cfg.HeartbeatOffset, _heartbeat, "PLC_heartbeat");
                 WriteBoolNoLock(_cfg.ReadReadyOffset, _readReady, "Read_ready");
-                WriteBarcodeNoLock(_serial);
+                WriteBarcodeNoLock(serial);
                 // 【V2.18.1】判定未出（resultReady=false，如刚启动/新件刚开始）时不写 Result：
                 // 若强行写 0，会把 DB1 里"上一件已发出去的结果"覆盖成 0，MES 侧可能误判；
                 // 保持 DB1 原值、等本件判定真正出来再写，语义更安全。
-                bool resultReady;
-                int result;
-                lock (_stateLock) { resultReady = _resultReady; result = _result; }
                 if (resultReady) WriteResultNoLock(result);
                 // 全量重写后，把"上次已写"快照对齐，避免紧接着的正常周期又重复写一遍
-                _lastWrittenSerial = _serial;
+                _lastWrittenSerial = serial;
                 _lastWrittenResult = resultReady ? result : _lastWrittenResult;
+
+                // 重连后的状态快照：现场排查"断线恢复后 DB1 到底被写成了什么"的关键证据
+                LogHelper.Info($"S7 中转：连接建立后全量重写 DB{_cfg.DataBlock}——"
+                    + $"PLC_heartbeat={BoolText(_heartbeat)}→DBB{_cfg.HeartbeatOffset}，"
+                    + $"Read_ready={BoolText(_readReady)}→DBB{_cfg.ReadReadyOffset}，"
+                    + $"SN=\"{serial}\"，"
+                    + (resultReady
+                        ? $"判定={ResultText(result)}→DBW{_cfg.ResultOffset}"
+                        : "判定未出（保持 DB1 原值不写）"));
             }
             catch (Exception ex)
             {
@@ -457,7 +521,35 @@ namespace IrisVision.Services
             // 首字节 = 0x01/0x00、次字节固定 0：覆盖"MES 取首字节"与"MES 取整个 Word 非零"两种判定。
             // 绝不写成 {0x00,0x01}（Word=1，首字节是 0，MES 取首字节时永远读到 False）。
             var buf = new byte[] { (byte)(value ? 0x01 : 0x00), 0x00 };
-            _plc.WriteBytes(DataType.DataBlock, _cfg.DataBlock, offset, buf);
+            WriteBytesNoLock(offset, buf, name);
+            // 详细日志（VerboseLog=true 才记）：心跳每秒翻转，常态全记会淹没业务日志。
+            if (_cfg.VerboseLog)
+                LogHelper.Info($"S7 中转[详细]：{name} 写入 DB{_cfg.DataBlock}.DBB{offset}={BoolText(value)}"
+                    + $"（字节 {BytesPreview(buf)}；首字节判定与 Word 非零判定都成立）");
+        }
+
+        /// <summary>
+        /// 底层写 DB 字节（调用方已持 _lock）。HSL 的 Write 不抛异常、只返回 OperateResult，
+        /// 失败在这里转成异常向上抛，由 WriteCycle 的统一 catch 做"断连标记 + 退避重连"——
+        /// 这样上层业务代码（握手/汇总）一行都不用改，和 S7.Net 时代的失败语义完全一致。
+        /// </summary>
+        private void WriteBytesNoLock(int offset, byte[] buf, string name)
+        {
+            if (_s7 == null || !_connected)
+                throw new Exception($"{name} 写入失败（DB{_cfg.DataBlock}.DBB{offset}）：S7 未连接");
+            OperateResult r = _s7.Write(DbAddress(offset), buf);
+            if (!r.IsSuccess)
+                // 失败消息带上"写到哪、写的什么字节"——现场拿到日志就能判断是地址错、值错还是网络错
+                throw new Exception($"{name} 写入失败（DB{_cfg.DataBlock}.DBB{offset}，字节 {BytesPreview(buf)}）：{r.Message}");
+        }
+
+        /// <summary>
+        /// 把字节偏移翻译成 HSL 的西门子地址字符串（如 DB1 的 8400 → "DB1.DBB8400"）。
+        /// 【为什么不写死 DB1】DataBlock 是配置项，换项目/换块号只改配置，代码零改动。
+        /// </summary>
+        private string DbAddress(int offset)
+        {
+            return "DB" + _cfg.DataBlock + ".DBB" + offset;
         }
 
         /// <summary>DB1 容量（字节，文档 4.1：现场固定 Array[0..8431] of Byte = 8432 字节）。</summary>
@@ -517,7 +609,10 @@ namespace IrisVision.Services
             buf[1] = (byte)code.Length;   // 实际长度
             if (code.Length > 0)
                 Encoding.ASCII.GetBytes(code).CopyTo(buf, 2);
-            _plc.WriteBytes(DataType.DataBlock, _cfg.DataBlock, _cfg.BarcodeOffset, buf);
+            WriteBytesNoLock(_cfg.BarcodeOffset, buf, "Barcord");
+            if (_cfg.VerboseLog)
+                LogHelper.Info($"S7 中转[详细]：Barcord 写入 DB{_cfg.DataBlock}.DBB{_cfg.BarcodeOffset}"
+                    + $"（22 字节，头[最大长度]={buf[0]}，头[实际长度]={code.Length}）——\"{code}\"");
         }
 
         /// <summary>
@@ -539,7 +634,46 @@ namespace IrisVision.Services
             var buf = new byte[2];
             buf[0] = (byte)((v >> 8) & 0xFF);   // 高字节在前（S7 大端）
             buf[1] = (byte)(v & 0xFF);
-            _plc.WriteBytes(DataType.DataBlock, _cfg.DataBlock, _cfg.ResultOffset, buf);
+            WriteBytesNoLock(_cfg.ResultOffset, buf, "Result");
+            if (_cfg.VerboseLog)
+                LogHelper.Info($"S7 中转[详细]：Result 写入 DB{_cfg.DataBlock}.DBW{_cfg.ResultOffset}="
+                    + $"{ResultText(v)}（字节 {BytesPreview(buf)}，大端高字节在前）");
+        }
+
+        /// <summary>
+        /// 判定码转可读文本（日志用，编码与汇川结果寄存器/S7 Result 一致）：
+        /// 0=未出、1=OK、2=NG，其它原样输出（不该出现，出现即说明上游传了脏值）。
+        /// </summary>
+        private static string ResultText(int v)
+        {
+            if (v == 1) return "OK(1)";
+            if (v == 2) return "NG(2)";
+            if (v == 0) return "未出(0)";
+            return v + "";
+        }
+
+        /// <summary>布尔值转可读文本（日志用）：True(1) / False(0)。</summary>
+        private static string BoolText(bool value)
+        {
+            return value ? "True(1)" : "False(0)";
+        }
+
+        /// <summary>
+        /// 字节数组预览（日志用）：最多显示前 8 字节的十六进制，超出部分用" …"表示。
+        /// 失败日志里带上它，现场能直接看出"当时想写的是什么值"（如 Result=NG 应为 00 02）。
+        /// </summary>
+        private static string BytesPreview(byte[] buf)
+        {
+            if (buf == null || buf.Length == 0) return "0 字节";
+            var sb = new StringBuilder(buf.Length * 3);
+            int n = Math.Min(buf.Length, 8);
+            for (int i = 0; i < n; i++)
+            {
+                if (i > 0) sb.Append(' ');
+                sb.Append(buf[i].ToString("X2"));
+            }
+            if (buf.Length > n) sb.Append(" …");
+            return sb.ToString();
         }
 
         /// <summary>
@@ -552,23 +686,32 @@ namespace IrisVision.Services
         {
             lock (_lock)
             {
-                if (_plc == null || !_plc.IsConnected) return 0;
+                if (_s7 == null || !_connected) return 0;
                 if (offset < 0 || offset >= Db1Size) return 0;   // 越界不读（防 S7 抛 Address out of range）
-                var buf = _plc.ReadBytes(DataType.DataBlock, _cfg.DataBlock, offset, 1);
-                return (buf != null && buf.Length > 0) ? buf[0] : (byte)0;
+                // HSL 读失败不抛异常：转成异常交给 WriteCycle 统一 catch（断连标记 + 退避重连），
+                // 与写操作保持同一套失败语义（原 S7.Net 的 ReadBytes 也是抛异常）。
+                OperateResult<byte[]> r = _s7.Read(DbAddress(offset), 1);
+                if (!r.IsSuccess)
+                    throw new Exception($"读取偏移 {offset} 失败：{r.Message}");
+                return (r.Content != null && r.Content.Length > 0) ? r.Content[0] : (byte)0;
             }
         }
 
-        /// <summary>CPU 类型字符串 → S7.Net 枚举（非法值回落 S7300，现场固定 S7-300）。</summary>
-        private static CpuType MapCpuType(string name)
+        /// <summary>
+        /// CPU 类型字符串 → HSL 西门子型号枚举（非法值回落 S300，现场固定 S7-300）。
+        /// 映射表：S7200→S200、S7300→S300、S7400→S400、S71200→S1200、S71500→S1500；
+        /// 兼容现场可能手填的 "S7-300"/"300" 等写法（去掉横线/前缀后再比）。
+        /// </summary>
+        private static SiemensPLCS MapSiemensPlc(string name)
         {
-            string s = (name ?? "").Trim();
-            if (s.Equals("S7200", StringComparison.OrdinalIgnoreCase)) return CpuType.S7200;
-            if (s.Equals("S7300", StringComparison.OrdinalIgnoreCase)) return CpuType.S7300;
-            if (s.Equals("S7400", StringComparison.OrdinalIgnoreCase)) return CpuType.S7400;
-            if (s.Equals("S71200", StringComparison.OrdinalIgnoreCase)) return CpuType.S71200;
-            if (s.Equals("S71500", StringComparison.OrdinalIgnoreCase)) return CpuType.S71500;
-            return CpuType.S7300;   // 现场固定 S7-300（文档 3.2）
+            string s = (name ?? "").Trim().ToUpperInvariant().Replace("-", "").Replace(" ", "");
+            if (s == "S7200" || s == "S200" || s == "200") return SiemensPLCS.S200;
+            if (s == "S7300" || s == "S300" || s == "300") return SiemensPLCS.S300;
+            if (s == "S7400" || s == "S400" || s == "400") return SiemensPLCS.S400;
+            if (s == "S71200" || s == "S1200" || s == "1200") return SiemensPLCS.S1200;
+            if (s == "S71500" || s == "S1500" || s == "1500") return SiemensPLCS.S1500;
+            if (s == "S200SMART" || s == "200SMART") return SiemensPLCS.S200Smart;
+            return SiemensPLCS.S300;   // 现场固定 S7-300（文档 3.2）
         }
 
         /// <summary>标记断连（异常路径调用）：关闭连接，交给 EnsureConnected 按退避重连。</summary>
@@ -580,9 +723,13 @@ namespace IrisVision.Services
         /// <summary>关闭并释放当前连接（调用方必须已持 _lock）。</summary>
         private void ClosePlcNoLock()
         {
-            if (_plc == null) return;
-            try { _plc.Close(); } catch { }   // 半死连接 Close 可能抛，忽略（下面直接丢弃实例）
-            _plc = null;
+            _connected = false;
+            if (_s7 == null) return;
+            // ConnectClose 只是关 socket；Dispose 释放内部资源。半死连接两种操作都可能抛，
+            // 一律吞掉——下面直接把实例置 null 丢弃，下一次 EnsureConnected 会重新 new。
+            try { _s7.ConnectClose(); } catch { }
+            try { _s7.Dispose(); } catch { }
+            _s7 = null;
         }
 
         /// <summary>

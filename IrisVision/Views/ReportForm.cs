@@ -1,0 +1,892 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+using IrisVision.Services;
+using IrisVision.Utils;
+
+namespace IrisVision.Views
+{
+    /// <summary>
+    /// 本地数据报表窗口（V2.18.2 引入，V2.18.3 改版）：按"件 + 点位"两级查看本地 SQLite 里记录的检测数据。
+    ///
+    /// ┌──────────────────────────────────────────────────────────────────────────────────┐
+    /// │ 菜单栏 titleBar（蓝底，V2.18.3 起替代原生标题栏；可拖动、双击最大化/还原）        │
+    /// │  [图标] 本地数据报表                                      —  □  ✕  ← 三按钮      │
+    /// │         按件记录 SN、上下相机结果与每个点位明细（本机 SQLite，不参与生产）        │
+    /// ├──────────────────────────────────────────────────────────────────────────────────┤
+    /// │  开始[日期▼] 结束[日期▼] SN[__________] [查询] [导出 Excel]                      │
+    /// ├──────────────────────────────────────────────────────────────────────────────────┤
+    /// │  件级表格 gridPieces：时间 | SN | 型号 | 上相机 | 下相机 | 总结果 | 点位数 | OK | NG | 耗时 │
+    /// │  （右侧竖直滚动条；选中某件 → 下方自动加载该件的点位明细）                        │
+    /// ├──────────────────────────────────────────────────────────────────────────────────┤
+    /// │  点位明细 gridStations：相机 | 点位 | 程序 | 结果 | 耗时 | 图片路径 | 时间        │
+    /// │  （右侧上下滚动滑块；图片路径列宽大，便于看清归档路径）                          │
+    /// ├──────────────────────────────────────────────────────────────────────────────────┤
+    /// │  状态栏：提示（双击明细行打开图片）                                    [关闭]      │
+    /// └──────────────────────────────────────────────────────────────────────────────────┘
+    ///
+    /// 【为什么需要它】客户 MES 只收"SN + 整件总结果"（点表固定），现场判定出异常时
+    /// 光看 MES 一条 NG 无法定位是哪个相机、哪个点位、切了哪个程序、图存在哪。本窗口直接查
+    /// 本机报表库：件级行回答"这个 SN 最后是什么结论"，选中后下方点位明细回答"哪个点位 NG"，
+    /// 双击明细行可直接打开归档图片复盘。
+    ///
+    /// 【无边框 + 自定义菜单栏（V2.18.3）】按用户要求去掉原生标题栏，把原来的蓝色横幅做成窗口
+    /// 的菜单栏：左侧图标+标题+副标题，右上角保留"最小化 / 最大化(还原) / 关闭"三个自绘按钮，
+    /// 按住菜单栏可拖动窗口、双击切换最大化。最大化用 Bounds=当前屏幕工作区 实现（不用
+    /// WindowState.Maximized）——无边框窗体用系统最大化会盖住任务栏，这样永远铺满工作区不越界。
+    ///
+    /// 【线程】数据库读写由 ReportService 负责（写的唯一线程 + 读短连接）；本窗口的查询/导出
+    /// 一律放后台线程（Task.Run），完成后 BeginInvoke 回 UI 填表——严禁在 UI 线程同步查库
+    /// （数据量大时会让窗口"假死"，违反项目"UI 线程禁做耗时操作"红线）。
+    ///
+    /// 【只读】本窗口不改任何配置、不发任何通讯指令；库路径/保留天数/显示上限在 appconfig.json 的
+    /// report 段配置（ReportConfig），库路径只在底部状态条展示（V2.18.3 起顶部不再重复显示）。
+    /// 显示上限 = report.maxRows（默认 5000，硬顶 50000）：达到上限时状态栏提示"缩小时间范围或按
+    /// SN 查询"，导出只导出当前这批并明确告知"仅当前 N 件"，绝不让现场误以为导出了全量。
+    /// </summary>
+    public class ReportForm : Form
+    {
+        // ── Win32：无边框窗体拖动（按住菜单栏移动窗口）──
+        // 说明：DllImport 必须显式写 EntryPoint（项目混淆红线：方法名被改名后默认按方法名找导出会失败）。
+        [DllImport("user32.dll", EntryPoint = "ReleaseCapture")]
+        private static extern bool ReleaseCapture();
+
+        [DllImport("user32.dll", EntryPoint = "SendMessageW")]
+        private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+        private const int WM_NCLBUTTONDOWN = 0xA1;   // 非客户区按下左键（交系统进入拖动循环）
+        private const int HTCAPTION = 0x2;           // 命中区域=标题栏
+
+        private readonly ReportService _report;
+
+        // ── 自定义菜单栏（V2.18.3，替代原生标题栏）──
+        private Panel _titleBar;                    // 蓝底菜单栏（可拖动、双击最大化）
+        private PictureBox _picIcon;                // 软件图标（取自 exe 内嵌图标）
+        private Label _lblTitle;                    // 主标题
+        private Label _lblSubtitle;                 // 副标题（功能说明）
+        private TitleBarButton _btnMin;             // 最小化
+        private TitleBarButton _btnMax;             // 最大化 / 还原（图标随状态切换）
+        private TitleBarButton _btnCloseBar;        // 关闭
+        private Bitmap _titleIconImage;             // 菜单栏图标位图（归本窗口，Dispose 时释放）
+        private bool _isMax;                        // 当前是否处于"最大化（铺满工作区）"
+        private Rectangle _restoreBounds;           // 最大化前的位置尺寸（还原用）
+
+        // ── 筛选条 ──
+        private Panel _filterPanel;                 // 筛选条（边缘条：Dock=Top）
+        private DateTimePicker _dtpFrom;            // 开始时间
+        private DateTimePicker _dtpTo;              // 结束时间
+        private Label _lblSn;                       // "SN" 标签
+        private TextBox _txtSn;                     // SN 关键字（模糊匹配）
+        private Button _btnQuery;                   // 查询
+        private Button _btnExport;                  // 导出 Excel（V2.18.3 由 CSV 改 xlsx）
+
+        // ── 表格 / 状态条 ──
+        private SplitContainer _split;              // 上=件级、下=点位明细（Fill）
+        private DataGridView _gridPieces;           // 件级表格
+        private DataGridView _gridStations;         // 点位明细表格
+        private Panel _bottomPanel;                 // 底部状态条（边缘条：Dock=Bottom）
+        private Label _lblStatus;                   // 状态提示
+        private Button _btnClose;                   // 底部关闭按钮
+
+        /// <summary>当前查询出来的件级行（导出用；与表格同源）。</summary>
+        private List<PieceReportRow> _pieces = new List<PieceReportRow>();
+
+        /// <summary>当前选中件的点位明细（导出用）。</summary>
+        private List<StationReportRow> _stations = new List<StationReportRow>();
+
+        /// <summary>查询序号：每次新查询 +1，回填时只认最新一次（防慢查询后到覆盖新结果）。</summary>
+        private int _querySeq;
+
+        /// <summary>
+        /// 上一次查询结果是否"正好顶到显示上限"（rows.Count >= report.maxRows）。
+        /// 为什么需要：SQL 只取前 N 条，界面无法知道库里还有多少更早的件——达到上限即按
+        /// "可能还有更多"处理，状态栏与导出提示都据此明确告知用户，绝不让人误以为已导出全量。
+        /// </summary>
+        private bool _lastCapped;
+
+        /// <summary>打开报表窗口（MainForm【选项】→ 数据报表…）。</summary>
+        public ReportForm(ReportService report)
+        {
+            _report = report;
+            BuildLayout();
+            ApplyLanguage();
+            ApplyTheme();
+            // 打开即查最近 24 小时（现场最常看的范围），避免空窗口让人以为"没数据"。
+            _dtpFrom.Value = DateTime.Today.AddDays(-1);
+            _dtpTo.Value = DateTime.Now;
+            DoQuery();
+        }
+
+        // ==================================================================
+        // 布局（Dock 顺序红线：Fill 容器最先 Add，边缘条后 Add——WinForms 按
+        // Controls 集合正序 Dock，先加的边缘条贴外缘、后加的贴内缘）
+        // ==================================================================
+        private void BuildLayout()
+        {
+            Text = "本地数据报表";
+            StartPosition = FormStartPosition.CenterParent;
+            MinimumSize = new Size(900, 560);
+            ClientSize = new Size(1080, 680);
+            Font = new Font("Microsoft YaHei UI", 9F);
+            BackColor = AppTheme.Background;
+            // V2.18.3：去掉原生标题栏，改由 titleBar 充当菜单栏；1px Padding + 边框色
+            // 构成无边框窗体的视觉外框（Padding 区域透出窗体 BackColor）。
+            FormBorderStyle = FormBorderStyle.None;
+            Padding = new Padding(1);
+
+            // ── ① Fill 容器：上下分割（先 Add）──
+            _split = new SplitContainer
+            {
+                Dock = DockStyle.Fill,
+                Orientation = Orientation.Horizontal,
+                SplitterWidth = 6,
+                BackColor = AppTheme.Background
+            };
+            Controls.Add(_split);
+
+            _gridPieces = MakeGrid();
+            _gridPieces.Columns.AddRange(new DataGridViewColumn[]
+            {
+                TextCol("时间", 150), TextCol("SN", 170), TextCol("型号", 70),
+                TextCol("上相机", 70), TextCol("下相机", 70), TextCol("总结果", 70),
+                TextCol("点位数", 60), TextCol("OK", 50), TextCol("NG", 50), TextCol("耗时(ms)", 80)
+            });
+            _gridPieces.SelectionMode = DataGridViewSelectionMode.FullRowSelect;
+            // 件级表列宽自适应填满，只可能出现竖直滚动条（数据多时右侧上下滑动）
+            _gridPieces.ScrollBars = ScrollBars.Vertical;
+            _gridPieces.SelectionChanged += (s, e) => OnPieceSelectionChanged();
+            _split.Panel1.Controls.Add(_gridPieces);
+
+            _gridStations = MakeGrid();
+            _gridStations.Columns.AddRange(new DataGridViewColumn[]
+            {
+                TextCol("相机", 90), TextCol("点位", 55), TextCol("程序", 55),
+                TextCol("结果", 55), TextCol("耗时(ms)", 80), TextCol("图片路径", 430), TextCol("时间", 190)
+            });
+            // 说明：Fill 模式下不要再给列设 MinimumWidth——DataGridView 会把最小宽度折算成
+            // FillWeight 写死（实测：给图片路径列设 220 后，时间列权重被吞到 20，整列显示成
+            // "2026..."）。路径列本来就给了 430 的大权重，窄窗口下也够宽。
+            _gridStations.SelectionMode = DataGridViewSelectionMode.FullRowSelect;
+            // 明细表：竖直滚动条（点位多时右侧上下翻看）。列宽走 Fill 全在可视区内，
+            // 不需要横向滚动条——路径长时列本身够宽，窗口再窄也只会压缩各列比例。
+            _gridStations.ScrollBars = ScrollBars.Vertical;
+            _gridStations.CellDoubleClick += (s, e) => OnStationDoubleClick(e.RowIndex);
+            _split.Panel2.Controls.Add(_gridStations);
+
+            // ── ② 筛选条（Dock=Top；先 Add 的贴内缘，菜单栏最后 Add 贴最外缘）──
+            _filterPanel = new Panel { Dock = DockStyle.Top, Height = 46, BackColor = AppTheme.Surface, Padding = new Padding(12, 8, 12, 6) };
+            var lblFrom = new Label { AutoSize = true, Text = "开始", Location = new Point(12, 15), ForeColor = AppTheme.TextPrimary };
+            _dtpFrom = new DateTimePicker
+            {
+                Format = DateTimePickerFormat.Custom, CustomFormat = "yyyy-MM-dd HH:mm",
+                Width = 155, Location = new Point(52, 11)
+            };
+            var lblTo = new Label { AutoSize = true, Text = "结束", Location = new Point(216, 15), ForeColor = AppTheme.TextPrimary };
+            _dtpTo = new DateTimePicker
+            {
+                Format = DateTimePickerFormat.Custom, CustomFormat = "yyyy-MM-dd HH:mm",
+                Width = 155, Location = new Point(256, 11)
+            };
+            _lblSn = new Label { AutoSize = true, Text = "SN", Location = new Point(420, 15), ForeColor = AppTheme.TextPrimary };
+            _txtSn = new TextBox { Width = 200, Location = new Point(446, 11) };
+            _btnQuery = new Button { Text = "查询", Width = 76, Height = 28, Location = new Point(658, 9) };
+            _btnExport = new Button { Text = "导出 Excel", Width = 100, Height = 28, Location = new Point(742, 9) };
+            _btnQuery.Click += (s, e) => DoQuery();
+            _btnExport.Click += (s, e) => DoExport();
+            _txtSn.KeyDown += (s, e) => { if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; DoQuery(); } };
+            // V2.18.3：顶部不再显示库路径（按用户要求删除，避免与筛选行抢宽度）；
+            // 库路径仍在底部状态条查询完成后展示，现场排查"数据写到哪个文件"看底部即可。
+            _filterPanel.Controls.AddRange(new Control[]
+            {
+                lblFrom, _dtpFrom, lblTo, _dtpTo, _lblSn, _txtSn, _btnQuery, _btnExport
+            });
+            Controls.Add(_filterPanel);
+
+            // ── ③ 菜单栏（Dock=Top；V2.18.3 由原蓝色横幅升级：可拖动 + 右上角三按钮）──
+            // Dock 顺序：WinForms 按 Controls 集合从后往前布局，最后 Add 的边缘条贴最外缘，
+            // 所以菜单栏必须放在筛选条之后 Add，才能显示在窗口最顶部（V2.18.3 布局实测）。
+            BuildTitleBar();
+
+            // ── ④ 底部状态条（Dock=Bottom）──
+            _bottomPanel = new Panel { Dock = DockStyle.Bottom, Height = 44, BackColor = AppTheme.Surface, Padding = new Padding(12, 8, 12, 8) };
+            _lblStatus = new Label
+            {
+                AutoSize = true, Location = new Point(12, 14), ForeColor = AppTheme.TextSecondary,
+                Text = "提示：选中件级行查看点位明细；双击明细行打开图片。"
+            };
+            _btnClose = new Button { Text = "关闭", Width = 88, Height = 28, Anchor = AnchorStyles.Top | AnchorStyles.Right };
+            _btnClose.Click += (s, e) => Close();
+            _bottomPanel.Controls.Add(_lblStatus);
+            _bottomPanel.Controls.Add(_btnClose);
+            _bottomPanel.Resize += (s, e) => _btnClose.Location = new Point(_bottomPanel.ClientSize.Width - _btnClose.Width - 12, 8);
+            Controls.Add(_bottomPanel);
+
+            AcceptButton = _btnQuery;
+            CancelButton = _btnClose;
+            var appIcon = Utils.AppIcon.Get();
+            if (appIcon != null)
+            {
+                Icon = appIcon;                       // 任务栏 / Alt+Tab 仍显示图标
+                _titleIconImage = appIcon.ToBitmap();
+                _picIcon.Image = _titleIconImage;
+            }
+            else
+            {
+                _picIcon.Visible = false;
+            }
+            LayoutTitleBar();
+            Shown += (s, e) => { LayoutBottom(); LayoutTitleBar(); };
+        }
+
+        /// <summary>
+        /// 构建自定义菜单栏（V2.18.3）：蓝底 + 图标 + 标题/副标题 + 右上角三按钮。
+        /// 菜单栏及标题/副标题/图标都挂 MouseDown：按住空白处拖动窗口，双击最大化/还原。
+        /// </summary>
+        private void BuildTitleBar()
+        {
+            _titleBar = new Panel { Dock = DockStyle.Top, Height = 56, BackColor = AppTheme.PrimaryBlue };
+
+            _picIcon = new PictureBox
+            {
+                Size = new Size(20, 20), Location = new Point(16, 18),
+                SizeMode = PictureBoxSizeMode.Zoom, BackColor = Color.Transparent
+            };
+
+            _lblTitle = new Label
+            {
+                AutoSize = false, Height = 24, Location = new Point(52, 7),
+                Font = new Font("Microsoft YaHei UI", 12.5F, FontStyle.Bold),
+                ForeColor = Color.White, Text = "本地数据报表",
+                AutoEllipsis = true, BackColor = Color.Transparent
+            };
+
+            _lblSubtitle = new Label
+            {
+                AutoSize = false, Height = 18, Location = new Point(52, 32),
+                Font = new Font("Microsoft YaHei UI", 8.5F),
+                ForeColor = Color.FromArgb(228, 243, 255),
+                Text = "按件记录 SN、上下相机结果与每个点位明细（数据来自本机 SQLite，不参与生产流程）",
+                AutoEllipsis = true, BackColor = Color.Transparent
+            };
+
+            // 三个自绘按钮（46×34，紧贴右上角，与 Windows 标题栏一致的顺序：最小化/最大化/关闭）
+            _btnMin = new TitleBarButton { Kind = TitleBarButton.Glyph.Minimize, AccessibleName = "最小化" };
+            _btnMax = new TitleBarButton { Kind = TitleBarButton.Glyph.Maximize, AccessibleName = "最大化" };
+            _btnCloseBar = new TitleBarButton
+            {
+                Kind = TitleBarButton.Glyph.Close, AccessibleName = "关闭",
+                HoverBackColor = Color.FromArgb(232, 17, 35),
+                PressBackColor = Color.FromArgb(190, 10, 25)
+            };
+            _btnMin.Click += (s, e) => WindowState = FormWindowState.Minimized;
+            _btnMax.Click += (s, e) => ToggleMaximize();
+            _btnCloseBar.Click += (s, e) => Close();
+
+            _titleBar.Controls.Add(_picIcon);
+            _titleBar.Controls.Add(_lblTitle);
+            _titleBar.Controls.Add(_lblSubtitle);
+            _titleBar.Controls.Add(_btnMin);
+            _titleBar.Controls.Add(_btnMax);
+            _titleBar.Controls.Add(_btnCloseBar);
+            _titleBar.Resize += (s, e) => LayoutTitleBar();
+
+            // 拖动/双击：菜单栏本体 + 标题/副标题/图标（按钮各自处理点击，不能挂拖动）
+            _titleBar.MouseDown += TitleBar_MouseDown;
+            _lblTitle.MouseDown += TitleBar_MouseDown;
+            _lblSubtitle.MouseDown += TitleBar_MouseDown;
+            _picIcon.MouseDown += TitleBar_MouseDown;
+
+            Controls.Add(_titleBar);
+        }
+
+        /// <summary>菜单栏内部排版：三按钮靠右、标题/副标题宽度让出按钮区（窗口缩放/最大化时重算）。</summary>
+        private void LayoutTitleBar()
+        {
+            if (_titleBar == null) return;
+            const int BW = 46, BH = 34, TOP = 11;
+            int w = _titleBar.ClientSize.Width;
+            _btnCloseBar.Bounds = new Rectangle(w - BW, TOP, BW, BH);
+            _btnMax.Bounds = new Rectangle(w - BW * 2, TOP, BW, BH);
+            _btnMin.Bounds = new Rectangle(w - BW * 3, TOP, BW, BH);
+
+            int left = _picIcon != null && _picIcon.Visible ? 52 : 16;
+            int textWidth = Math.Max(120, w - left - BW * 3 - 12);
+            _lblTitle.Left = left;
+            _lblTitle.Width = textWidth;
+            _lblSubtitle.Left = left;
+            _lblSubtitle.Width = textWidth;
+        }
+
+        /// <summary>
+        /// 菜单栏按下：双击切换最大化/还原，单击发 WM_NCLBUTTONDOWN 交系统拖动
+        /// （比自己算鼠标位移平滑，且自动处理高 DPI/多屏）。
+        /// </summary>
+        private void TitleBar_MouseDown(object sender, MouseEventArgs e)
+        {
+            if (e.Button != MouseButtons.Left) return;
+            if (e.Clicks == 2) { ToggleMaximize(); return; }
+            if (_isMax) return;   // 最大化时不允许拖动（双击可还原）
+            try
+            {
+                ReleaseCapture();
+                SendMessage(Handle, WM_NCLBUTTONDOWN, (IntPtr)HTCAPTION, IntPtr.Zero);
+            }
+            catch (Exception) { /* 极端情况下（句柄已销毁）忽略，不影响窗口使用 */ }
+        }
+
+        /// <summary>
+        /// 最大化 / 还原。无边框窗体不用 WindowState.Maximized（会盖住任务栏），
+        /// 直接用"当前屏幕工作区"当窗口 Bounds：任务栏/多显示器都安全。
+        /// </summary>
+        private void ToggleMaximize()
+        {
+            if (_isMax)
+            {
+                Bounds = _restoreBounds;
+                _isMax = false;
+            }
+            else
+            {
+                _restoreBounds = Bounds;
+                Bounds = Screen.FromControl(this).WorkingArea;
+                _isMax = true;
+            }
+            _btnMax.Kind = _isMax ? TitleBarButton.Glyph.Restore : TitleBarButton.Glyph.Maximize;
+            _btnMax.AccessibleName = I18n.T(_isMax ? "还原" : "最大化", _isMax ? "Restore" : "Maximize");
+            _btnMax.Invalidate();
+            LayoutTitleBar();
+        }
+
+        /// <summary>底部「关闭」按钮靠右 + 分割位置按比例（Shown 后再算：构造时尺寸还不是最终值）。</summary>
+        private void LayoutBottom()
+        {
+            _btnClose.Location = new Point(_bottomPanel.ClientSize.Width - _btnClose.Width - 12, 8);
+            // 分割位置：件级 55%、明细 45%。窗口最小高度已限 560，这里再钳制一次防越界抛异常。
+            try
+            {
+                int h = _split.Height;
+                int want = (int)(h * 0.55);
+                int min = _split.Panel1MinSize;
+                int max = h - _split.Panel2MinSize;
+                if (max > min) _split.SplitterDistance = Math.Max(min, Math.Min(max, want));
+            }
+            catch (Exception) { /* 布局极端尺寸下忽略：保持默认分割 */ }
+        }
+
+        /// <summary>统一表格样式工厂（只读、整行选择、斑马纹由主题适配处理）。</summary>
+        private static DataGridView MakeGrid()
+        {
+            return new DataGridView
+            {
+                Dock = DockStyle.Fill,
+                ReadOnly = true,
+                AllowUserToAddRows = false,
+                AllowUserToDeleteRows = false,
+                AllowUserToResizeRows = false,
+                RowHeadersVisible = false,
+                AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill,
+                SelectionMode = DataGridViewSelectionMode.FullRowSelect,
+                MultiSelect = false,
+                BorderStyle = BorderStyle.None,
+                BackgroundColor = AppTheme.Surface,
+                EnableHeadersVisualStyles = false,
+                // 数据多时右侧必须能上下滑动：显式声明滚动条策略（默认也是 Both，
+                // 但这里写明防以后有人误设 None；具体每张表再按需覆盖）
+                ScrollBars = ScrollBars.Both
+            };
+        }
+
+        /// <summary>建一个填充宽度的文本列（固定宽度列用 FillWeight 近似）。</summary>
+        private static DataGridViewTextBoxColumn TextCol(string header, int weight)
+        {
+            return new DataGridViewTextBoxColumn
+            {
+                HeaderText = header,
+                FillWeight = weight,
+                SortMode = DataGridViewColumnSortMode.NotSortable
+            };
+        }
+
+        /// <summary>按当前语言刷新界面文本（V2.15.0 国际化约定：新增界面文本一律双语）。</summary>
+        private void ApplyLanguage()
+        {
+            Text = I18n.T("本地数据报表", "Local Data Report");
+            _lblTitle.Text = I18n.T("本地数据报表", "Local Data Report");
+            _lblSubtitle.Text = I18n.T(
+                "按件记录 SN、上下相机结果与每个点位明细（数据来自本机 SQLite，不参与生产流程）",
+                "Per-piece SN, upper/lower camera results and every station detail (local SQLite, not part of production flow)");
+            _btnQuery.Text = I18n.T("查询", "Query");
+            _btnExport.Text = I18n.T("导出 Excel", "Export Excel");
+            _btnClose.Text = I18n.T("关闭", "Close");
+            _btnMin.AccessibleName = I18n.T("最小化", "Minimize");
+            _btnMax.AccessibleName = I18n.T(_isMax ? "还原" : "最大化", _isMax ? "Restore" : "Maximize");
+            _btnCloseBar.AccessibleName = I18n.T("关闭", "Close");
+            _lblStatus.Text = I18n.T(
+                "提示：选中件级行查看点位明细；双击明细行打开图片。",
+                "Tip: select a piece row to see station details; double-click a station row to open its image.");
+            _gridPieces.Columns[0].HeaderText = I18n.T("时间", "Time");
+            _gridPieces.Columns[1].HeaderText = I18n.T("SN", "SN");
+            _gridPieces.Columns[2].HeaderText = I18n.T("型号", "Model");
+            _gridPieces.Columns[3].HeaderText = I18n.T("上相机", "Upper");
+            _gridPieces.Columns[4].HeaderText = I18n.T("下相机", "Lower");
+            _gridPieces.Columns[5].HeaderText = I18n.T("总结果", "Total");
+            _gridPieces.Columns[6].HeaderText = I18n.T("点位数", "Stations");
+            _gridPieces.Columns[8].HeaderText = "NG";
+            _gridPieces.Columns[9].HeaderText = I18n.T("耗时(ms)", "Duration(ms)");
+            _gridStations.Columns[0].HeaderText = I18n.T("相机", "Camera");
+            _gridStations.Columns[1].HeaderText = I18n.T("点位", "Station");
+            _gridStations.Columns[2].HeaderText = I18n.T("程序", "Program");
+            _gridStations.Columns[3].HeaderText = I18n.T("结果", "Result");
+            _gridStations.Columns[4].HeaderText = I18n.T("耗时(ms)", "Duration(ms)");
+            _gridStations.Columns[5].HeaderText = I18n.T("图片路径", "Image path");
+            _gridStations.Columns[6].HeaderText = I18n.T("时间", "Time");
+        }
+
+        /// <summary>按当前主题上色（模态期间主题不变，打开瞬间上色即可，无需订阅 ThemeChanged）。</summary>
+        private void ApplyTheme()
+        {
+            AppTheme.ApplyTo(this);
+            // 无边框窗体的 1px 外框：Padding 区域透出窗体 BackColor，用主题边框色画轮廓
+            BackColor = AppTheme.Border;
+            // 菜单栏是语义色（品牌蓝），递归上色会跳过语义色，这里再兜底设一次
+            _titleBar.BackColor = AppTheme.PrimaryBlue;
+            _lblTitle.ForeColor = Color.White;
+            _lblSubtitle.ForeColor = Color.FromArgb(228, 243, 255);
+            _btnMin.BackColor = AppTheme.PrimaryBlue;
+            _btnMax.BackColor = AppTheme.PrimaryBlue;
+            _btnCloseBar.BackColor = AppTheme.PrimaryBlue;
+            AppTheme.ApplyGridTheme(_gridPieces);
+            AppTheme.ApplyGridTheme(_gridStations);
+        }
+
+        // ==================================================================
+        // 查询
+        // ==================================================================
+
+        /// <summary>
+        /// 执行查询：后台线程读库 → BeginInvoke 回 UI 填表。
+        /// 起止时间按"到分钟"处理（结束时间取该分钟末尾，避免选了 12:30 漏掉 12:30:15 的记录）。
+        /// </summary>
+        private void DoQuery()
+        {
+            if (_report == null || !_report.IsReady)
+            {
+                _lastCapped = false;
+                _lblStatus.Text = I18n.T("本地数据报表未启用或数据库不可用（见 report 配置与 Logs 日志）。",
+                    "Report is disabled or the database is unavailable (see report config and logs).");
+                _pieces = new List<PieceReportRow>();
+                _stations = new List<StationReportRow>();
+                FillPieceGrid();
+                FillStationGrid();
+                return;
+            }
+
+            DateTime from = _dtpFrom.Value;
+            DateTime to = _dtpTo.Value.AddMinutes(1).AddMilliseconds(-1);
+            string kw = _txtSn.Text;
+            int seq = ++_querySeq;
+            int maxRows = _report.MaxRows;   // 显示上限唯一来源（report.maxRows，已归一化）
+            _lblStatus.Text = I18n.T("查询中…", "Querying...");
+            _btnQuery.Enabled = false;
+
+            // UI 线程禁止同步查库：Task.Run 后台读，完成后回 UI 线程（项目红线）。
+            Task.Run(() =>
+            {
+                List<PieceReportRow> rows;
+                try
+                {
+                    rows = _report.QueryPieces(from, to, kw, maxRows);
+                }
+                catch (Exception ex)
+                {
+                    rows = null;
+                    LogHelper.Warn("报表查询失败：" + ex.Message);
+                }
+                if (IsDisposed || !IsHandleCreated) return;
+                try
+                {
+                    BeginInvoke((Action)(() =>
+                    {
+                        if (IsDisposed || seq != _querySeq) return;   // 只认最新一次查询
+                        _btnQuery.Enabled = true;
+                        if (rows == null)
+                        {
+                            _lastCapped = false;
+                            _lblStatus.Text = I18n.T("查询失败（详见日志）。", "Query failed (see logs).");
+                            return;
+                        }
+                        _pieces = rows;
+                        // 达到上限 = 库里可能还有更早的件没显示（SQL 只取前 N 条，无法知道确切总数）。
+                        // 不能只按"count == max"就断言还有更多，但必须按"可能还有"提示，宁可多提示一次。
+                        _lastCapped = rows.Count >= maxRows;
+                        FillPieceGrid();
+                        // 有结果自动选中第一行，立刻带出点位明细（少一次点击）
+                        if (_gridPieces.Rows.Count > 0)
+                            _gridPieces.Rows[0].Selected = true;
+                        if (_gridPieces.Rows.Count == 0)
+                            FillStationGrid();
+                        _lblStatus.Text = _lastCapped
+                            ? string.Format(
+                                I18n.T("共 {0} 件（已达显示上限，请缩小时间范围或按 SN 查询）；库：{1}",
+                                    "Total {0} piece(s) (display limit reached; narrow the time range or search by SN); db: {1}"),
+                                rows.Count, _report.DbFilePath)
+                            : string.Format(
+                                I18n.T("共 {0} 件；库：{1}", "Total {0} piece(s); db: {1}"),
+                                rows.Count, _report.DbFilePath);
+                    }));
+                }
+                catch (Exception) { /* 窗口已关闭：忽略 */ }
+            });
+        }
+
+        /// <summary>把件级列表填进表格（结果列用文字，颜色用语义色：OK 绿 / NG 红）。</summary>
+        private void FillPieceGrid()
+        {
+            _gridPieces.Rows.Clear();
+            foreach (var p in _pieces)
+            {
+                int idx = _gridPieces.Rows.Add(
+                    p.StartedAt, p.Sn, p.Model,
+                    ResultText(p.UpperResult), ResultText(p.LowerResult), ResultText(p.TotalResult),
+                    p.StationCount, p.OkCount, p.NgCount, p.DurationMs);
+                ColorizeResultCell(_gridPieces.Rows[idx].Cells[3], p.UpperResult);
+                ColorizeResultCell(_gridPieces.Rows[idx].Cells[4], p.LowerResult);
+                ColorizeResultCell(_gridPieces.Rows[idx].Cells[5], p.TotalResult);
+            }
+            if (_pieces.Count == 0) FillStationGrid();
+        }
+
+        /// <summary>把点位明细填进表格（选中件变化时调用；结果列同样 OK 绿 / NG 红）。</summary>
+        private void FillStationGrid()
+        {
+            _gridStations.Rows.Clear();
+            foreach (var st in _stations)
+            {
+                int idx = _gridStations.Rows.Add(
+                    st.CameraName, st.StationNo,
+                    st.ProgramNo >= 0 ? "P" + st.ProgramNo.ToString("D3") : I18n.T("不切换", "No change"),
+                    ResultText(st.Result), st.DurationMs,
+                    st.ImagePath, st.CreatedAt);
+                ColorizeResultCell(_gridStations.Rows[idx].Cells[3], st.Result);
+            }
+        }
+
+        /// <summary>结果编码 → 显示文字（0=无/未出、1=OK、2=NG，与 PLC/MES 编码一致）。</summary>
+        private static string ResultText(int code)
+        {
+            if (code == 1) return "OK";
+            if (code == 2) return "NG";
+            return "-";
+        }
+
+        /// <summary>结果单元格语义色：1=绿、2=红、其他=默认前景（现场 OK 绿 / NG 红约定，V2.16.2 语义色保留）。</summary>
+        private static void ColorizeResultCell(DataGridViewCell cell, int code)
+        {
+            if (cell == null) return;
+            if (code == 1) cell.Style.ForeColor = Color.FromArgb(39, 174, 96);
+            else if (code == 2) cell.Style.ForeColor = Color.FromArgb(231, 76, 60);
+        }
+
+        /// <summary>选中件级行 → 后台查该件的点位明细 → 回 UI 填表。</summary>
+        private void OnPieceSelectionChanged()
+        {
+            if (_gridPieces.SelectedRows.Count == 0) return;
+            int rowIndex = _gridPieces.SelectedRows[0].Index;
+            if (rowIndex < 0 || rowIndex >= _pieces.Count) return;
+            long pieceId = _pieces[rowIndex].Id;
+            int seq = _querySeq;
+
+            Task.Run(() =>
+            {
+                List<StationReportRow> rows;
+                try { rows = _report.QueryStations(pieceId); }
+                catch (Exception ex)
+                {
+                    rows = new List<StationReportRow>();
+                    LogHelper.Warn("报表点位明细查询失败：" + ex.Message);
+                }
+                if (IsDisposed || !IsHandleCreated) return;
+                try
+                {
+                    BeginInvoke((Action)(() =>
+                    {
+                        if (IsDisposed || seq != _querySeq) return;   // 期间换了查询：丢弃旧明细
+                        // 还要校验"当前选中的仍是这一件"：连点多行时后台查询先后不定，
+                        // 慢的那次回来不能把新选中行的明细覆盖掉（现场最容易看错数据的地方）。
+                        if (_gridPieces.SelectedRows.Count == 0) return;
+                        int now = _gridPieces.SelectedRows[0].Index;
+                        if (now < 0 || now >= _pieces.Count || _pieces[now].Id != pieceId) return;
+                        _stations = rows ?? new List<StationReportRow>();
+                        FillStationGrid();
+                    }));
+                }
+                catch (Exception) { /* 窗口已关闭：忽略 */ }
+            });
+        }
+
+        // ==================================================================
+        // 导出 Excel / 打开图片
+        // ==================================================================
+
+        /// <summary>
+        /// 导出当前查询结果成 Excel 工作簿（.xlsx，两张表：件级 + 点位明细）。
+        /// V2.18.3 按用户要求由 CSV 改为真正的 Excel 文件（带表头加粗/灰底/冻结首行/列宽），
+        /// 生成器用零依赖的 <see cref="SimpleXlsxWriter"/>（纯 OOXML + System.IO.Compression）。
+        /// 只导出"当前查询条件命中的件"及其明细——所见即所得，避免误导出全库。
+        /// </summary>
+        private void DoExport()
+        {
+            if (_pieces == null || _pieces.Count == 0)
+            {
+                MessageBox.Show(this, I18n.T("当前没有可导出的数据，请先查询。", "No data to export. Please query first."),
+                    Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            if (_report == null || !_report.IsReady) return;
+
+            using (var dlg = new SaveFileDialog())
+            {
+                dlg.Filter = I18n.T("Excel 工作簿 (*.xlsx)|*.xlsx", "Excel workbook (*.xlsx)|*.xlsx");
+                dlg.FileName = I18n.T("IrisVision检测报表_", "IrisVision_Report_")
+                               + DateTime.Now.ToString("yyyyMMdd_HHmmss") + ".xlsx";
+                dlg.OverwritePrompt = true;
+                if (dlg.ShowDialog(this) != DialogResult.OK) return;
+
+                string path = dlg.FileName;
+                var pieces = _pieces.ToList();
+                _lblStatus.Text = I18n.T("正在导出…", "Exporting...");
+                _btnExport.Enabled = false;
+
+                // 后台导出（明细可能上千行，别卡 UI）；完成后提示路径。
+                Task.Run(() =>
+                {
+                    string err = null;
+                    try
+                    {
+                        // 先把"件级行 + 该件全部点位明细"整理成两张表的数据（查询也在后台线程做，
+                        // 每件一次短连接；件数上限 = report.maxRows，最坏几万次查询，只在导出时发生，可接受）。
+                        var pieceRows = new List<object[]>();
+                        var stationRows = new List<object[]>();
+                        foreach (var p in pieces)
+                        {
+                            pieceRows.Add(new object[]
+                            {
+                                p.StartedAt, p.FinishedAt, p.Sn, p.Model,
+                                ResultText(p.UpperResult), ResultText(p.LowerResult), ResultText(p.TotalResult),
+                                p.StationCount, p.OkCount, p.NgCount, p.DurationMs
+                            });
+
+                            List<StationReportRow> details;
+                            try { details = _report.QueryStations(p.Id); }
+                            catch (Exception ex)
+                            {
+                                details = new List<StationReportRow>();
+                                LogHelper.Warn("导出：查询点位明细失败（件 " + p.Sn + "）：" + ex.Message);
+                            }
+                            foreach (var st in details)
+                            {
+                                stationRows.Add(new object[]
+                                {
+                                    p.StartedAt, p.Sn, st.CameraName, st.StationNo,
+                                    st.ProgramNo >= 0 ? "P" + st.ProgramNo.ToString("D3") : "",
+                                    ResultText(st.Result), st.DurationMs, st.ImagePath, st.CreatedAt
+                                });
+                            }
+                        }
+
+                        var sheets = new List<XlsxSheet>
+                        {
+                            new XlsxSheet
+                            {
+                                Name = I18n.T("件级", "Pieces"),
+                                Headers = new[]
+                                {
+                                    I18n.T("开始时间", "Started"), I18n.T("完成时间", "Finished"),
+                                    "SN", I18n.T("型号", "Model"),
+                                    I18n.T("上相机", "Upper"), I18n.T("下相机", "Lower"),
+                                    I18n.T("总结果", "Total"), I18n.T("点位数", "Stations"),
+                                    "OK", "NG", I18n.T("耗时(ms)", "Duration(ms)")
+                                },
+                                Rows = pieceRows,
+                                ColumnWidths = new[] { 21, 21, 22, 10, 9, 9, 9, 8, 7, 7, 10 }
+                            },
+                            new XlsxSheet
+                            {
+                                Name = I18n.T("点位明细", "Stations"),
+                                Headers = new[]
+                                {
+                                    I18n.T("件开始时间", "PieceStarted"), "SN",
+                                    I18n.T("相机", "Camera"), I18n.T("点位", "Station"),
+                                    I18n.T("程序", "Program"), I18n.T("结果", "Result"),
+                                    I18n.T("耗时(ms)", "Duration(ms)"), I18n.T("图片路径", "Image path"),
+                                    I18n.T("时间", "Time")
+                                },
+                                Rows = stationRows,
+                                ColumnWidths = new[] { 21, 22, 12, 8, 8, 9, 10, 55, 21 }
+                            }
+                        };
+                        SimpleXlsxWriter.Write(path, sheets);
+                    }
+                    catch (Exception ex)
+                    {
+                        err = ex.Message;
+                        LogHelper.Warn("报表导出失败：" + ex.Message);
+                    }
+                    if (IsDisposed || !IsHandleCreated) return;
+                    try
+                    {
+                        BeginInvoke((Action)(() =>
+                        {
+                            if (IsDisposed) return;
+                            _btnExport.Enabled = true;
+                            if (err != null)
+                            {
+                                _lblStatus.Text = I18n.T("导出失败：", "Export failed: ") + err;
+                                MessageBox.Show(this, I18n.T("导出失败：", "Export failed: ") + err,
+                                    Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                            }
+                            else
+                            {
+                                // 导出"所见即所得"：就是当前表格里的这批件。达到显示上限时必须说清
+                                // "仅导出当前 N 件"，否则现场会误以为 Excel 里有全部历史数据。
+                                string doneMsg = _lastCapped
+                                    ? string.Format(
+                                        I18n.T("导出完成（仅当前 {0} 件，已达显示上限）：{1}",
+                                            "Export finished (only the current {0} piece(s); display limit reached): {1}"),
+                                        pieces.Count, path)
+                                    : I18n.T("导出完成：", "Export finished: ") + path;
+                                _lblStatus.Text = _lastCapped
+                                    ? string.Format(I18n.T("已导出当前 {0} 件（已达显示上限）：{1}",
+                                        "Exported current {0} piece(s) (display limit reached): {1}"), pieces.Count, path)
+                                    : I18n.T("已导出：", "Exported: ") + path;
+                                MessageBox.Show(this, doneMsg, Text,
+                                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+                            }
+                        }));
+                    }
+                    catch (Exception) { }
+                });
+            }
+        }
+
+        /// <summary>双击点位明细行：用系统默认程序打开归档图片（文件不存在则提示，绝不抛异常）。</summary>
+        private void OnStationDoubleClick(int rowIndex)
+        {
+            if (rowIndex < 0 || rowIndex >= _stations.Count) return;
+            string path = _stations[rowIndex].ImagePath;
+            if (string.IsNullOrWhiteSpace(path))
+            {
+                _lblStatus.Text = I18n.T("该点位没有归档图片（取图失败或已被清理）。", "No archived image for this station.");
+                return;
+            }
+            try
+            {
+                if (!File.Exists(path))
+                {
+                    _lblStatus.Text = I18n.T("图片不存在（可能已被存图清理删除）：", "Image not found (may be cleaned up): ") + path;
+                    return;
+                }
+                System.Diagnostics.Process.Start("explorer.exe", "/select,\"" + path + "\"");
+            }
+            catch (Exception ex)
+            {
+                _lblStatus.Text = I18n.T("打开图片失败：", "Open image failed: ") + ex.Message;
+            }
+        }
+
+        /// <summary>释放菜单栏图标位图（Icon 本身是 AppIcon 的进程缓存单例，不能释放）。</summary>
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                try { _titleIconImage?.Dispose(); }
+                catch (Exception) { }
+                _titleIconImage = null;
+            }
+            base.Dispose(disposing);
+        }
+
+        /// <summary>
+        /// 菜单栏自绘按钮（V2.18.3）：画"最小化 / 最大化 / 还原 / 关闭"符号，
+        /// 悬停变亮、按下更深；关闭按钮悬停变红（与 Windows 标题栏一致的视觉反馈）。
+        /// 用 Control 自绘而不是贴字符图标，避免依赖系统字体（工控机字体缺字会显示方块）。
+        /// </summary>
+        private sealed class TitleBarButton : Button
+        {
+            public enum Glyph { Minimize, Maximize, Restore, Close }
+
+            /// <summary>当前画的符号（最大化/还原状态切换时由外部改并 Invalidate）。</summary>
+            public Glyph Kind { get; set; }
+
+            /// <summary>悬停背景色（关闭按钮用红色，其余用亮一档的蓝）。</summary>
+            public Color HoverBackColor { get; set; } = Color.FromArgb(72, 172, 232);
+
+            /// <summary>按下背景色。</summary>
+            public Color PressBackColor { get; set; } = Color.FromArgb(40, 132, 190);
+
+            /// <summary>符号颜色（白）。</summary>
+            public Color GlyphColor { get; set; } = Color.White;
+
+            private bool _hover;
+            private bool _pressed;
+
+            public TitleBarButton()
+            {
+                SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint
+                         | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+                FlatStyle = FlatStyle.Flat;
+                FlatAppearance.BorderSize = 0;
+                TabStop = false;
+                Cursor = Cursors.Hand;
+                BackColor = AppTheme.PrimaryBlue;
+            }
+
+            protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
+            protected override void OnMouseLeave(EventArgs e) { _hover = false; _pressed = false; Invalidate(); base.OnMouseLeave(e); }
+            protected override void OnMouseDown(MouseEventArgs e)
+            {
+                if (e.Button == MouseButtons.Left) { _pressed = true; Invalidate(); }
+                base.OnMouseDown(e);
+            }
+            protected override void OnMouseUp(MouseEventArgs e) { _pressed = false; Invalidate(); base.OnMouseUp(e); }
+
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                var g = e.Graphics;
+                Color back = _pressed ? PressBackColor : (_hover ? HoverBackColor : BackColor);
+                using (var b = new SolidBrush(back)) g.FillRectangle(b, ClientRectangle);
+
+                int cx = ClientSize.Width / 2;
+                int cy = ClientSize.Height / 2;
+                using (var pen = new Pen(GlyphColor, 1.5f))
+                {
+                    switch (Kind)
+                    {
+                        case Glyph.Minimize:
+                            g.DrawLine(pen, cx - 5, cy, cx + 5, cy);
+                            break;
+                        case Glyph.Maximize:
+                            g.DrawRectangle(pen, cx - 5, cy - 5, 10, 10);
+                            break;
+                        case Glyph.Restore:
+                            // 两个错开的方框：前框实线、后框只画露出的三条边（Windows 还原图标样子）
+                            g.DrawRectangle(pen, cx - 4, cy - 4, 8, 8);
+                            g.DrawLine(pen, cx - 2, cy - 4, cx - 2, cy - 7);
+                            g.DrawLine(pen, cx - 2, cy - 7, cx + 6, cy - 7);
+                            g.DrawLine(pen, cx + 6, cy - 7, cx + 6, cy + 1);
+                            break;
+                        case Glyph.Close:
+                            g.DrawLine(pen, cx - 5, cy - 5, cx + 5, cy + 5);
+                            g.DrawLine(pen, cx + 5, cy - 5, cx - 5, cy + 5);
+                            break;
+                    }
+                }
+            }
+        }
+    }
+}

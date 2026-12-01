@@ -58,6 +58,9 @@
     <Reference Include="System.Net.Http" />
     <!-- 软件授权（V2.17.0）：读 CPU 序列号走 WMI（System.Management，框架自带程序集，离线可编译） -->
     <Reference Include="System.Management" />
+    <!-- 报表导出 Excel（V2.18.3）：SimpleXlsxWriter 用 ZipArchive 写 OOXML 包，
+         System.IO.Compression 是框架自带程序集（无需拷 dll，离线可编译） -->
+    <Reference Include="System.IO.Compression" />
     <!-- 本地引用的第三方库（libs 目录，离线可编译；版本以 packages.config 为准） -->
     <Reference Include="Newtonsoft.Json">
       <HintPath>libs\Newtonsoft.Json.dll</HintPath>
@@ -67,11 +70,29 @@
       <HintPath>libs\NModbus.dll</HintPath>
       <!-- NuGet: NModbus 3.0.83（git 2023 fork，命名空间 NModbus，工厂方法 CreateMaster） -->
     </Reference>
-    <!-- S7-300 中转（V2.18.0）：西门子 S7 协议，写 DB1 给 MES 读；libs 离线引用（同 NModbus 策略） -->
-    <Reference Include="S7.Net">
-      <HintPath>libs\S7.Net.dll</HintPath>
-      <!-- NuGet: S7netplus 0.12.0（net452 目标，无外部依赖，离线可编译） -->
+    <!-- S7-300 中转（V2.18.2 起改用 HSL）：西门子 S7 协议走 HslCommunication
+         （与 ThirdParty/kaleidoscope 库同一份 dll，HintPath 直指库内 libs，离线可编译；
+          授权码走 exe 同目录 hsl.dat，由 Kaleidoscope.Utils.HslAuthorization 统一加载）。
+         注意：submodule 必须先初始化（git submodule update 加 init 参数），否则本 HintPath 找不到文件。 -->
+    <Reference Include="HslCommunication">
+      <HintPath>..\ThirdParty\kaleidoscope\Kaleidoscope\libs\HslCommunication.dll</HintPath>
+      <!-- HSL 12.6.0.0（商用授权；库内已集成同版本，零 NuGet restore） -->
     </Reference>
+    <!-- 本地数据报表（V2.18.2）：SQLite 存储，直接复用 Kaleidoscope.Stores.KxSqliteStore
+         的写线程封装；业务代码只写 SQL 与表结构。与库内同一份 dll（HintPath 直指库内 libs）。 -->
+    <Reference Include="System.Data.SQLite">
+      <HintPath>..\ThirdParty\kaleidoscope\Kaleidoscope\libs\System.Data.SQLite.dll</HintPath>
+      <!-- System.Data.SQLite 1.0.119（native 依赖 SQLite.Interop.dll，见 libs\x64\x86） -->
+    </Reference>
+  </ItemGroup>
+  <!-- 复用的通用通讯/存储库（git submodule：ThirdParty/kaleidoscope）：
+       本工程只使用其中的 Stores.KxSqliteStore（本地报表存储底座）与
+       Utils.HslAuthorization（HSL 商业授权统一注册），业务逻辑全部留在本工程。 -->
+  <ItemGroup>
+    <ProjectReference Include="..\ThirdParty\kaleidoscope\Kaleidoscope\Kaleidoscope.csproj">
+      <Project>{11111111-2222-3333-4444-555555555555}</Project>
+      <Name>Kaleidoscope</Name>
+    </ProjectReference>
   </ItemGroup>
   <ItemGroup>
     <Compile Include="Program.cs" />
@@ -148,6 +169,13 @@
     <Compile Include="Views\S7RelayConfigForm.Designer.cs">
       <DependentUpon>S7RelayConfigForm.cs</DependentUpon>
     </Compile>
+    <!-- ReportForm：本地数据报表窗口（V2.18.2，按件+点位查 SQLite；单文件代码式布局，无 Designer）
+         V2.18.3：无边框 + 自定义菜单栏（拖动/最大化/关闭）、导出 Excel -->
+    <Compile Include="Views\ReportForm.cs">
+      <SubType>Form</SubType>
+    </Compile>
+    <!-- SimpleXlsxWriter：零依赖极简 XLSX 生成器（V2.18.3，报表导出 Excel 用） -->
+    <Compile Include="Utils\SimpleXlsxWriter.cs" />
     <Compile Include="Controls\CameraDisplayControl.cs">
       <SubType>UserControl</SubType>
     </Compile>
@@ -165,10 +193,13 @@
     <Compile Include="Services\MesService.cs" />
     <!-- S7-300 / MES 中转（V2.18.0）：SN/判定/心跳按固定偏移写进 S7-300 的 DB1，MES 只读 DB1 -->
     <Compile Include="Services\S7RelayService.cs" />
+    <!-- 本地数据报表（V2.18.2）：件级 + 点位级记录进 SQLite，复用 Kaleidoscope.Stores.KxSqliteStore -->
+    <Compile Include="Services\ReportService.cs" />
     <Compile Include="Services\ConnectionMonitor.cs" />
-    <!-- 软件授权（V2.17.0，与 AgingTestSystem/HJVision 同源同口径，同一套激活工具/脚本通用） -->
-    <Compile Include="Services\SoftwareActivation.cs" />
-    <!-- 软件授权窗（V2.17.0，原生 WinForms，外观对齐 LoginForm；业务分部 + Designer 分部） -->
+    <!-- 软件授权（V2.17.0 引入；V2.18.4 换 ECDsa 体系）：产品身份/指纹预热/状态刷新/双语文案
+         统一封装，算法与状态机在 ThirdParty/kaleidoscope 的 Kaleidoscope.Security.LicenseGate -->
+    <Compile Include="Utils\LicenseRuntime.cs" />
+    <!-- 软件授权窗（V2.17.0 引入；V2.18.4 接 ECDsa 体系，原生 WinForms，外观对齐 LoginForm） -->
     <Compile Include="Views\ActivationForm.cs">
       <SubType>Form</SubType>
     </Compile>
@@ -191,6 +222,24 @@
          只做 None（进方案管理器可见），不复制到输出目录（图标已打进 exe 本体）。 -->
     <None Include="Resources\app.ico" />
     <None Include="Resources\app.png" />
+    <!-- HSL 商业授权文件（V2.18.2 起 S7 通讯改用 HSL）：不入 git（见 .gitignore），
+         构建时从 Resources 拷到 exe 同目录。HSL 运行时从 exe 同目录读它；
+         文件缺失时 Condition 跳过（构建不报错），程序按未授权版受限流运行、不阻断通讯。 -->
+    <None Include="Resources\hsl.dat" Condition="Exists('Resources\hsl.dat')">
+      <Link>hsl.dat</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <!-- SQLite native interop（本地数据报表用）：System.Data.SQLite 是混合模式程序集，
+         运行时要按进程位数从 exe 目录的 x64/x86 子目录加载 SQLite.Interop.dll，
+         缺了会报"找不到 SQLite.Interop.dll / 无法加载 DLL"。两个都拷（AnyCPU 兼容 32/64 位）。 -->
+    <None Include="..\ThirdParty\kaleidoscope\Kaleidoscope\libs\x64\SQLite.Interop.dll">
+      <Link>x64\SQLite.Interop.dll</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Include="..\ThirdParty\kaleidoscope\Kaleidoscope\libs\x86\SQLite.Interop.dll">
+      <Link>x86\SQLite.Interop.dll</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
   </ItemGroup>
   <ItemGroup>
     <EmbeddedResource Include="Views\DeveloperModeForm.resx">

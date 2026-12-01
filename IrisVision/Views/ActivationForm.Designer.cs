@@ -29,10 +29,10 @@ namespace IrisVision.Views
         /// ┌────────────────────────────────────┐
         /// │ pnlHeader 蓝横幅48 "软件授权"       │ lblBanner 白色粗体居中
         /// ├────────────────────────────────────┤
-        /// │ lblStatus "激活状态: …"            │ Row0 状态行
-        /// │ 设备ID:[txtDeviceId 只读]          │ Row1 设备ID（本机 CPU 号）
-        /// │ 设备码:[txtDeviceCode 只读]        │ Row2 设备码（报给厂商算激活码）
-        /// │ 激活码:[txtActivationCode 可输]    │ Row3 激活码（厂商给的码，输完点激活）
+        /// │ lblStatus "激活状态: …"            │ Row0 状态行（永久/试用剩余/过期/未激活/指纹不符）
+        /// │ 设备ID:[txtDeviceId 只读]          │ Row1 设备指纹（四因子 8hex，V2.18.4 起）
+        /// │ 设备码:[txtDeviceCode 只读]        │ Row2 设备码 IRIS-XXXXXXXX-XXXXXXXX-XXXX（报厂商签码）
+        /// │ 激活码:[txtActivationCode 可输]    │ Row3 激活码（厂商签发工具给出的码，输完点激活）
         /// │ lblHint 填法小字说明               │ Row4 灰色小字
         /// │        [btnActivate激活][btnClose] │ Row5 蓝主按钮 + 白次按钮
         /// └────────────────────────────────────┘
@@ -126,7 +126,8 @@ namespace IrisVision.Views
             this.lblDeviceId.Text = "设备ID:";
             //
             // txtDeviceId
-            // 设备ID 只读框：本机 CPU 序列号，打开自动回填，Tab 跳过（TabStop=false）
+            // 设备ID 只读框：本机四因子指纹（MachineGuid+主板+磁盘+CPU 取 SHA256 前 8 hex，
+            // V2.18.4 起取代旧"CPU 序列号"口径），打开自动回填，Tab 跳过（TabStop=false）
             //
             this.txtDeviceId.Font = new System.Drawing.Font("Microsoft YaHei", 10F);
             this.txtDeviceId.Location = new System.Drawing.Point(112, 46);
@@ -148,7 +149,8 @@ namespace IrisVision.Views
             this.lblDeviceCode.Text = "设备码:";
             //
             // txtDeviceCode
-            // 设备码只读框：把这个码报给厂商，厂商用《获取激活码》工具算出激活码
+            // 设备码只读框：IRIS-<指纹8hex>-<挑战8hex>-<校验4hex>；报给厂商，
+            // 厂商用 kaleidoscope 的 Tools/LicenseIssuer 签出激活码（V2.18.4 起 ECDsa 体系）
             //
             this.txtDeviceCode.Font = new System.Drawing.Font("Microsoft YaHei", 10F);
             this.txtDeviceCode.Location = new System.Drawing.Point(112, 82);
@@ -187,7 +189,7 @@ namespace IrisVision.Views
             this.lblHint.Name = "lblHint";
             this.lblHint.Size = new System.Drawing.Size(348, 36);
             this.lblHint.TabIndex = 6;
-            this.lblHint.Text = "把设备码报给厂商换激活码，粘到上面点激活。";
+            this.lblHint.Text = "把设备码报给厂商换激活码，粘贴到上面点激活。设备码在本机 30 天内有效。";
             //
             // btnActivate
             // 蓝色主按钮"激活"：回车触发（Form.AcceptButton），逻辑在 BtnActivate_Click

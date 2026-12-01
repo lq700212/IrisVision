@@ -129,6 +129,16 @@ namespace IrisVision.Utils
             // 每轮都判超时（等于每拍都发一条，Aggregate 语义失效）。
             if (cfg.S7Relay.AggregateIdleMs < 500) cfg.S7Relay.AggregateIdleMs = 3000;
 
+            // V2.18.2：本地数据报表配置兜底——report 段缺失 / 手改成 null 时 new 默认实例；
+            // 库路径空白回落默认（相对 exe 目录），保留天数负数归 0（0=永不清理）。
+            // V2.18.4：显示上限 maxRows 归一化——0/负数回默认 5000、超硬顶钳 50000，
+            // 防手改 json 后"查不出数据"或"一次拉几十万行卡死界面"（ReportService 内部再兜一层）。
+            // 报表只是排查辅助，配置脏值不能让它把主流程带崩。
+            if (cfg.Report == null) cfg.Report = new Models.ReportConfig();
+            if (string.IsNullOrWhiteSpace(cfg.Report.DbPath)) cfg.Report.DbPath = "Config/report.db";
+            if (cfg.Report.KeepDays < 0) cfg.Report.KeepDays = 0;
+            cfg.Report.MaxRows = Services.ReportService.NormalizeMaxRows(cfg.Report.MaxRows);
+
             // V2.13.4：相机配置升级——补 CameraId（旧配置无此字段=0 → 按行序）与 PLC 通道地址
             // （旧配置 plcRequestAddress=0 曾是"按相机序号自动"，V2.13.4 起改为显式配置，这里把
             // 前两台按现场默认补齐 2/3、5/6，保证旧配置文件升级后相机仍参与轮询，行为不变）
