@@ -1,5 +1,78 @@
 # 版本改动记录
 
+## V2.18.5（2026-12-01）S7/MES 整件判定改"应检点位集合"结算 + 待发送队列 + 手动结算
+
+> 本次解决一个现场真问题：**MES 到底什么时候该收到本件的最终判定**。
+> V2.18.1 的 Aggregate 是"数已报点位数 + 3 秒空闲就结算"，遇到现场暂停（打手动 / 光栅被挡）
+> 会把"只拍了前几个点位"的结果提前发给 MES，而后恢复拍摄的剩余点位再也改不了结论。
+> 现在改为**上位机按"应检点位集合是否全部到齐"结算**（上位机本来就知道本件要检哪些点位），
+> 3 秒空闲降级为 5 分钟超长自愈；同时补上待发送队列（新件不会冲掉上一件还没发出去的数据）
+> 与【选项】→【结算本件】手动兜底入口。
+
+### 改动范围
+
+- **`Services/S7RelayService.cs`（核心）**：
+  - 新增 `StationKey`（`CameraId + StationNo`，手写 `Equals/GetHashCode`）与应检点位集合
+    `_expectedStations`、已完成集合 `_doneStations`：**集合全部到齐才结算**，重复上报自动去重、
+    **任一点位 NG 则整件 NG**（NG 优先，一旦 NG 绝不回退）。
+  - `SetResult(code, cameraId, stationNo)`（旧 `SetResult(int)` 签名保留，仅兼容"从未 BeginPiece"路径）：
+    清单外点位忽略、重复点位合并为 NG、**已结算后再晚到的点位一律忽略**（不改写已发结论）。
+  - 新增 `SetStationFailed(cameraId, stationNo)`：切程序 / T2 / 取图失败的点位按 NG 计入汇总，
+    **不再"静默少一个点位"**。
+  - `BeginPiece(IEnumerable<StationKey>, string serial)`：新件开始——**SN 不同**则先把上一批按
+    已攒结果结算；**同 SN 重新扫码 = 重做**，上一批直接作废、清空累计并**撤掉队列中还没被 MES
+    取走的同 SN 旧记录**；`serial=null` 表示"下一批但无 SN"（扫码失败/超时）。
+  - **待发送队列 `_pending`（`PendingPiece`）**：所有结算点（集合收齐 / 下一件 / 手动 / 超长兜底 /
+    PerStation 每点位）统一 `EnqueueSettledLocked` 入队，写线程只取队首写 DB1、MES 握手取走后
+    才出队——彻底解决 V2.18.4 及以前"新件 `BeginPiece` 清 `_result` 把上一件还没发出去的数据
+    冲掉"的隐性丢件。深度上限 4 件，溢出丢最旧并告警；PerStation 保持"后写覆盖前写"（入队前清队列）。
+  - `ForceSettleCurrentPiece(reason)`：手动强制结算（按已检测点位立即出结果，日志记录缺点位与原因）。
+  - 新增 `IsPieceComplete()` / `MissingStationsText()`（日志直接报"相机2/点位7"）、`PendingCount`
+    （队列深度，供界面/排查）。
+  - `FullRewriteNoLock`（断线重连全量重写）改按"在手件或队首"取数据，两处都没有时不写
+    Barcode/Result（保持 DB1 原值）；`Dispose` 时若仍有未发送件记告警便于追溯。
+- **`Services/ProductionCoordinator.cs`**：
+  - 新增 `ExpectedStations()`：从当前型号窗口↔点位映射取"有点位且窗口启用"的
+    `(相机ID, 点位号)` 清单（空窗口/禁用点位不计入），`CountActiveStations()` 改为薄封装
+    （本地报表仍用它）。
+  - 新增 `BeginS7Piece(serial)`，在扫码 OK / 读码失败 / 超时无码 / 人工补录**四处**调用，
+    替代原先 `BeginScanChannel` 里的 `S7RelayService.BeginPiece(点位数)`——新批次必须等拿到 SN
+    才能判断"同 SN 重做"还是"下一件"。
+  - `DoCameraShot` 的 `SetResult` 改传 `(相机ID, 点位号)`；`finally` 里未写入判定时调
+    `SetStationFailed`（仅 `!_disposed`，防旧协调器污染新件）。
+- **配置与界面**：
+  - `S7RelayConfig.AggregateIdleMs` 默认 **3000 → 300000（5 分钟）**，注释改为"超长自愈兜底"；
+    `ConfigStore.ApplyDefaults` 把旧默认 `<=3000` 自动迁移到 300000（升级即修，无需手改配置）。
+  - `S7RelayConfigForm`：标签改"超长兜底(ms):"、上限放宽到 3600000、悬停说明明确
+    "正常生产不应触发、不要调小"；`DescribeConfig` 文案同步。
+  - `MainForm`：【选项】菜单新增第 4 项**【结算本件 / Settle piece】**→`ForceSettleS7Piece()`
+    （二次确认、未启用提示、成功提示含 SN/判定、无可结算件提示，双语）。
+- **测试沉淀**：
+  - `TestRunner` S7 组新增/重写：集合补齐才结算、重复去重、清单外忽略、已结算后晚到不改写、
+    同 SN 重做作废并撤回队列记录、新件开始时上一件仍留在待发送队列、失败点位计 NG、
+    `ForceSettleCurrentPiece`、空清单不立即结算、PerStation 后写覆盖、默认值 300000 与
+    `3000 → 300000` 迁移。
+  - `UiProbe` S7 弹窗预载默认值断言同步 300000。当前 **816 回归 + 129 UI** 全绿。
+
+### 为什么这么改
+
+- 现场语义已经确认：**OK/NG 只来自相机检测点位，整件结果就是所有相机点位的汇总**，MES 只有一个
+  Result Word、没有点位维度。那么"什么时候可以结算"就只取决于**本件该拍的集合是不是都拍完了**，
+  而不是"已经报了 N 个 / 多久没新数据"——后者在暂停、重做、PLC 漏发时必然误判。
+- 一件会多次扫码（打手动后重扫、点位 NG 重拍、光栅恢复后重扫），**同 SN 重做**必须作废上一批，
+  否则旧批的 NG 会污染重做后的结论；不同 SN 则说明已经是下一件，上一批按已攒结果结算，**绝不丢数据**。
+- 结算与发送必须解耦：结算瞬间就把结果放进队列，由写线程按 MES 握手逐件发；否则新件一开始
+  `BeginPiece` 重置 `_result`，上一件在 MES 取走之前就被覆盖，MES 永远收不到（V2.18.4 前真实缺陷）。
+- `aggregateIdleMs` 从 3 秒上调到 5 分钟，是因为它现在**只兜"这一件彻底没人管了"**（相机全坏 /
+  产线散场 / PLC 永久漏发）；正常节奏绝不该靠超时结算，调小只会把暂停误判成"拍完了"。
+
+### 优化点
+
+- 缺点位日志从"还差 1 个"升级为具体点名（如 `缺：相机2/点位7, 相机1/点位3`），现场一眼定位。
+- 已结算后的重复/晚到点位直接忽略并记调试日志，MES 侧数据不会前后矛盾。
+- 手动结算零 PLC 依赖：某点位永远不来（相机坏 / PLC 漏发 / 提前收工）时操作员可自行收尾。
+- 队列深度可通过 `PendingCount` 观察；`Dispose` 时残留未发送件会告警，便于现场追溯"为什么 MES 少数据"。
+
 ## V2.18.4（2026-12-01）软件授权换 ECDsa 签名 + 报表显示上限可配置 + S7 传值日志可追溯
 
 > 本次三件事：① 旧 MD5 `RunHash` 授权体系整体退役，改用与 AgingTestSystem/HJVision 同源但

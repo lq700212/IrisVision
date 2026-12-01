@@ -125,9 +125,12 @@ namespace IrisVision.Utils
             // V2.18.1：结果发送粒度归一（空/非法值回落 Aggregate=整件汇总），防手改 json 写错
             // 导致"一个工件往 MES 发一堆分点位记录"或"永远不结算"。
             cfg.S7Relay.ResultMode = Models.S7ResultModes.Normalize(cfg.S7Relay.ResultMode);
-            // 空闲超时兜底值钳制：小于 500ms 会让"相邻点位间隔"误触发提前结算，填 0 更会让
-            // 每轮都判超时（等于每拍都发一条，Aggregate 语义失效）。
-            if (cfg.S7Relay.AggregateIdleMs < 500) cfg.S7Relay.AggregateIdleMs = 3000;
+            // 空闲超时兜底值钳制（V2.18.5 语义变更：由"正常结算判据"降级为"超长自愈兜底"）。
+            // 旧版默认 3000ms 是"正常结算"用的——新语义下结算主判据是"应检点位集合到齐"，
+            // 3 秒空闲若照旧结算，现场暂停（打手动/光栅被挡）超过 3 秒就会把"只拍了前几个点位"
+            // 的结果提前发给 MES，且结算后本批定稿、剩余点位再也改不了。故这里把 ≤3000ms 的
+            // 旧值/脏值统一提升到新默认 300000ms（5 分钟）——升级即自动修正，不用现场手改 json。
+            if (cfg.S7Relay.AggregateIdleMs <= 3000) cfg.S7Relay.AggregateIdleMs = 300000;
 
             // V2.18.2：本地数据报表配置兜底——report 段缺失 / 手改成 null 时 new 默认实例；
             // 库路径空白回落默认（相对 exe 目录），保留天数负数归 0（0=永不清理）。

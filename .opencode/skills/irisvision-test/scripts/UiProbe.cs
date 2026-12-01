@@ -206,7 +206,7 @@ internal static class UiProbe
                     Check("S7 弹窗存在【结果发送】下拉", cmbMode != null);
                     Eq("结果发送下拉有 2 项", 2, cmbMode == null ? -1 : cmbMode.Items.Count);
                     Eq("默认选中【整件汇总】(索引0)", 0, cmbMode == null ? -1 : cmbMode.SelectedIndex);
-                    Eq("S7 弹窗预载整件空闲超时=3000", 3000, nudIdle == null ? -1 : (int)nudIdle.Value);
+                    Eq("S7 弹窗预载超长兜底=300000（V2.18.5 默认 5 分钟）", 300000, nudIdle == null ? -1 : (int)nudIdle.Value);
 
                     // V2.18.4 详细写入日志：界面必须有开关，且默认关闭（心跳每秒一条，常开会刷屏）
                     var chkVerbose = dlg.Controls.Find("chkVerboseLog", true).FirstOrDefault() as CheckBox;
@@ -224,7 +224,7 @@ internal static class UiProbe
                     var cmbMode2 = dlg2.Controls.Find("cmbResultMode", true).FirstOrDefault() as ComboBox;
                     var nudIdle2 = dlg2.Controls.Find("nudAggregateIdle", true).FirstOrDefault() as NumericUpDown;
                     Eq("PerStation 预载 → 下拉索引 1", 1, cmbMode2 == null ? -1 : cmbMode2.SelectedIndex);
-                    Eq("预载整件空闲超时=6000", 6000, nudIdle2 == null ? -1 : (int)nudIdle2.Value);
+                    Eq("预载超长兜底=6000", 6000, nudIdle2 == null ? -1 : (int)nudIdle2.Value);
                     var chkVerbose2 = dlg2.Controls.Find("chkVerboseLog", true).FirstOrDefault() as CheckBox;
                     Check("详细写入日志=true 预载 → 已勾选", chkVerbose2 != null && chkVerbose2.Checked);
                 }

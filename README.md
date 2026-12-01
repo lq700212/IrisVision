@@ -6,11 +6,11 @@
 它派两台基恩士相机切程序开拍，每张图一个 OK/NG 徽标落进大屏窗口矩阵，
 判定立刻写回 PLC 放行，图片按 SN 全量归档。**
 
-![version](https://img.shields.io/badge/version-V2.18.4-blue)
+![version](https://img.shields.io/badge/version-V2.18.5-blue)
 ![framework](https://img.shields.io/badge/-.NET%20Framework%204.7.2%20WinForms-5C2D91?logo=dotnet)
 ![language](https://img.shields.io/badge/language-C%23%207.3-239120?logo=csharp)
 ![platform](https://img.shields.io/badge/platform-Windows-0078D6?logo=windows)
-![tests](https://img.shields.io/badge/tests-793%20regression%20%2B%20129%20UI-passing)
+![tests](https://img.shields.io/badge/tests-816%20regression%20%2B%20129%20UI-passing)
 
 软件中文名**光阑视界**、英文名 **IrisVision**（V2.16.9 起工程名 / exe 文件名 /
 命名空间统一为 IrisVision；此前叫 CommandCenter，项目未上线不兼容旧名）。
@@ -326,20 +326,24 @@ modelStationPrograms:
 | `resultOffset` | 8428 | RESULT（MES `W4214`），OK=1 / NG=2 |
 | `barcodeMaxChars` | 18 | **必须 ≤18**：19 位起会覆盖 Result（指南 4.4） |
 | `resultMode` | `Aggregate` | **结果发送粒度（V2.18.1）**：`Aggregate`=整件汇总（所有点位拍完只发一条，任一点位 NG 则整件 NG，**NG 优先**）；`PerStation`=分点位（每个点位立即发一条，同 SN 多条、后写覆盖前写）。非法值归一成 `Aggregate` |
-| `aggregateIdleMs` | 3000 | **整件空闲超时（V2.18.1，仅 `Aggregate` 生效）**：距最后一个点位结果超过本值仍无新点位，就按已攒结果结算。PLC 未必发满全部点位，靠它保证 MES 一定收到本件数据 |
+| `aggregateIdleMs` | 300000 | **超长兜底（V2.18.1 引入；V2.18.5 默认 3000→300000=5 分钟）**，仅 `Aggregate` 生效。正常结算靠"应检点位集合全部到齐"，本值只是最后一道自愈（这一件彻底没人管了也保证 MES 能收到）。**不要调小**：现场暂停时 PLC 不发点位，短超时会把"只拍了前几个点位"的结果提前发出去 |
 | `verboseLog` | false | **逐信号详细写入日志（V2.18.4）**：勾选后每次心跳/Read_ready/条码/判定写入都记日志（含原始字节，约 1 条/秒）。默认关闭避免刷屏，只在现场排查"MES 收不到 SN/判定"时短时打开 |
 
 - **数据口径**：Barcord = 本件扫码 SN（硬截断 18 位）；Result = 判定码 **OK=1 / NG=2**
   （与汇川结果寄存器 40004/40005/40006 同一编码）。
 - **结果粒度二选一（V2.18.1，现场按 MES 统计口径选）**：
-  - **整件汇总 `Aggregate`（默认）**：一件产品一条记录。协调器逐点位跑，但 S7 侧攒到
-    "所有点位都拍完"才发一条最终判定；**任一点位 NG 则整件 NG**（NG 优先，后续 OK 不会抹掉）。
+  - **整件汇总 `Aggregate`（默认）**：一件产品一条记录。协调器逐点位跑，S7 侧按
+    **"应检点位集合全部到齐"** 结算（V2.18.5）；**任一点位 NG 则整件 NG**（NG 优先，后续 OK 不会抹掉）。
     MES 良率统计准确，且比逐点位发**减少**了写入与握手轮次。
   - **分点位 `PerStation`**：每个点位判定完立即发一条。⚠️ MES 点表里 Result 只有一个 Word、
     **没有"点位"维度**，所以 MES 只能看到"最后写进去的那个点位"——中间点位的 NG 会被后续 OK 覆盖。
     需要逐点位留痕必须由 MES 方扩展点表（每点位一个 Result 地址），光靠上位机改不了。
-- **"整件有多少个点位"怎么算**：= 当前型号窗口↔点位映射里 **"有点位且窗口启用"** 的条目数。
-  空窗口/被禁用点位不会拍，不计入分母（否则永远凑不满、本件结果永远发不出去）。
+- **整件结算规则（V2.18.5）**：应检点位 = 当前型号窗口↔点位映射里 **"有点位且窗口启用"** 的
+  `(相机ID, 点位号)` 集合（空窗口/禁用点位不计）。集合到齐立即结算；重复上报自动去重；
+  **下一件开始**时上一批没拍完也按已攒结果结算；**同 SN 重新扫码 = 重做**（上一批作废、重新累计）；
+  失败点位（切程序/T2/取图失败）按 NG 计入；已结算后晚到的点位不再改写结论。
+  结算结果进待发送队列逐件发（等 MES 回 `COMPLETE` 或 15s 超时才发下一件），新件不会覆盖上一件。
+  现场遇"某点位永远不来"可点主界面【选项】→【结算本件】手动结算。
 - **Boolean 写法**：统一写"首字节 `0x01` + 次字节 `0x00`"，**绝不写 Word=1**——
   S7 是大端，Word=1 存成 `{0x00,0x01}` 首字节是 0，MES 取首字节就永远读到 False（指南 4.2.2）。
 - **偏移为何都可配**：指南 8.2 明确"MES 的 `W4200` 是**字索引**（→8400）还是**字节偏移**（→4200）

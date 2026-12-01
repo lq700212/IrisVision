@@ -175,25 +175,39 @@
   （`_aggNg` 一旦 true 绝不回退，NG 优先）**；**`PerStation`**=每个点位立即发一条（同 SN 多条、
   后写覆盖前写——选它时 MES 只能看到最后写入的那个点位，中间 NG 会被后续 OK 覆盖，
   要逐点位留痕必须 MES 方扩展点表，光靠上位机改不了）。配套 `s7Relay.aggregateIdleMs`
-  （默认 3000，仅 Aggregate）：PLC 未必发满全部点位（点位禁用/操作员中断/某点位失败停线），
-  距最后点位超时仍无新点位就按已攒结果结算，**保证 MES 一定收到本件数据**。
-  点位数口径 = `ProductionCoordinator.CountActiveStations()`（当前型号窗口↔点位映射里
-  "有点位且**窗口启用**"的条目数）——空窗口/禁用点位不会拍，**算进分母会导致永远凑不满、
-  本件结果永远发不出去**；映射表异常时回退 `DisplayConfig.WindowCountFor` 且至少为 1。
-  ⑩ **新件必须重置整件状态（V2.18.1 修 V2.18.0 缺陷，红线）**：协调器 `BeginScanChannel` 每轮扫码
-  请求到达即调 `S7RelayService.BeginPiece(CountActiveStations())`，重置 `_aggNg/_aggShot/_aggTarget`
-  并**清 `_result` + 置 `_resultReady=false`**。**为什么**：V2.18.0 的 `SetSerialNumber` 只更新
-  `_serial` 不动 `_result`，新件扫码 SN 一变就被 `HasPendingChange` 判为"有变化"→ 给 MES 发一条
-  **"新条码 + 上一件旧判定"**的错误记录（与粒度无关，两种模式都会中招）。
-  `WriteCycle` 与 `FullRewriteNoLock` 都必须在 `_resultReady==false` 时**不写 Result**，
-  避免"判定还没出就把 0 推给 MES"或"把 DB1 里上一件已发出的结果覆盖成 0"。
-  改这块先读这三处（`BeginPiece`/`SetResult`/`WriteCycle`），禁止再各写一套判定逻辑。
+  （**V2.18.5 起默认 300000=5 分钟**，仅 Aggregate 生效）：语义已从"正常结算判据"**降级为最后一道
+  自愈兜底**——正常生产永远不应触发，只兜"这一件彻底没人管了"（相机全坏/产线散场/PLC 永久漏发）；
+  **不要调小**：现场暂停（打手动/光栅被挡）时 PLC 停止发点位，短超时会把"只拍了前几个点位"的结果
+  提前发给 MES 且无法修正（`ConfigStore.ApplyDefaults` 把旧默认 ≤3000 自动迁移到 300000）。结算主判据见 ⑫。
+  应检点位口径 = `ProductionCoordinator.ExpectedStations()`（当前型号窗口↔点位映射里
+  "有点位且**窗口启用**"的 `(相机ID,点位号)` 集合）——空窗口/禁用点位不会拍，**算进分母会导致永远凑不满**；
+  `CountActiveStations()` 只是它的数量薄封装（本地报表用）。
+  ⑩ **新件必须重置整件状态（V2.18.1 引入；V2.18.5 调用时机改到"拿到 SN"）**：协调器 `StepScanChannel`
+  在扫码 OK / 读码失败 / 超时 / 人工补录**四处**调 `BeginS7Piece(serial)` →
+  `S7RelayService.BeginPiece(ExpectedStations(), serial)`，重置 `_aggNg/_expectedStations/_doneStations`
+  并**清 `_result` + 置 `_resultReady=false`**。**为什么必须在"拿到 SN"时**：要区分"同 SN 重做"
+  （上一批作废，并撤掉待发送队列里同 SN 还没被 MES 取走的记录）与"下一件"（上一批按已攒结果结算入队），
+  必须知道新批次的 SN；`BeginScanChannel` 阶段还没有 SN。**为什么必须清 `_resultReady`**：否则新件扫码
+  SN 一变，MES 会收到"新条码 + 上一件旧判定"的错误记录（V2.18.0 缺陷）。`WriteCycle` 只从待发送队列取数、
+  `FullRewriteNoLock` 按"在手件或队首"取，`_resultReady==false` 时**不写 Result**。
+  改这块先读 `BeginPiece`/`SetResultCore`/`EnqueueSettledLocked`/`WriteCycle` 四处，禁止再各写一套判定逻辑。
   ⑪ **传值日志可追溯（V2.18.4）**：`SetSerialNumber`/`SetResult` 入口记"收到什么"（SN 变化才记；
   Aggregate 逐点位记累计进度与 NG 标记），每件写 DB1 后记 SN/判定/三个偏移地址，MES 回 COMPLETE 与
   Read_ready 超时都带上本件 SN/判定形成闭环；写失败异常消息必须带"信号名 + DBB 偏移 + 原始字节"。
   逐信号详细日志由 `s7Relay.verboseLog`（默认 false，S7 配置弹窗【详细写入日志（排查用）】）控制——
   **默认关闭是红线**（心跳每秒一条会淹没业务日志），只在现场排查时短时打开。
   日志文本必须在锁外拼装/写盘（`SetSerialNumber`/`SetResult` 不得持 `_stateLock` 做文件 IO）。
+  ⑫ **整件结算判据 = 应检点位集合全部到齐（V2.18.5 定稿，红线）**：`SetResult(code, cameraId, stationNo)`
+  把点位记进 `_doneStations`，`IsPieceComplete()` 判断"已完成集合覆盖应检清单"才结算；**绝不能再回到
+  "数已报点位个数"**——重发 2 次 + 漏发 1 次个数照样凑满，整件会被当成完整发出去（V2.18.1 隐患）。
+  配套语义：① 重复点位只合并判定（NG 优先）不重复计数；② 清单外点位忽略并 WARN；③ 已结算后晚到的
+  点位一律忽略（不改写已发结论，要重测请重新扫码）；④ 失败点位（切程序/T2/取图失败）走
+  `SetStationFailed` 按 NG 计入，不得静默少一个；⑤ **结算与发送解耦**——结算只调 `EnqueueSettledLocked`
+  进 `_pending` 队列（微秒级），写线程等 MES 回 COMPLETE 或 15s 超时才发下一件，**绝不能只写 `_result`
+  一个槽**（新件 `BeginPiece` 会清它，上一件在 MES 取走前就被覆盖、MES 永远收不到）；⑥ 队列深度上限
+  `MaxPending=4`，溢出丢最旧并告警；PerStation 保持"后写覆盖前写"（入队前清队列）；⑦ 手动兜底
+  `ForceSettleCurrentPiece(reason)`（主界面【选项】→【结算本件】），零 PLC 依赖；`PendingCount` 供观察。
+  改动结算/发送链路必须同步 `docs/IrisVision.md` §7.2 与 `CHANGELOG.md`。
   **三拍流程**：PLC 写请求≠0 → 上位机处理完
   写结果≠0 → PLC 读走并复位请求=0 → 上位机看请求清零再复位结果=0 → 进入下一拍。**复位确认改"边沿记忆"（V2.14.41 前期段，通道释放被拖住；"NG 收不到"残留窗口治柄见 V2.14.42）**：三拍中的"复位请求=0"是**即逝中间态**——PLC 读到结果≠0 后把请求写 0、随即立刻写下一拍的新请求（≠0），PLC 扫描/轮询周期越短"0"窗口越窄；而上位机相机通道释放又多卡在 `_taskDone`（FTP 取图+归档 3~5s，远晚于 PLC 复位），旧"**当前**读到请求==0"这种瞬态判定必被错过（读到的是 PLC 已提前写入的下一个请求≠0）→ `_activeCh` 永锁相机ID、后续请求一律不受理 → PLC 拿不到 OK/NG。修复：`StepScanChannel` 步骤1/`StepCameraChannel` 步骤2 改"复位边沿记忆"（观察到一次请求==0 即永久记下 `_scanReqResetSeen`/`_reqResetSeen`，PLC 写 0 本身就是"已读走本拍结果"的回执）+ 相机通道加**点位推进兜底**（请求变成另一个点位≠本拍 `_pendStation` → PLC 必然已"读结果→复位→进下一拍"，V2.14.42 起**不再要求 `_taskDone`**）；still==0/==本拍点位（同点位连拍）时继续等真实复位，**绝不提前清零**（V2.12.5 丢结果红线不回退）、`_taskDone` 闸门保留（V2.13.7 防同相机并发取图不回退）。**"结果尽早清零"（V2.14.42，现场"每个点位都拍了、log 每次写了 1/2、但 PLC 收不到 NG（OK 正常）"根治）**：判定即写把 1/2 落进结果寄存器后，旧实现要等 `_taskDone`（FTP 取图+归档 3~5s）才清 0 → 结果寄存器存在 3~5s **残留窗口**，PLC 快轮询时下一拍 <1s 就来读走上一拍残留值、把本拍 NG（基恩士 NG 判定比 OK 更久、写入更晚）提前消费掉 → PLC 侧丢 NG。修复：`StepCameraChannel` 步骤2 拿到"PLC 已读走本拍结果"回执（`_reqResetSeen`）就**立即 `WriteCameraResult(0)`**（新增 `_resultCleared` 只清一次），残留窗口 3~5s 缩到 ~100ms；`_taskDone && _resultCleared` 才释放通道，清 0 与释放解耦、互不拖累。**【V2.14.44 保护版收紧（2026-08-16，现场"PLC 读不到 40005"疑似被"点位推进推断立即清 0"抢清）】**"立即清 0"改为**只认真回执 `_reqResetSeen`**（PLC 把请求写 0 = 真已读走本拍结果）；原"点位推进推断"（still>0 且 != `_pendStation`）拆到新增 `_reqAdvancedSeen`，**只作通道释放兜底、不再触发立即清 0**——防 PLC"先推进请求、后读走结果"（不同拍）时上位机拿推断当回执、抢在 PLC 读之前把本拍 1/2 清成 0（DevTest 读 0 / PLC 读不到）。推断放行时结果寄存器残留的上一拍值，由**下一拍 `BeginCameraChannel` 受理时统一 `WriteCameraResult(cfg, 0)` 清掉**（此刻本拍尚未写结果，清的是上拍残留，绝不误清新拍）。通道释放条件改 `_taskDone && (_resultCleared || _reqAdvancedSeen)`。恢复 V2.14.42 原行为=把"立即清 0"条件改回 `_reqResetSeen || _reqAdvancedSeen`（见 StepCameraChannel 步骤2 与 `_reqAdvancedSeen` 字段注释）。改动握手复位判定先读本段与 `docs/IrisVision.md` §5.3/5.4。改动握手复位判定先读本段与 `docs/IrisVision.md` §5.3/5.4。**【V2.14.46 协议红线（2026-08-17，现场日志坐实"PLC 读不到结果"的第一拍断点）】**上位机日志缺失上相机 2,4,6,8,10,12,14,16,19 九个点位 + 点位18 后 30s 空白，用户确认缺失点位 = **PLC 写 40002 后立刻清零（脉冲式请求）**——请求保持 < 上位机轮询周期(100ms)，上位机轮询抓不到 → 无触发日志 → 点位缺失（收不到就没日志，只看日志误以为正常）；"有的点位收到、有的缺失" = 轮询相位碰运气。**所有权澄清：请求寄存器 40002/40003 由 PLC 写、PLC 清；上位机只写/清结果寄存器（40005/40006）**——"写入后立刻清零"只可能来自 PLC 梯形图，别往上位机头上安。**要求（写给 PLC 工程师，与 V2.14.45"读后复位"合并即完整协议）**：PLC 写请求后**必须保持该值**，直到读到对应结果≠0 才清零并推进下一拍；**禁止"写入请求后立刻清零"**。上位机侧无需改（它从不写请求寄存器）。改动握手复位判定先读本段与 docs §5.3/5.5。**新一轮清窗（V2.14.11）**：`ProductionCoordinator.BeginScanChannel`（收到 40001=1 扫码请求、本轮生产启动）触发 `RoundStarted` 事件，MainForm 订阅后清空各窗口图片（`SetImage(null)` 回深灰空态）——新的一轮第一个动作就是扫码，上一轮图片已过时，提前清掉避免与新结果混淆，**同时徽标一并重置为默认绿 OK（V2.14.47——上一轮判定随旧件作废，避免旧件的 NG 红框残留误导）**；**标题栏计数随扫码清零（V2.14.28）**：同一事件里 `_total/_ok/_ng` 归 0 并 `RefreshTitle()`——扫码=新的检测件到位，总数/OK/NG 统计的是**当前一个工件**的检测点，完成一件清一件、不跨件累加；事件在轮询后台线程触发、UI 侧 BeginInvoke 回 UI 线程再遍历 `_windowControls` 清空。**上电/开机初始化复位（V2.13.8）**：PLC 与上位机各把各的结果寄存器先写 0，防断电重启残留旧值（上次 1/2/3）被误当新结果——PLC 侧由梯形图上电清 0；上位机侧 `PlcService.EnsureConnected` 每次成功建站（软件启动/断线重建/热更重建）都自动调 `ResetResultRegisters()` 把扫码结果（`ScanResultAddress`）+ 各相机结果（`PlcResultAddress`，MainForm.BuildServices 经 `SetCameraResultAddresses` 注册，0=未配置跳过）清 0，日志见"上电初始化：上位机结果寄存器已全部复位为 0"。**热更重建必须释放旧从站网络（V2.14.23 血泪，改动重建/释放必须遵守）**：热更重建或 `Dispose` PlcService 时，除 `_cts.Cancel()`/`_listener.Stop()` 外**必须调用 `_network?.Dispose()`**（NModbus 3.0.83 `ModbusTcpSlaveNetwork` 实现了 IDisposable，其 Dispose() 会停止 TcpListener 并逐个关闭所有已连入的 master TCP 会话 `ModbusMasterTcpConnection`；只 Stop listener 已 accept 的 master socket 会残留 → SettingsForm 保存后 PLC 主站认为连接还活着、不重连新从站 → 主界面 PLC 灯卡黄、PLC 发请求上位机收不到，必现）。三处清理点统一补：`EnsureConnected` 重建前/catch 分支、`ResetConnection`（被 Dispose 复用）与 `Dispose` 锁外强停分支。**相机结果"判定即写"（V2.13.7 定稿，重要）**：相机 OK/NG 判定在 T2 触发+读判定返回时就已知，`DoCameraShot` 判定一返回**立即** `WriteCameraResult` 落 PLC 结果（1/2），**不等 FTP 取图+归档**（那会让 PLC 陪跑数百 ms~2s 图传输）——取图/归档/显示降级为纯异步补充，图中途没到/归档失败只记日志+报警、**结果不回退**（以相机判定为准，图缺失只影响显示/存图）；同时通道释放必须等"PLC 已复位请求 **且** `_taskDone`（拍照 Task 完全结束）"（`StepCameraChannel` step2 闸门），否则判定即写让 PLC 提前复位请求、通道过早释放，下一拍请求进来会开新 Task 造成**同相机并发取图/删源混图**——改动握手流程必须同步本段与 `docs/IrisVision.md` §5.3/5.4。**地址约定（V2.12.3 定稿）**：配置里统一存** DataStore 索引**（PLC 协议号 = 索引 + 40000，如协议 40002 上相机请求 → 索引 2，就是汇川 D2/D3/D5 这类数字，填 2 就是 2）；现场实测 PLC 写 40002 → 从站 DataStore[2]（曾误以为"零偏移直接用协议号"导致读 DataStore[40002] 永远读不到请求；V2.12.2 曾做"协议号-40000 换算"中间方案，V2.12.3 起按"改就改干净"删掉 `ProtocolToIndex`，业务层【零换算】）；地址全部收进 `PlcConfig`（`ScanRequestAddress/ScanResultAddress/
 ProductModelIndexAddress/ProductModelAddress/ProductModelLen/ModelIndexes/ScanSerialNumberAddress/ScanSerialNumberLen`）+ 顶层 `ProductModel`

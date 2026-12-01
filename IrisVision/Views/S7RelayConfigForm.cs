@@ -78,16 +78,16 @@ namespace IrisVision.Views
             ApplyLanguage(); // V2.15.0 国际化：按当前语言初始化文本
             ApplyTheme();    // V2.16.2 深色模式：打开瞬间按当前主题上色
 
-            // V2.18.1：切换"结果发送"时联动"整件空闲超时"的可用性——
-            // 该超时只在【整件汇总】模式生效（分点位是每个点位立即发，不存在"等凑满"），
+            // V2.18.1：切换"结果发送"时联动"超长兜底"的可用性——
+            // 该值只在【整件汇总】模式生效（分点位是每个点位立即发，不存在"等凑齐"），
             // 置灰可防现场以为"分点位模式也受这个值控制"而白调。
             cmbResultMode.SelectedIndexChanged += (s, e) => UpdateAggregateIdleEnabled();
             UpdateAggregateIdleEnabled();
         }
 
         /// <summary>
-        /// 按当前"结果发送"选择置灰/启用"整件空闲超时"（V2.18.1）。
-        /// 选【分点位】时置灰：该值只在【整件汇总】模式用于"凑不满点位数时兜底结算"，分点位用不到。
+        /// 按当前"结果发送"选择置灰/启用"超长兜底"（V2.18.1 引入；V2.18.5 该值降级为最后一道自愈）。
+        /// 选【分点位】时置灰：该值只在【整件汇总】模式用于"点位永远凑不齐时兜底结算"，分点位用不到。
         /// </summary>
         private void UpdateAggregateIdleEnabled()
         {
@@ -258,7 +258,7 @@ namespace IrisVision.Views
             lblBarcodeOffset.Text = I18n.T("条码偏移:", "Barcode off:");
             lblResultOffset.Text = I18n.T("判定偏移:", "Result off:");
             lblResultMode.Text = I18n.T("结果发送:", "Result mode:");
-            lblAggregateIdle.Text = I18n.T("整件空闲超时(ms):", "Piece idle (ms):");
+            lblAggregateIdle.Text = I18n.T("超长兜底(ms):", "Safety timeout (ms):");
             chkVerboseLog.Text = I18n.T("详细写入日志（排查用）", "Verbose write log");
             // 下拉项文案（索引与 LoadFromConfig/OnOk 的 0=Aggregate、1=PerStation 保持一致）
             int modeIdx = cmbResultMode.SelectedIndex;
@@ -299,7 +299,7 @@ namespace IrisVision.Views
                 + $"偏移 心跳{c.HeartbeatOffset}/MES心跳{c.MesHeartbeatOffset}/ready{c.ReadReadyOffset}/"
                 + $"complete{c.ReadCompleteOffset}/barcode{c.BarcodeOffset}/result{c.ResultOffset}，"
                 + $"周期 写{c.WriteIntervalMs}ms/心跳{c.HeartbeatIntervalMs}ms，条码≤{c.BarcodeMaxChars}字符，"
-                + $"结果发送={c.ResultMode}(空闲{c.AggregateIdleMs}ms)，详细日志={c.VerboseLog}";
+                + $"结果发送={c.ResultMode}(超长兜底{c.AggregateIdleMs}ms)，详细日志={c.VerboseLog}";
         }
     }
 }

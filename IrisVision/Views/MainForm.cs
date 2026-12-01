@@ -1897,13 +1897,75 @@ namespace IrisVision.Views
                 : I18n.T("深色", "Dark");
             string licenseText = I18n.T("软件授权", "Activation");
             string reportText = I18n.T("数据报表", "Report");
-            // 四项直拼（文本与点击处理一一对应，顺序=显示顺序），一次调用弹出。
+            // V2.18.5：异常处置入口——现场某点位永远不来（相机坏/PLC 漏发）时，
+            // 操作员点一下就把"当前已检测点位"的汇总结果发给 MES，不用干等下一件或超长兜底。
+            // 文本必须短（选项宽恒=按钮宽 88px，"结算本件"约 56px / "Settle piece" 约 68px）。
+            string settleText = I18n.T("结算本件", "Settle piece");
+            // 五项直拼（文本与点击处理一一对应，顺序=显示顺序），一次调用弹出。
             var items = new List<(string Text, EventHandler ClickHandler)>();
             items.Add((langText, (s, e) => ToggleLanguage()));
             items.Add((themeText, (s, e) => ToggleTheme()));
             items.Add((reportText, (s, e) => OpenReport()));
+            items.Add((settleText, (s, e) => ForceSettleS7Piece()));
             items.Add((licenseText, (s, e) => OpenActivation()));
             ShowDropdownPopup(btnAbout, items.ToArray());
+        }
+
+        /// <summary>
+        /// 【选项】→【结算本件】（V2.18.5）：操作员手动强制结算当前件的 S7/MES 汇总。
+        ///
+        /// 【什么时候用】整件结算的正常判据是"本件应检点位全部到齐"（S7RelayService 内部判断），
+        /// 正常生产会自动结算、无需干预。只有出现"某点位永远不来"时才需要手动结算：
+        ///   - 相机故障/断线，该点位反复失败（失败点位按 NG 计入，但若请求根本没到就不会有记录）；
+        ///   - PLC 梯形图漏发某点位；
+        ///   - 产线提前收工，最后一件拍了一半就不再拍。
+        ///
+        /// 【语义】按"已攒到的点位结果"结算（任一 NG 则整件 NG），缺点位写进日志便于追溯；
+        /// 结算后本批定稿，后续再到点位不再计入（要重测请重新扫码，走"同 SN 重做"）。
+        /// 【为什么要二次确认】误点会把"还没拍完"的结果提前发出去（MES 已取走后无法修正）。
+        /// </summary>
+        private void ForceSettleS7Piece()
+        {
+            if (_s7Relay == null || !_config.S7Relay.Enabled)
+            {
+                MessageBox.Show(I18n.T(
+                    "S7 中转未启用（s7Relay.enabled=false），没有需要结算的数据。",
+                    "S7 relay is disabled; there is nothing to settle."),
+                    I18n.T("结算本件", "Settle piece"), MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
+            var confirm = MessageBox.Show(I18n.T(
+                "仅当【某个点位永远不来】（相机故障 / PLC 漏发 / 产线提前收工）时才使用。\r\n\r\n" +
+                "将把【当前已检测到】的点位汇总结果立即发给 MES（任一 NG 则整件 NG）：\r\n" +
+                "· 之后本件定稿，晚到的点位不再计入；\r\n" +
+                "· 要重新检测请重新扫码（同 SN 重做会作废本批并重新开始）。\r\n\r\n" +
+                "确认结算当前件吗？",
+                "Use this only when a point never arrives (camera fault, PLC skipped it, line stopped early).\r\n\r\n" +
+                "The aggregate of the points received SO FAR will be sent to MES immediately (any NG => NG):\r\n" +
+                "· the piece is then final and late points are ignored;\r\n" +
+                "· to re-test, scan again (same SN restarts the piece).\r\n\r\n" +
+                "Settle the current piece now?"),
+                I18n.T("结算本件", "Settle piece"),
+                MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
+            if (confirm != DialogResult.Yes) return;
+
+            bool settled;
+            try { settled = _s7Relay.ForceSettleCurrentPiece("操作员从主界面【选项】→【结算本件】手动结算"); }
+            catch (Exception ex)
+            {
+                LogHelper.Warn("S7 中转手动结算异常：" + ex.Message);
+                MessageBox.Show(I18n.T("结算失败：" + ex.Message, "Settle failed: " + ex.Message),
+                    I18n.T("结算本件", "Settle piece"), MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return;
+            }
+
+            MessageBox.Show(settled
+                    ? I18n.T("已按当前已检测点位结算本件，MES 将在下一个写入周期（约 200ms）取到数据。\r\n详细内容见日志。",
+                        "The piece has been settled with the points received so far; MES will read it within the next write cycle (~200ms). See the log for details.")
+                    : I18n.T("没有可结算的数据（本件还没检测到任何点位，或已经结算过）。",
+                        "Nothing to settle (no points received yet, or the piece is already settled)."),
+                I18n.T("结算本件", "Settle piece"), MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
 
         /// <summary>下拉选项纵向内边距（原生 Button 上下边框约 4px，余量不足字贴边即被裁）。</summary>

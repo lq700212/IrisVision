@@ -19,7 +19,7 @@ namespace IrisVision.Views
     ///   │ ── DB1 字节偏移（默认按"字索引"；现场按指南 8.2 实测改）──  │
     ///   │ PLC心跳:[8400] MES心跳:[8402] Read_ready:[8404] COMPLETE:[8406]│
     ///   │ 条码偏移:[8408]  判定偏移:[8428]  结果发送:[整件汇总▾]      │
-    ///   │ 整件空闲超时(ms):[3000]                                    │
+    ///   │ 超长兜底(ms):[300000]                                      │
     ///   │ ┌──────────────────────────────────────────────────────┐   │
     ///   │ │说明：SN=本件扫码值（截断18位）、判定 OK=1/NG=2        │   │
     ///   │ └──────────────────────────────────────────────────────┘   │
@@ -479,29 +479,32 @@ namespace IrisVision.Views
                 "  中间点位的 NG 会被后续 OK 覆盖。需要逐点位留痕必须由 MES 方扩展点表。");
             // 
             // lblAggregateIdle
-            // 整件空闲超时（仅"整件汇总"模式生效）
+            // 超长兜底（仅"整件汇总"模式生效；正常结算靠"应检点位集合到齐"，这个值只兜异常）
             // 
             this.lblAggregateIdle.AutoSize = true;
             this.lblAggregateIdle.Location = new System.Drawing.Point(28, 342);
             this.lblAggregateIdle.Name = "lblAggregateIdle";
             this.lblAggregateIdle.Size = new System.Drawing.Size(110, 20);
             this.lblAggregateIdle.TabIndex = 35;
-            this.lblAggregateIdle.Text = "整件空闲超时(ms):";
+            this.lblAggregateIdle.Text = "超长兜底(ms):";
             // 
             // nudAggregateIdle
             // 
-            this.nudAggregateIdle.Increment = new decimal(new int[] { 500, 0, 0, 0 });
+            this.nudAggregateIdle.Increment = new decimal(new int[] { 1000, 0, 0, 0 });
             this.nudAggregateIdle.Location = new System.Drawing.Point(150, 339);
-            this.nudAggregateIdle.Maximum = new decimal(new int[] { 60000, 0, 0, 0 });
+            this.nudAggregateIdle.Maximum = new decimal(new int[] { 3600000, 0, 0, 0 });
             this.nudAggregateIdle.Minimum = new decimal(new int[] { 500, 0, 0, 0 });
             this.nudAggregateIdle.Name = "nudAggregateIdle";
-            this.nudAggregateIdle.Size = new System.Drawing.Size(90, 25);
+            this.nudAggregateIdle.Size = new System.Drawing.Size(110, 25);
             this.nudAggregateIdle.TabIndex = 36;
             this.tip.SetToolTip(this.nudAggregateIdle,
-                "仅\"整件汇总\"模式生效（默认 3000ms）。\r\n" +
-                "距最后一个点位结果超过本值仍无新点位，就按已攒到的结果结算（NG 优先），\r\n" +
-                "防 PLC 没发满全部点位时本件结果永远发不出去。\r\n" +
-                "现场节拍慢（点位间隔 >3s）时调大到 5000~8000，避免提前结算。");
+                "仅\"整件汇总\"模式生效（默认 300000ms = 5 分钟）。\r\n" +
+                "这是【最后一道自愈】，正常生产不应触发：\r\n" +
+                "整件结算主判据是\"本件应检点位全部到齐\"，正常一件拍完立即发 MES；\r\n" +
+                "只有这一件彻底没人管了（相机全坏/产线散场/PLC 永久漏发点位），\r\n" +
+                "距最后一个点位超过本值才按已攒结果结算（NG 优先），保证 MES 最终能收到。\r\n" +
+                "⚠️ 不要调小：现场暂停（打手动/光栅被挡）时 PLC 不再发点位，\r\n" +
+                "调小会导致\"只拍了前几个点位\"的结果被提前发给 MES，且恢复后无法修正。");
             // 
             // lblHint
             // 

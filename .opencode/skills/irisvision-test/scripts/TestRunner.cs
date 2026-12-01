@@ -789,7 +789,9 @@ internal static class TestRunner
         // ⑩ 默认值与归一
         var rm = new S7RelayConfig();
         Eq("默认结果发送=整件汇总 Aggregate", "Aggregate", rm.ResultMode);
-        Eq("默认整件空闲超时=3000ms", 3000, rm.AggregateIdleMs);
+        // V2.18.5：该值由"正常结算判据"降级为"最后一道自愈"，默认 3000→300000（5 分钟）。
+        // 3 秒在"暂停（打手动/光栅被挡）"场景下会把只拍了前几个点位的结果提前发给 MES。
+        Eq("默认超长兜底=300000ms（5 分钟，V2.18.5 由 3000 上调）", 300000, rm.AggregateIdleMs);
         Check("默认详细写入日志关闭（防心跳日志刷屏）", !rm.VerboseLog);
         Eq("Normalize(null)=Aggregate", "Aggregate", S7ResultModes.Normalize(null));
         Eq("Normalize(空串)=Aggregate", "Aggregate", S7ResultModes.Normalize(""));
@@ -814,20 +816,26 @@ internal static class TestRunner
         Eq("往返 s7Relay.aggregateIdleMs=5000", 5000, back2.S7Relay.AggregateIdleMs);
         Check("往返 s7Relay.verboseLog=true", back2.S7Relay.VerboseLog);
 
-        // ⑫ ApplyDefaults 归一脏值 + 钳制空闲超时
+        // ⑫ ApplyDefaults 归一脏值 + 钳制超长兜底
         var dirty = new AppConfig();
         dirty.S7Relay = new S7RelayConfig { ResultMode = "乱写", AggregateIdleMs = 0 };
         InvokePrivateStatic(typeof(ConfigStore), "ApplyDefaults", dirty);
         Eq("ApplyDefaults 把脏 ResultMode 归一成 Aggregate", "Aggregate", dirty.S7Relay.ResultMode);
-        Eq("ApplyDefaults 把 AggregateIdleMs=0 钳回 3000", 3000, dirty.S7Relay.AggregateIdleMs);
+        Eq("ApplyDefaults 把 AggregateIdleMs=0 钳回 300000", 300000, dirty.S7Relay.AggregateIdleMs);
+        // V2.18.5 迁移：旧版默认 3000 及更小值一律提升到 300000（升级即自动修正，
+        // 否则现场老配置照旧会在暂停 3 秒时提前结算、剩余点位永远改不了结论）
+        var oldDefault = new AppConfig();
+        oldDefault.S7Relay = new S7RelayConfig { AggregateIdleMs = 3000 };
+        InvokePrivateStatic(typeof(ConfigStore), "ApplyDefaults", oldDefault);
+        Eq("ApplyDefaults 把旧默认 3000 迁移到 300000", 300000, oldDefault.S7Relay.AggregateIdleMs);
         var keepMode = new AppConfig();
         keepMode.S7Relay = new S7RelayConfig { ResultMode = "PerStation", AggregateIdleMs = 8000 };
         InvokePrivateStatic(typeof(ConfigStore), "ApplyDefaults", keepMode);
         Eq("ApplyDefaults 保留显式 PerStation", "PerStation", keepMode.S7Relay.ResultMode);
-        Eq("ApplyDefaults 保留合法空闲超时 8000", 8000, keepMode.S7Relay.AggregateIdleMs);
+        Eq("ApplyDefaults 保留显式配的 8000（>3000 不迁移）", 8000, keepMode.S7Relay.AggregateIdleMs);
 
         // ⑬ Aggregate 核心语义（反射读私有状态，不连真 PLC）：
-        //    新件 BeginPiece 后判定未出 → 不发；凑满点位数 → 结算；任一 NG 则整件 NG（NG 优先）。
+        //    V2.18.5 起按"应检点位清单"结算——集合补齐才发、重复点位去重、不 NG 优先回退。
         var agg = new S7RelayService(new S7RelayConfig
         {
             Enabled = true, IpAddress = "127.0.0.1", TimeoutMs = 500,
@@ -835,31 +843,116 @@ internal static class TestRunner
         });
         try
         {
-            agg.BeginPiece(3);                       // 本件 3 个点位
+            // 本件 3 个点位：上相机(2) 的 1/2 号 + 下相机(1) 的 1 号
+            var pieceA = new List<StationKey>
+            {
+                new StationKey(2, 1), new StationKey(2, 2), new StationKey(1, 1)
+            };
+            agg.BeginPiece(pieceA, "SN-AGG");
             Eq("BeginPiece 后判定未出（resultReady=false）", false, ReadPrivateBool(agg, "_resultReady"));
-            agg.SetSerialNumber("SN-AGG");
-            agg.SetResult(1);                        // 点位1 OK
+            agg.SetResult(1, 2, 1);                  // 点位 上2/1 OK
             Eq("拍 1/3 点位：仍未结算", false, ReadPrivateBool(agg, "_resultReady"));
-            agg.SetResult(2);                        // 点位2 NG
+            agg.SetResult(2, 2, 2);                  // 点位 上2/2 NG
             Eq("拍 2/3 点位：仍未结算", false, ReadPrivateBool(agg, "_resultReady"));
-            agg.SetResult(1);                        // 点位3 OK（凑满）
-            Eq("拍满 3 个点位：已结算", true, ReadPrivateBool(agg, "_resultReady"));
-            Eq("NG 优先：整件判定=NG(2)", 2, ReadPrivateInt(agg, "_result"));
+            // 重复上报同一点位（PLC 重发/握手重试）：只合并判定，不推进进度
+            agg.SetResult(1, 2, 2);
+            Eq("重复上报不推进进度（仍 2/3，_resultReady=false）", false, ReadPrivateBool(agg, "_resultReady"));
+            agg.SetResult(1, 1, 1);                  // 点位 下1/1 OK（收齐）
+            Eq("收齐 3 个点位：已结算", true, ReadPrivateBool(agg, "_resultReady"));
+            Eq("NG 优先：整件判定=NG(2)（重复上报的 OK 不能抹掉前面的 NG）",
+                2, ReadPrivateInt(agg, "_result"));
 
-            // 再来一件：全部 OK → 整件 OK(1)，且上一件的 NG 不得残留
-            agg.BeginPiece(2);
-            Eq("新件 BeginPiece 清掉上一件判定（result=0）", 0, ReadPrivateInt(agg, "_result"));
-            agg.SetResult(1);
-            agg.SetResult(1);
-            Eq("全部 OK：整件判定=OK(1)", 1, ReadPrivateInt(agg, "_result"));
+            // 不在应检清单内的点位：忽略，不推进进度（防型号切换瞬间的脏请求提前凑满）
+            var pieceB = new List<StationKey> { new StationKey(2, 1), new StationKey(2, 2) };
+            agg.BeginPiece(pieceB, "SN-B");          // 新 SN → 结算上一批（已结算则无动作）并重置
+            agg.SetResult(1, 9, 9);                  // 清单里没有这个点位
+            Eq("清单外点位被忽略（进度仍 0/2）", false, ReadPrivateBool(agg, "_resultReady"));
+            agg.SetResult(1, 2, 1);
+            agg.SetResult(1, 2, 2);
+            Eq("新件全部 OK：整件判定=OK(1)", 1, ReadPrivateInt(agg, "_result"));
+            Eq("新件已结算", true, ReadPrivateBool(agg, "_resultReady"));
 
-            // 点位数未知（0）→ 不靠凑数，只靠空闲超时兜底结算
-            agg.BeginPiece(0);
-            agg.SetResult(2);
-            Eq("点位数未知时：单点位不立即结算（等空闲超时）", false, ReadPrivateBool(agg, "_resultReady"));
+            // 已结算后晚到的点位：绝不改写结论（MES 可能已取走）
+            agg.SetResult(2, 2, 1);                  // 晚到的 NG
+            Eq("已结算后晚到 NG 不改写判定（仍 OK(1)）", 1, ReadPrivateInt(agg, "_result"));
+
+            // 同 SN 重做（打手动后重扫 / 某点位 NG 重拍）：上一批作废、重新从第一个点位累计
+            var pieceC = new List<StationKey> { new StationKey(2, 1), new StationKey(2, 2) };
+            agg.BeginPiece(pieceC, "SN-C");
+            agg.SetResult(2, 2, 1);                  // 第一个点位 NG
+            Eq("重做前：未结算", false, ReadPrivateBool(agg, "_resultReady"));
+            agg.BeginPiece(pieceC, "SN-C");          // 同 SN 重新扫码 → 作废上一批
+            Eq("同 SN 重做：上一批作废，进度归零（未结算）", false, ReadPrivateBool(agg, "_resultReady"));
+            agg.SetResult(1, 2, 1);
+            agg.SetResult(1, 2, 2);
+            Eq("同 SN 重做后全部 OK：判定=OK(1)（上一批的 NG 不残留）", 1, ReadPrivateInt(agg, "_result"));
+
+            // 下一件到达时上一批没拍完：按已检测结果结算（绝不丢数据）
+            var pieceD = new List<StationKey> { new StationKey(2, 1), new StationKey(2, 2) };
+            agg.BeginPiece(pieceD, "SN-D");
+            agg.SetResult(2, 2, 1);                  // 只拍 1/2，且 NG
+            Eq("下一件前：未结算", false, ReadPrivateBool(agg, "_resultReady"));
+            agg.BeginPiece(new List<StationKey> { new StationKey(2, 1) }, "SN-E");   // 新 SN 到达
+            // 上一批的结算结果进"待发送队列"（V2.18.5）：_result/_resultReady 已被新件重置，
+            // 所以要看队尾那条记录，而不是读 _result（那永远是当前新件的 0）。
+            var pendingAfterNext = ReadPendingResults(agg);
+            Check("新 SN 到达：上一批按已拍结果结算并入队", pendingAfterNext.Count > 0);
+            Eq("上一批判定=NG(2)（只拍了一个点位，NG 优先）",
+                2, pendingAfterNext[pendingAfterNext.Count - 1]);
+
+            // 失败点位按 NG 计入（SetStationFailed，V2.18.5）：点位没拍成不能算 OK
+            var pieceF = new List<StationKey> { new StationKey(2, 1), new StationKey(2, 2) };
+            agg.BeginPiece(pieceF, "SN-F");
+            agg.SetResult(1, 2, 1);                  // 点位1 OK
+            agg.SetStationFailed(2, 2);              // 点位2 触发/切程序失败 → 按 NG
+            Eq("失败点位计入后收齐：已结算", true, ReadPrivateBool(agg, "_resultReady"));
+            Eq("失败点位让整件判 NG(2)", 2, ReadPrivateInt(agg, "_result"));
+
+            // 手动强制结算（ForceSettleCurrentPiece，V2.18.5）
+            var pieceG = new List<StationKey>
+            {
+                new StationKey(2, 1), new StationKey(2, 2), new StationKey(1, 1)
+            };
+            agg.BeginPiece(pieceG, "SN-G");
+            agg.SetResult(1, 2, 1);
+            Eq("手动结算：未拍满时本应未结算", false, ReadPrivateBool(agg, "_resultReady"));
+            Check("手动强制结算返回 true", agg.ForceSettleCurrentPiece("测试"));
+            Eq("手动强制结算后已定稿", true, ReadPrivateBool(agg, "_resultReady"));
+            Eq("手动强制结算：已拍点位全 OK → 判定 OK(1)", 1, ReadPrivateInt(agg, "_result"));
+            Check("已结算后再调 ForceSettleCurrentPiece 返回 false",
+                !agg.ForceSettleCurrentPiece("重复调用"));
+
+            // 点位数未知（空清单）→ 不靠集合，只靠下一批/超长兜底结算
+            agg.BeginPiece(new List<StationKey>(), "SN-UNKNOWN");
+            agg.SetResult(2, 2, 1);
+            Eq("清单为空时：点位不立即结算（等兜底）", false, ReadPrivateBool(agg, "_resultReady"));
         }
         catch (Exception ex) { Check("Aggregate 语义测试不应抛异常 (异常:" + ex.GetType().Name + ")", false); }
         finally { agg.Dispose(); }
+
+        // ⑬.1 待发送队列（V2.18.5）：结算与发送解耦，新件开始不能把上一件还没发出去的数据冲掉。
+        // 这是 V2.18.4 及以前的隐性丢件点——BeginPiece 会清 _result，若写线程直接从 _result 读，
+        // 上一件在 MES 取走之前就被重置，MES 永远收不到。
+        var q = new S7RelayService(new S7RelayConfig
+        {
+            Enabled = true, IpAddress = "127.0.0.1", TimeoutMs = 500,
+            WriteIntervalMs = 5000, ResultMode = S7ResultModes.Aggregate
+        });
+        try
+        {
+            q.BeginPiece(new List<StationKey> { new StationKey(2, 1) }, "SN-Q1");
+            q.SetResult(1, 2, 1);                                   // 收齐 → 结算入队
+            Eq("结算后待发送队列深度=1", 1, q.PendingCount);
+            q.BeginPiece(new List<StationKey> { new StationKey(2, 1) }, "SN-Q2");  // 新件开始
+            Eq("开始新件不丢上一件待发送记录（仍 1 条）", 1, q.PendingCount);
+            q.SetResult(1, 2, 1);
+            Eq("两件都已结算：队列深度=2", 2, q.PendingCount);
+            // 同 SN 重做（重扫）→ 撤回该 SN 还没被 MES 取走的记录，防 MES 收到同一 SN 两条
+            q.BeginPiece(new List<StationKey> { new StationKey(2, 1) }, "SN-Q2");
+            Eq("同 SN 重做撤回该 SN 的未发送记录（只剩 SN-Q1 的 1 条）", 1, q.PendingCount);
+        }
+        catch (Exception ex) { Check("待发送队列测试不应抛异常 (异常:" + ex.GetType().Name + ")", false); }
+        finally { q.Dispose(); }
 
         // ⑭ PerStation 语义：每个点位都立即出结果（保持 V2.18.0 行为）
         var per = new S7RelayService(new S7RelayConfig
@@ -869,26 +962,32 @@ internal static class TestRunner
         });
         try
         {
-            per.BeginPiece(3);
-            per.SetResult(1);
+            per.BeginPiece(new List<StationKey>
+            {
+                new StationKey(2, 1), new StationKey(2, 2), new StationKey(1, 1)
+            }, "SN-PER");
+            per.SetResult(1, 2, 1);
             Eq("PerStation：第1个点位立即出结果", true, ReadPrivateBool(per, "_resultReady"));
             Eq("PerStation：结果=OK(1)", 1, ReadPrivateInt(per, "_result"));
-            per.SetResult(2);
+            per.SetResult(2, 2, 2);
             Eq("PerStation：第2个点位立即覆盖成 NG(2)", 2, ReadPrivateInt(per, "_result"));
             // 异常值归一：绝不把脏值当 OK
-            per.SetResult(99);
+            per.SetResult(99, 1, 1);
             Eq("PerStation：异常值 99 归一成 NG(2)", 2, ReadPrivateInt(per, "_result"));
+            // V2.18.5 队列语义：后写覆盖前写——未发出的旧记录被清掉，只保留最新一条
+            Eq("PerStation：待发送队列只保留最新 1 条（后写覆盖）", 1, per.PendingCount);
         }
         catch (Exception ex) { Check("PerStation 语义测试不应抛异常 (异常:" + ex.GetType().Name + ")", false); }
         finally { per.Dispose(); }
 
-        // ⑮ 未启用时 BeginPiece 不改变任何状态（不能因为没启用就崩/卡）
+        // ⑮ 未启用时 BeginPiece/SetResult 不改变任何状态（不能因为没启用就崩/卡）
         var offS7 = new S7RelayService(new S7RelayConfig { Enabled = false });
         try
         {
-            offS7.BeginPiece(10);
-            offS7.SetResult(1);
+            offS7.BeginPiece(new List<StationKey> { new StationKey(2, 1) }, "SN-OFF");
+            offS7.SetResult(1, 2, 1);
             Eq("未启用：BeginPiece/SetResult 不产生结果", false, ReadPrivateBool(offS7, "_resultReady"));
+            Check("未启用：ForceSettleCurrentPiece 返回 false", !offS7.ForceSettleCurrentPiece("测试"));
         }
         catch (Exception ex) { Check("未启用时 BeginPiece 不应抛异常 (异常:" + ex.GetType().Name + ")", false); }
         finally { offS7.Dispose(); }
@@ -1181,8 +1280,23 @@ internal static class TestRunner
     /// <summary>反射读 S7RelayService 的私有 int 字段（测试专用）。</summary>
     private static int ReadPrivateInt(object obj, string field)
     {
-        var f = obj.GetType().GetField(field, BindingFlags.NonPublic | BindingFlags.Instance);
+        var f = obj.GetType().GetField(field, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
         return f == null ? int.MinValue : (int)f.GetValue(obj);
+    }
+
+    /// <summary>
+    /// 反射读 S7RelayService 待发送队列里各件的判定（按入队顺序，测试专用）。
+    /// 队列元素是私有嵌套类型 PendingPiece，字段 Serial/Result 可直接读。
+    /// </summary>
+    private static List<int> ReadPendingResults(object svc)
+    {
+        var list = new List<int>();
+        var f = svc.GetType().GetField("_pending", BindingFlags.NonPublic | BindingFlags.Instance);
+        if (f == null) return list;
+        var q = f.GetValue(svc) as System.Collections.IEnumerable;
+        if (q == null) return list;
+        foreach (var item in q) list.Add(ReadPrivateInt(item, "Result"));
+        return list;
     }
 
     private static void TestI18n()

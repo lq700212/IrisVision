@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Text;
 using System.Threading;
 using HslCommunication;
@@ -9,14 +10,47 @@ using IrisVision.Utils;
 namespace IrisVision.Services
 {
     /// <summary>
+    /// 点位身份（V2.18.5）：相机 ID + 点位号，整件汇总用它记录"哪些点位已完成"。
+    ///
+    /// 【为什么需要它】V2.18.1 的 Aggregate 只数"完成了几个点位"，有两个隐患：
+    ///   ① PLC 重发同一请求（暂停恢复/握手重试）会重复计数 → 提前凑满、漏算后面的点位；
+    ///   ② 漏发一个点位时只能报"差 1 个"，现场无法知道差哪个。
+    /// 改成集合后：重复请求自动去重，缺点位能按名字报出来，结算判据也从"数量"变成"集合包含"。
+    ///
+    /// 【为什么手写 Equals/GetHashCode】HashSet 的判定全靠它们；值类型默认实现虽可用，
+    /// 但显式实现能保证字段顺序/装箱行为确定，也便于日志输出。
+    /// </summary>
+    public struct StationKey : IEquatable<StationKey>
+    {
+        /// <summary>相机 ID（CameraConfig.CameraId，上=2/下=1；与窗口映射同一口径）</summary>
+        public int CameraId;
+        /// <summary>相机点位号（CameraConfig 点位表里的 StationNo）</summary>
+        public int StationNo;
+
+        public StationKey(int cameraId, int stationNo)
+        {
+            CameraId = cameraId;
+            StationNo = stationNo;
+        }
+
+        public bool Equals(StationKey other) => CameraId == other.CameraId && StationNo == other.StationNo;
+        public override bool Equals(object obj) => obj is StationKey other && Equals(other);
+        public override int GetHashCode() => (CameraId * 397) ^ StationNo;
+        public override string ToString() => $"相机{CameraId}/点位{StationNo}";
+    }
+
+    /// <summary>
     /// S7-300 / MES 中转服务（V2.18.0）：把本件 SN、判定结果、心跳按固定偏移写进 S7-300 的 DB1，
     /// 客户 MES 只读 DB1 取数据（MES 点表不改，仅连接 Slot 1→2）。
     ///
     /// ┌──────────────────────────────────────────────────────────────────────┐
     /// │  业务线程（协调器）                S7RelayService                 S7-300 │
     /// │  ─────────────────                ────────────────                 ────── │
-    /// │  扫码 OK/补录 ──SetSerialNumber──►  _serial（最新值缓存）               │
-    /// │  判定完成   ──SetResult─────────►  _result（最新值缓存）               │
+    /// │  扫码/补录 ──BeginPiece(清单,SN)─►  重置本批应检点位集合               │
+    /// │  点位判定   ──SetResult/失败────►  累加已完成点位（去重/NG 优先）       │
+    /// │                                    │ 集合补齐/下一件/手动/超长兜底 → 结算 │
+    /// │                                    ▼                                 │
+    /// │                                  待发送队列 _pending（逐件发，不互相覆盖）│
     /// │                                    │                                 │
     /// │                                    └─ 定时写线程（200ms）────────────►│ DB1  │
     /// │                                       ① 心跳翻转（1s）                │      │
@@ -63,25 +97,53 @@ namespace IrisVision.Services
         private string _serial = "";       // 本件 SN（空串 = 无有效 SN，写空 S7 String）
         private int _result;               // 本件判定：0=未出，1=OK，2=NG
 
-        // ── 整件汇总状态（V2.18.1，仅 ResultMode=Aggregate 时使用；受 _stateLock 保护）──
+        // ── 整件汇总状态（V2.18.1 引入；V2.18.5 由"数个数"升级为"点位集合"；受 _stateLock 保护）──
         // 说明：Aggregate 模式下"一个工件只往 MES 发一条"，所以必须自己攒各点位的判定，
         // 等整件所有点位都拍完再一次性发最终结论（NG 优先）。各字段含义：
-        //   _aggNg        本轮是否已出现 NG（一旦为 true 就不再回退——NG 优先，绝不因后续 OK 抹掉）
-        //   _aggShot      本轮已完成的点位数（每报一个点位 +1）
-        //   _aggTarget    本轮应拍的总点位数（协调器 BeginPiece 传入，0=未知→只用空闲超时兜底）
-        //   _aggLastUtc   最后一个点位结果的到达时刻（空闲超时兜底用）
-        //   _resultReady  本件最终判定是否已出（Aggregate 模式下只有它为 true 才允许写 DB1，
-        //                 避免"SN 刚到、判定还没出"就把 Result=0 推给 MES）
+        //   _aggNg            本批是否已出现 NG（一旦为 true 就不再回退——NG 优先，绝不因后续 OK 抹掉）
+        //   _expectedStations 本批应检点位清单（协调器按"窗口↔点位映射 + 窗口启用"算出来；
+        //                     空集合=点位数未知，只靠下一批到达/超长兜底结算）
+        //   _doneStations     本批已完成点位（按 (相机ID,点位号) 去重：PLC 重发同一请求不会重复计数）
+        //   _aggLastUtc       最后一个点位结果的到达时刻（超长兜底用）
+        //   _resultReady      本批最终判定是否已出（Aggregate 模式下只有它为 true 才允许写 DB1，
+        //                     避免"SN 刚到、判定还没出"就把 Result=0 推给 MES）
+        //   _pieceSerial      本批 SN（V2.18.5：用于区分"同 SN 重做"与"下一件"，见 BeginPiece）
         private bool _aggNg;
-        private int _aggShot;
-        private int _aggTarget;
+        private readonly HashSet<StationKey> _expectedStations = new HashSet<StationKey>();
+        private readonly HashSet<StationKey> _doneStations = new HashSet<StationKey>();
         private DateTime _aggLastUtc = DateTime.MinValue;
         private bool _resultReady;
         // 本件是否已由协调器 BeginPiece 显式开启（V2.18.1）。
         // 用于区分两种"点位数未知"：
         //   false = 协调器根本没调 BeginPiece（旧调用路径/单元测试直接调 SetResult）→ 立即结算，绝不丢结果；
-        //   true  = 协调器调了 BeginPiece(0)（明确表示"点位数未知"）→ 只靠空闲超时兜底结算。
+        //   true  = 协调器调了 BeginPiece（明确表示"这批应检点位就这些"）→ 只按集合补齐/兜底结算。
         private bool _pieceStarted;
+        // 本批 SN（V2.18.5）：用于在 BeginPiece 时区分"同 SN 重做"（作废上一批）与"下一件"（结算上一批）。
+        // 不能直接复用 _serial：_serial 会被人工补录随时覆盖，而这里要的是"上一批开始时的身份"。
+        private string _pieceSerial = "";
+
+        /// <summary>
+        /// 待发送的整件记录（已结算、但还没写进 DB1）。V2.18.5 引入。
+        /// MES 的 DB1 本质是"单槽邮箱"（一个条码 + 一个判定 + Read_ready 握手），同一时刻
+        /// 只能有一件在路上；而协调器可能在上一件还没发出去时就开始下一件（换件/重做/兜底结算）。
+        /// 若只有一个 _result 槽，"上一批结算"会立刻被新批次重置覆盖 → MES 永远收不到那一件。
+        /// </summary>
+        private sealed class PendingPiece
+        {
+            public string Serial = "";
+            public int Result;
+        }
+
+        /// <summary>
+        /// 待发送队列（V2.18.5，受 _stateLock 保护）：已结算的件按发生顺序排队，写线程逐件发送
+        /// （等 MES 回 COMPLETE 或 15 秒超时后才发下一件，绝不覆盖 MES 还没取走的数据）。
+        /// 深度上限 <see cref="MaxPending"/>：MES 长期不回 COMPLETE 时丢弃最旧的一条并告警，
+        /// 防队列无限增长吃内存（正常情况下最多 1~2 条）。
+        /// </summary>
+        private readonly Queue<PendingPiece> _pending = new Queue<PendingPiece>();
+
+        /// <summary>待发送队列深度上限（超出丢最旧 + 告警）。</summary>
+        private const int MaxPending = 4;
 
         // ── 握手状态（仅写线程读写）──
         private bool _heartbeat;           // PLC_heartbeat 当前电平（每秒翻转）
@@ -102,6 +164,15 @@ namespace IrisVision.Services
 
         /// <summary>连接状态（供主界面状态灯/开发者模式窗体展示）。</summary>
         public bool IsConnected => _connected;
+
+        /// <summary>
+        /// 待发送队列深度（V2.18.5，供状态灯/排查：正常情况下最多 1~2 件）。
+        /// 持续 >1 说明 MES 没在取数据（未回 COMPLETE/未订阅），配合 LastError 一起看。
+        /// </summary>
+        public int PendingCount
+        {
+            get { lock (_stateLock) return _pending.Count; }
+        }
 
         /// <summary>最近一次错误信息（供界面展示排查，空串=无错误）。</summary>
         public string LastError { get; private set; } = "";
@@ -133,10 +204,14 @@ namespace IrisVision.Services
         }
 
         /// <summary>
-        /// 更新本件 SN（协调器扫码 OK / 人工补录时调用，后台线程）。
+        /// 更新本件 SN（协调器 DeliverSerialNumber 调用，后台线程）。
         /// 只写缓存并标记"数据待取"，真正的写盘由后台线程按周期完成——微秒级返回，
         /// 绝不影响协调器的 40004 握手节拍。
         /// 传 "" 表示本件无有效 SN（扫码失败/超时），写空 S7 String 防上一件条码残留被 MES 误读。
+        ///
+        /// 【V2.18.5 注意】整件汇总（Aggregate）模式下本方法只更新"当前批的 SN 缓存"，
+        /// **不会立刻把 SN 写进 DB1**——MES 收到的永远是"整件结算后的一条记录（SN + 总判定）"，
+        /// 由待发送队列在结算时统一发。逐点位模式（PerStation）仍按原行为立即写。
         /// </summary>
         public void SetSerialNumber(string serial)
         {
@@ -159,39 +234,65 @@ namespace IrisVision.Services
         }
 
         /// <summary>
-        /// 更新本件判定结果（协调器拍照判定完成时调用，后台线程）。
+        /// 更新本件【某个点位】的判定（协调器 DoCameraShot 判定即写时调用，后台线程）。
         /// code 语义与汇川结果寄存器一致：1=OK、2=NG（其它值按 NG 处理，绝不把异常值当 OK）。
         ///
-        /// 【V2.18.1 按 ResultMode 分两种语义（见 S7ResultModes）】
-        ///   - `PerStation`：本调用就是"这个点位的结果"，立即写进 _result 并置 _resultReady，
-        ///     后台线程下一个周期就发出去（同 SN 会有多条记录，后写覆盖前写）。
-        ///   - `Aggregate`（默认）：本调用只是"又一个点位拍完了"，只累加统计
-        ///     （_aggShot+1、出现过 NG 就置 _aggNg），**不立即发**；等整件所有点位都拍完
-        ///     （_aggShot 达到 _aggTarget，或空闲超时兜底）才一次性结算成 1/2 发给 MES。
-        ///     NG 优先：只要出现过一次 NG，整件就是 NG，绝不会被后续点位的 OK 抹掉。
+        /// 【V2.18.5 按点位身份去重（重要）】
+        ///   - 同一件内重复上报（PLC 重发同一请求、握手重试、暂停恢复后重发）只合并判定
+        ///     （NG 优先），**不重复计数**——这正是 V2.18.1"数个数"方案的最大隐患：
+        ///     重发 2 次 + 漏发 1 次，个数照样凑满，整件被当成"完整"发出去。
+        ///   - 不在本件应检清单里的点位只记 WARN、不计入（型号切换瞬间/配置没更新的脏请求），
+        ///     否则计数虚高会让本件提前结算、后面的真实点位被漏算。
+        /// 结算判据见 <see cref="IsPieceComplete"/>：已完成集合覆盖应检清单才结算。
+        /// </summary>
+        /// <param name="code">判定：1=OK，其它=NG</param>
+        /// <param name="cameraId">点位所属相机 ID（CameraConfig.CameraId）</param>
+        /// <param name="stationNo">点位号（CameraConfig 点位表里的 StationNo）</param>
+        public void SetResult(int code, int cameraId, int stationNo)
+        {
+            SetResultCore(code, new StationKey(cameraId, stationNo), true);
+        }
+
+        /// <summary>
+        /// 旧签名（无点位身份）：仅用于"从未 BeginPiece"的兼容路径与单元测试。
+        /// 本件已开启应检清单时会被拒绝（记 WARN）——没有点位身份就无法去重，
+        /// 放进来会让汇总永远凑不齐或提前凑满，必须逼调用方传点位。
         /// </summary>
         public void SetResult(int code)
+        {
+            SetResultCore(code, default(StationKey), false);
+        }
+
+        /// <summary>
+        /// SetResult / SetStationFailed 的唯一实现（V2.18.5 收口，禁止再各写一套）：
+        /// hasKey=false 表示调用方没给点位身份（旧签名），按"兼容/测试"语义处理。
+        /// </summary>
+        private void SetResultCore(int code, StationKey key, bool hasKey)
         {
             if (!_cfg.Enabled || _disposed) return;
             // 编码归一：1=OK，其它（2/异常值）=NG——与汇川结果寄存器口径一致，绝不把脏值当 OK
             bool isOk = code == 1;
             int normalized = isOk ? 1 : 2;
             string log = null;   // 先在锁内拼好日志文本，锁外再写盘（日志 IO 不占业务锁）
+            string warn = null;  // 队列溢出等异常告警，同样锁外写
 
             if (!S7ResultModes.IsAggregate(_cfg.ResultMode))
             {
-                // PerStation：逐点位立即发（保持 V2.18.0 的原有行为）
+                // PerStation：逐点位立即发（保持 V2.18.0 的原有行为；MES 只能看到最后一条）。
+                // V2.18.5 起统一走待发送队列（EnqueueSettledLocked 会先清掉未发出的旧记录，
+                // 保持"后写覆盖前写"语义），发送路径与 Aggregate 完全同一条，不再各写一套。
                 lock (_stateLock)
                 {
                     _result = normalized;
                     _resultReady = true;
+                    warn = EnqueueSettledLocked(_serial, normalized);
                 }
                 log = $"S7 中转：收到点位判定={ResultText(normalized)}"
-                    + $"（ResultMode=PerStation，下个写入周期即写 DB{_cfg.DataBlock}.DBW{_cfg.ResultOffset}）";
+                    + $"（ResultMode=PerStation，已入待发送队列，下个写入周期即写 DB{_cfg.DataBlock}.DBW{_cfg.ResultOffset}）";
             }
             else
             {
-                // Aggregate：累加本点位判定，够数/超时才结算
+                // Aggregate：把点位记进"已完成集合"，收齐应检清单才结算
                 lock (_stateLock)
                 {
                     if (!_pieceStarted)
@@ -200,72 +301,303 @@ namespace IrisVision.Services
                         // 直接把本次当作"整件唯一的一个点位"，立即结算，绝不把结果丢掉。
                         _result = normalized;
                         _resultReady = true;
+                        warn = EnqueueSettledLocked(_serial, normalized);
                         log = $"S7 中转：收到判定={ResultText(normalized)}"
                             + "（从未 BeginPiece，按整件唯一一个点位立即结算）";
                     }
+                    else if (_resultReady)
+                    {
+                        // 【V2.18.5 已结算定稿防御】本批已经结算（集合补齐 / 下一批到达 / 手动强制 /
+                        // 超长兜底），结论已定、可能已被 MES 取走，晚到的点位**绝不能再改写**——
+                        // 典型来源：PLC 重发已完成的点位、暂停恢复后补发的旧请求、型号切换瞬间的脏请求。
+                        // 若放行，轻则重复计数，重则把已经发出去的 OK 改成 NG（MES 数据前后矛盾）。
+                        log = $"S7 中转：收到点位 {key} 判定={ResultText(normalized)}，但本批已结算"
+                            + $"（SN=\"{_pieceSerial}\"，判定={ResultText(_result)}），已忽略——"
+                            + "要重测请重新扫码（同 SN 重做会作废上一批并重新累计）";
+                    }
+                    else if (!hasKey)
+                    {
+                        // 有清单却用旧签名：无法判断是哪个点位，宁可拒绝也不能污染计数
+                        log = "S7 中转：收到【无点位身份】的判定，已忽略——本件已开启应检清单，"
+                            + "请改用 SetResult(code, cameraId, stationNo)（否则无法去重/无法判断缺哪个点位）";
+                    }
+                    else if (!_expectedStations.Contains(key))
+                    {
+                        // 不在应检清单：不计入（型号切换瞬间的脏请求/映射里没有的点位）
+                        log = $"S7 中转：收到不在应检清单内的点位 {key}，已忽略"
+                            + $"（本件应检 {_expectedStations.Count} 个点位）";
+                    }
                     else
                     {
-                        _aggShot++;
-                        if (!isOk) _aggNg = true;
+                        bool added = _doneStations.Add(key);
+                        if (!isOk) _aggNg = true;   // 重复上报也要合并 NG（NG 优先绝不丢失）
                         _aggLastUtc = DateTime.UtcNow;
-                        if (_aggTarget > 0 && _aggShot >= _aggTarget)
+
+                        if (!added)
                         {
-                            // 所有点位都拍完了 → 结算整件最终判定（NG 优先）
+                            // 重复点位：只合并判定，不推进计数（V2.18.5 去重核心）
+                            log = $"S7 中转：点位 {key} 重复上报（PLC 重发/握手重试），已去重——"
+                                + $"仅合并判定={ResultText(normalized)}，本件进度 {_doneStations.Count}/{_expectedStations.Count}";
+                        }
+                        else if (IsPieceComplete())
+                        {
+                            // 所有点位都到齐 → 结算整件最终判定（NG 优先），并排进待发送队列
                             _result = _aggNg ? 2 : 1;
                             _resultReady = true;
-                            log = $"S7 中转：本件{_aggShot}个点位已全部完成，汇总判定={ResultText(_result)}"
-                                + $"（ResultMode=Aggregate，待写 DB{_cfg.DataBlock}.DBW{_cfg.ResultOffset}）";
+                            warn = EnqueueSettledLocked(_pieceSerial, _result);
+                            log = $"S7 中转：本件 {_doneStations.Count}/{_expectedStations.Count} 个点位已全部完成，"
+                                + $"汇总判定={ResultText(_result)}"
+                                + $"（ResultMode=Aggregate，已入待发送队列，接下来写 DB{_cfg.DataBlock}.DBW{_cfg.ResultOffset}）";
                         }
                         else
                         {
-                            // 未凑满：逐点位留痕，便于现场核对"这一件到底收到了几个点位、有没有 NG"
-                            log = $"S7 中转：收到点位判定={ResultText(normalized)}（Aggregate 累计 {_aggShot}"
-                                + (_aggTarget > 0 ? "/" + _aggTarget : "/?") + "，本件已出现 NG={_aggNg}）";
+                            // 未收齐：逐点位留痕 + 明确报出还缺哪些（现场排查的关键信息）
+                            log = $"S7 中转：收到点位判定={ResultText(normalized)}（Aggregate 进度 {_doneStations.Count}/{_expectedStations.Count}，"
+                                + $"本件已出现 NG={_aggNg}，缺点位：{MissingStationsText()}）";
                         }
                     }
                 }
             }
 
             if (log != null) LogHelper.Info(log);
+            if (warn != null) LogHelper.Warn(warn);
         }
 
         /// <summary>
-        /// 通知"新的一件开始了"（V2.18.1，协调器 BeginScanChannel 收到扫码请求时调用）：
-        /// 重置整件汇总状态并清空上一件的判定，避免把上一件的 OK/NG 当成新件的结论发给 MES。
+        /// 点位"没拍成"时调用（V2.18.5，协调器 DoCameraShot 失败路径专用）：
+        /// 切程序失败、T2 触发/读判定失败、拍照异常等，这个点位根本没拿到有效判定。
         ///
-        /// 【为什么必须有这一步】SetSerialNumber 换 SN 时若不重置 _result，后台线程会立刻
-        /// 看到"新 SN + 上一件的旧判定"这个组合（HasPendingChange 判定为有变化）→ 给 MES
-        /// 发一条"新条码 + 旧结果"的错误记录。这是 V2.18.0 的缺陷，V2.18.1 一并修掉。
+        /// 【为什么按 NG 计】现场语义"汇总 = 所有相机点位的总结果"——一个点位没检测成功，
+        /// 本件就不能算 OK。若不报，它永远凑不齐（只能等兜底结算），而且整件仍可能被判 OK
+        /// （NG 优先只在"真的判出 NG"时生效），等于把一个失败点位藏掉了。
         ///
-        /// 【_resultReady 的作用】新件刚开始时判定还没出，置 false 让后台线程【不写】Result
-        /// （否则 MES 会看到 Result=0 的中间态）；等整件汇总完成（或 PerStation 首个点位
-        /// 判定到达）才置 true 允许写。
+        /// 【与"判定 NG"的区别】MES 侧编码完全相同（2=NG），这里只是把"没拍成"和"判了但不良"
+        /// 在日志上区分开——现场排查时这两件事的处置方式完全不同。
         /// </summary>
-        /// <param name="stationCount">本件预计要拍的点位数（0/负数=未知，此时只靠空闲超时结算）。
-        /// 协调器按"当前型号各相机点位表条目数之和 − 已禁用点位数"传入，用于判断整件是否拍完。</param>
-        public void BeginPiece(int stationCount)
+        public void SetStationFailed(int cameraId, int stationNo)
         {
             if (!_cfg.Enabled || _disposed) return;
-            lock (_stateLock)
-            {
-                _aggNg = false;
-                _aggShot = 0;
-                _aggTarget = Math.Max(0, stationCount);
-                _aggLastUtc = DateTime.UtcNow;
-                _result = 0;              // 清上一件判定，防"新 SN + 旧判定"错配
-                _resultReady = false;     // 新件判定未出，暂不写 Result
-                _pieceStarted = true;     // 标记"协调器已显式开启本件"（见字段注释）
-            }
+            LogHelper.Warn($"S7 中转：点位 相机{cameraId}/点位{stationNo} 未取得有效判定"
+                + "（触发/程序切换/取判定失败），按 NG 计入整件汇总");
+            SetResult(2, cameraId, stationNo);
+        }
+
+        /// <summary>旧签名兼容（无点位身份）：只有"从未 BeginPiece"时才有意义，见 SetResult(int)。</summary>
+        public void SetStationFailed()
+        {
+            if (!_cfg.Enabled || _disposed) return;
+            LogHelper.Warn("S7 中转：点位未取得有效判定（未提供点位身份），按 NG 计入整件汇总");
+            SetResultCore(2, default(StationKey), false);
         }
 
         /// <summary>
-        /// 整件空闲超时兜底（V2.18.1，仅 Aggregate 模式）：距最后一个点位结果超过
-        /// AggregateIdleMs 且仍有未结算的判定时，把已攒到的结果结算掉。
+        /// 本件是否已收齐应检点位（Aggregate 结算判据，V2.18.5）。
+        /// 由于 <see cref="_doneStations"/> 只收 <see cref="_expectedStations"/> 内的点位，
+        /// 数量相等即"全部到齐"；清单为空（点位数未知）时永远返回 false，只靠兜底结算。
+        /// </summary>
+        private bool IsPieceComplete()
+        {
+            return _expectedStations.Count > 0 && _doneStations.Count >= _expectedStations.Count;
+        }
+
+        /// <summary>
+        /// 本件还缺哪些点位（日志用，最多列 12 个防刷屏）。调用方必须持有 _stateLock。
+        /// 现场价值：PLC 漏发/跳点/相机故障时，日志直接写"缺 相机2/点位7、相机1/点位3"，
+        /// 不用再靠"差 1 个"去猜。
+        /// </summary>
+        private string MissingStationsText()
+        {
+            var missing = new List<string>();
+            foreach (var k in _expectedStations)
+            {
+                if (_doneStations.Contains(k)) continue;
+                missing.Add(k.ToString());
+                if (missing.Count >= 12) { missing.Add("…"); break; }
+            }
+            return missing.Count == 0 ? "无" : string.Join("、", missing);
+        }
+
+        /// <summary>
+        /// 把"已结算的一件"排进待发送队列（V2.18.5，调用方必须持有 _stateLock）。
         ///
-        /// 【为什么需要】协调器逐点位跑，但 PLC 未必每个点位都发请求（点位禁用跳 3、
-        /// 操作员中断、某点位失败后 PLC 停线），_aggShot 可能永远达不到 _aggTarget。
-        /// 没有这个兜底，本件结果会一直卡着不发，MES 收不到任何数据。
-        /// 有兜底时"宁可早发已攒到的结论"（NG 优先仍然成立），也不让数据石沉大海。
+        /// 【为什么必须有队列】结算之后协调器可能立刻开始下一件（<see cref="BeginPiece"/> 会
+        /// 把 _result/_resultReady 清零复位）。若只有 _result 一个槽，上一件的结算结果就会被
+        /// 立刻覆盖，写线程再也拿不到它 → MES 永远收不到那一件（这是 V2.18.4 及以前的隐性丢件）。
+        /// 队列让"结算"与"发送"解耦：结算只入队（微秒级），发送由写线程按 MES 握手节奏逐件取。
+        ///
+        /// 【PerStation 的特殊处理】该模式语义是"每个点位都发一条、后写覆盖前写"，
+        /// 所以入队前先清空队列里还没发出去的旧记录（MES 只能看到最后一条，不发反而更符合语义）。
+        ///
+        /// @returns 需要调用方在锁外记 Warn 的告警文本（队列溢出丢最旧），无告警返回 null
+        /// </summary>
+        private string EnqueueSettledLocked(string serial, int result)
+        {
+            // 只有明确判定（1=OK / 2=NG）才值得发给 MES；0/脏值不排（绝不能把"未出"当结论）
+            if (result != 1 && result != 2) return null;
+
+            string warn = null;
+            if (!S7ResultModes.IsAggregate(_cfg.ResultMode))
+            {
+                // PerStation：后写覆盖前写——还没发出去的旧记录直接丢弃
+                _pending.Clear();
+            }
+            if (_pending.Count >= MaxPending)
+            {
+                // MES 长期不回 COMPLETE / 不取数据：丢最旧的（宁可丢老件，也要保证最新件能发）
+                PendingPiece dropped = _pending.Dequeue();
+                warn = $"S7 中转：待发送队列已满（{MaxPending} 件），丢弃最旧一件——"
+                    + $"SN=\"{dropped.Serial}\"，判定={ResultText(dropped.Result)}；"
+                    + "MES 可能长期未回 COMPLETE 或未取走数据，请检查 MES 侧订阅/握手";
+            }
+            _pending.Enqueue(new PendingPiece { Serial = serial ?? "", Result = result });
+            return warn;
+        }
+
+        /// <summary>
+        /// 从待发送队列里移除指定 SN 的未发送记录（V2.18.5，调用方必须持有 _stateLock）。
+        /// 仅用于"同 SN 重做=上一批作废"：若上一批已结算但 MES 还没取走（还在队列里），
+        /// 不撤掉的话 MES 会收到"同一 SN 的两条记录"（先旧后新），与"重做以最新一次为准"冲突。
+        /// @returns 移除的条数（0=没有同 SN 的待发送记录）
+        /// </summary>
+        private int RemovePendingBySerialLocked(string serial)
+        {
+            if (_pending.Count == 0) return 0;
+            int removed = 0;
+            var keep = new List<PendingPiece>(_pending.Count);
+            while (_pending.Count > 0)
+            {
+                PendingPiece p = _pending.Dequeue();
+                if (string.Equals(p.Serial, serial ?? "", StringComparison.Ordinal)) removed++;
+                else keep.Add(p);
+            }
+            foreach (var p in keep) _pending.Enqueue(p);
+            return removed;
+        }
+
+        /// <summary>
+        /// 开启新的一批（V2.18.5 改造；协调器 StepScanChannel 拿到本件 SN 后调用）。
+        ///
+        /// 【为什么调用时机从"扫码请求到达"改到"SN 到达"】现场有三种"新批次"：
+        ///   ① 下一件（SN 不同）→ 上一批若没拍完，按已攒结果结算发出，绝不丢数据；
+        ///   ② 重做（同 SN 重新扫码：打手动、光栅后重新扫码、某点位 NG 重拍）→ 上一批作废；
+        ///   ③ 扫码失败（SN 为空）→ 无法判断，按"下一件"处理（宁可多结算一条，也不吞数据）。
+        /// 要区分 ①② 必须知道新批次的 SN，而 SN 在扫码完成后才拿到，故调用时机后移。
+        ///
+        /// 【为什么要重置 _resultReady】新件刚开始时判定还没出，置 false 让后台线程【不写】Result
+        /// （否则 MES 会看到"新 SN + 上一件旧判定"，或 Result=0 的中间态）。
+        /// </summary>
+        /// <param name="expectedStations">本件应检点位清单（协调器按"窗口↔点位映射 + 窗口启用"算）。
+        /// 传 null/空 = 点位数未知，只靠"下一批到达 / 超长兜底"结算。</param>
+        /// <param name="serial">本件 SN（扫码 OK / 人工补录后；空串=无有效 SN）。</param>
+        public void BeginPiece(IEnumerable<StationKey> expectedStations, string serial)
+        {
+            if (!_cfg.Enabled || _disposed) return;
+            string s = serial ?? "";
+            string log = null;
+            string warn = null;
+            int expectedCount = 0;
+
+            lock (_stateLock)
+            {
+                bool sameSerial = s.Length > 0
+                    && _pieceStarted
+                    && string.Equals(s, _pieceSerial, StringComparison.Ordinal);
+
+                // ① 先处理上一批还没结算的数据（V2.18.5：绝不因为新批次开始就把已拍数据吞掉）
+                if (_pieceStarted && !_resultReady && _doneStations.Count > 0)
+                {
+                    if (sameSerial)
+                    {
+                        // 重做：同 SN 重新扫码（打手动/光栅后重扫/某点位 NG 重拍），上一批作废
+                        log = $"S7 中转：同一 SN（{s}）重新扫码=重做——上一批已拍 {_doneStations.Count}/{_expectedStations.Count} 个点位作废，"
+                            + "重新从第一个点位开始累计（打手动/光栅恢复后重扫/NG 重拍）";
+                    }
+                    else
+                    {
+                        // 下一件开始（或新 SN 无法判断）：上一批按已检测结果结算，保证 MES 一定收到。
+                        // 结算结果进待发送队列（不能只放 _result：下面第 ② 步就会把它清零复位）。
+                        _result = _aggNg ? 2 : 1;
+                        _resultReady = true;
+                        warn = EnqueueSettledLocked(_pieceSerial, _result);
+                        log = $"S7 中转：下一件开始（新 SN=\"{s}\"），上一批只完成 {_doneStations.Count}/{_expectedStations.Count} 个点位，"
+                            + $"按已检测结果结算判定={ResultText(_result)}（缺点位：{MissingStationsText()}）";
+                    }
+                }
+                else if (sameSerial)
+                {
+                    // 上一批已经结算（集合补齐/手动/兜底）后又要重做：把还没被 MES 取走的旧记录撤掉，
+                    // 防 MES 收到"同一 SN 两条记录"（先旧后新），与"重做以最新一次为准"冲突。
+                    // 已写进 DB1 且正等 COMPLETE 的那条撤不回来（MES 可能已读），日志说明即可。
+                    int removed = RemovePendingBySerialLocked(s);
+                    if (removed > 0)
+                        log = $"S7 中转：同一 SN（{s}）重新扫码=重做——撤回待发送队列中该 SN 的 {removed} 条未取走记录（上一批作废）";
+                }
+
+                // ② 重置本批状态（顺序：先清 resultReady 再动 SN，杜绝"新 SN + 旧判定"的窗口）
+                _aggNg = false;
+                _expectedStations.Clear();
+                if (expectedStations != null)
+                {
+                    foreach (var k in expectedStations) _expectedStations.Add(k);
+                }
+                _doneStations.Clear();
+                _aggLastUtc = DateTime.UtcNow;
+                _result = 0;              // 清上一批判定，防"新 SN + 旧判定"错配
+                _resultReady = false;     // 新批判定未出，暂不写 Result
+                _pieceStarted = true;     // 标记"协调器已显式开启本批"（见字段注释）
+                _pieceSerial = s;
+                _serial = s;
+                expectedCount = _expectedStations.Count;
+            }
+
+            if (log != null) LogHelper.Info(log);
+            if (warn != null) LogHelper.Warn(warn);
+            LogHelper.Info($"S7 中转：新批次开始——SN=\"{s}\"，应检 {expectedCount} 个点位"
+                + (expectedCount == 0 ? "（点位数未知，只靠下一批到达/超长兜底结算）" : ""));
+        }
+
+        /// <summary>
+        /// 操作员手动强制结算本件（V2.18.5）：现场遇到"某点位永远不来"（相机坏、PLC 漏发、
+        /// 产线提前收工）时，不想干等超长兜底，点一下就把已攒结果发给 MES。
+        ///
+        /// 【不会做什么】不改点位集合、不重开批次——结算后本批定稿，后续再到点位不再计入
+        /// （要重测请重新扫码，走"同 SN 重做"逻辑重新开始）。
+        /// </summary>
+        /// <param name="reason">原因（写日志，便于追溯是谁/为什么手动结算的）</param>
+        /// <returns>true=已结算；false=没东西可结算 / 已结算过 / 未启用</returns>
+        public bool ForceSettleCurrentPiece(string reason)
+        {
+            if (!_cfg.Enabled || _disposed) return false;
+            string log = null;
+            string warn = null;
+            bool settled = false;
+            lock (_stateLock)
+            {
+                if (!_pieceStarted || _resultReady || _doneStations.Count == 0) return false;
+                _result = _aggNg ? 2 : 1;
+                _resultReady = true;
+                settled = true;
+                warn = EnqueueSettledLocked(_pieceSerial, _result);
+                log = $"S7 中转：操作员手动强制结算本件——SN=\"{_pieceSerial}\"，"
+                    + $"已收 {_doneStations.Count}/{_expectedStations.Count} 个点位，判定={ResultText(_result)}，"
+                    + $"缺点位：{MissingStationsText()}；原因：{reason}";
+            }
+            if (log != null) LogHelper.Warn(log);
+            if (warn != null) LogHelper.Warn(warn);
+            return settled;
+        }
+
+        /// <summary>
+        /// 整件超长兜底结算（V2.18.1 引入；V2.18.5 从"空闲 3 秒"改成"超长兜底"，仅 Aggregate 模式）。
+        ///
+        /// 【为什么不能再用短超时】"暂停"（打手动、光栅被挡）时 PLC 停止发点位请求，从数据上看
+        /// 和"本件已经拍完"完全一样。若照 V2.18.1 的 3 秒空闲就结算，暂停超过 3 秒就会把
+        /// "只拍了前几个点位"的结果提前发给 MES，恢复后剩余点位再也改不了这个结论。
+        ///
+        /// 【现在的语义】结算主判据是"应检点位集合全部到齐"（<see cref="IsPieceComplete"/>），
+        /// 次判据是"下一批开始"（见 <see cref="BeginPiece"/>）。本方法只是最后一道自愈：
+        /// 这一件彻底没人管了（相机全坏、产线散场、PLC 永久漏发），也保证 MES 最终能收到数据。
+        /// 默认超时 5 分钟（配置 aggregateIdleMs），正常生产永远不会触发——它只兜异常。
         /// </summary>
         /// <returns>本轮是否刚刚结算出一件（供调用方记日志）</returns>
         private bool TrySettleAggregateByTimeout()
@@ -273,20 +605,25 @@ namespace IrisVision.Services
             if (S7ResultModes.IsAggregate(_cfg.ResultMode) == false) return false;
             int idleMs = Math.Max(500, _cfg.AggregateIdleMs);
             string log = null;
+            string warn = null;
             lock (_stateLock)
             {
                 if (_resultReady) return false;             // 已经结算过（或 PerStation 已出结果）
-                if (_aggShot <= 0) return false;            // 一个点位都没拍到，没什么可结算
+                if (_doneStations.Count <= 0) return false; // 一个点位都没拍到，没什么可结算
+                if (_aggLastUtc == DateTime.MinValue) return false;
                 if ((DateTime.UtcNow - _aggLastUtc).TotalMilliseconds < idleMs) return false;
 
                 _result = _aggNg ? 2 : 1;
                 _resultReady = true;
-                log = $"S7 中转：整件空闲超过 {idleMs}ms 未再有新点位（已收 {_aggShot}"
-                    + (_aggTarget > 0 ? $"/{_aggTarget}" : "") + " 个），按已攒结果结算判定="
-                    + ResultText(_result) + "（ResultMode=Aggregate 超时兜底）";
+                warn = EnqueueSettledLocked(_pieceSerial, _result);
+                log = $"S7 中转：整件超长兜底结算——SN=\"{_pieceSerial}\"，距最后点位已超 {idleMs}ms，"
+                    + $"只收 {_doneStations.Count}/{_expectedStations.Count} 个点位，"
+                    + $"按已攒结果结算判定={ResultText(_result)}（缺点位：{MissingStationsText()}；"
+                    + "正常生产不应出现，请排查 PLC 是否漏发/相机是否连续失败）";
             }
             // 锁外写日志（本方法由后台写线程调用，虽不占业务锁但保持统一纪律）
-            if (log != null) LogHelper.Info(log);
+            if (log != null) LogHelper.Warn(log);
+            if (warn != null) LogHelper.Warn(warn);
             return true;
         }
 
@@ -338,37 +675,45 @@ namespace IrisVision.Services
                     }
                 }
 
-                // ②.5 整件汇总超时兜底（V2.18.1，仅 Aggregate）：PLC 未必每个点位都发请求，
-                //     若久等不到"凑满点位数"就按已攒结果结算，避免本件结果永远发不出去。
+                // ②.5 整件"超长兜底"结算（V2.18.1 引入；V2.18.5 降级为最后一道自愈）：
+                //     正常生产靠"应检点位集合到齐"立即结算，这里只兜"这一件彻底没人管了"
+                //     （相机全坏/产线散场/PLC 永久漏发），保证 MES 最终能收到数据。
                 TrySettleAggregateByTimeout();
 
-                // ③ 有数据待取：写 Barcode + Result，然后置 Read_ready=1 通知 MES 来取。
+                // ③ 从待发送队列取最前面一件，写 Barcode + Result，然后置 Read_ready=1 通知 MES 来取。
                 //    顺序红线：先把数据落 DB1，再置 Read_ready——MES 见到 READY 时数据必已就绪。
-                string serial; int result; bool resultReady;
+                //    【V2.18.5 为什么改成队列】结算（写 _result）与发送解耦：协调器结算上一批后
+                //    会立刻 BeginPiece 开始下一件并清 _result，若直接从 _result 读，上一件永远发不出去。
+                PendingPiece piece;
                 lock (_stateLock)
                 {
-                    serial = _serial;
-                    result = _result;
-                    resultReady = _resultReady;
+                    piece = _pending.Count > 0 ? _pending.Peek() : null;
                 }
-                // 只有"数据相对上次已写有变化"且"上一件已被 MES 取走（Read_ready 已清）"才写新件——
-                // 若上一件 MES 还没取走（_readReady 仍为 true），本轮先不覆盖数据，等下轮
-                // （避免 MES 读到"READY 置位但数据已被下一件覆盖"的错配）。
-                // 【V2.18.1】Aggregate 模式下必须等"整件判定已出"（resultReady）才发：
-                // 新件刚扫码时 SN 变了但判定还没出，此刻发出去就是"新条码 + 上一件旧判定/0"的脏数据。
-                bool changed = HasPendingChange(serial, result);
-                if (changed && !_readReady && resultReady)
+                // 只有"上一件已被 MES 取走（Read_ready 已清）"才写新件——若上一件 MES 还没取走
+                // （_readReady 仍为 true），本轮先不覆盖数据，等下轮（避免 MES 读到
+                // "READY 置位但数据已被下一件覆盖"的错配）。
+                if (piece != null && !_readReady)
                 {
-                    WriteBarcode(serial);
-                    WriteResult(result);
-                    _lastWrittenSerial = serial;
-                    _lastWrittenResult = result;
+                    WriteBarcode(piece.Serial);
+                    WriteResult(piece.Result);
+                    _lastWrittenSerial = piece.Serial;
+                    _lastWrittenResult = piece.Result;
+                    // 数据（条码+判定）已落 DB1 → 立刻出队。
+                    // 【为什么不等 Read_ready 写完】若置 Read_ready 时刚好断连抛异常，队列里还留着
+                    // 这件的话，重连后 MES 取走本件、下一轮会把同一件再发一遍（MES 重复计数）。
+                    // 数据已交付即出队；Read_ready 置位失败由重连后的 FullRewriteNoLock 用
+                    // _lastWrittenSerial/_lastWrittenResult 补写并重新置位，不会丢。
+                    // 必须确认队首仍是同一实例：PerStation 模式下新点位到达会清空队列重建。
+                    lock (_stateLock)
+                    {
+                        if (_pending.Count > 0 && ReferenceEquals(_pending.Peek(), piece)) _pending.Dequeue();
+                    }
                     _readReady = true;
                     _readReadySetUtc = DateTime.UtcNow;
                     WriteBool(_cfg.ReadReadyOffset, true, "Read_ready");
-                    LogHelper.Info($"S7 中转：已写 DB{_cfg.DataBlock} 并置 Read_ready——SN=\"{serial}\"（{serial.Length} 字符）"
-                        + $" → DBB{_cfg.BarcodeOffset}；判定={ResultText(result)} → DBW{_cfg.ResultOffset}；"
-                        + $"Read_ready=1 → DBB{_cfg.ReadReadyOffset}；等待 MES 取走");
+                    LogHelper.Info($"S7 中转：已写 DB{_cfg.DataBlock} 并置 Read_ready——SN=\"{piece.Serial}\"（{piece.Serial.Length} 字符）"
+                        + $" → DBB{_cfg.BarcodeOffset}；判定={ResultText(piece.Result)} → DBW{_cfg.ResultOffset}；"
+                        + $"Read_ready=1 → DBB{_cfg.ReadReadyOffset}；等待 MES 取走（队列剩余 {_pending.Count} 件）");
                 }
 
                 // ④ 读回 MES_heartbeat（只读，文档 7.3 注意 1：上位机不覆盖 MES 写的点位）。
@@ -388,20 +733,7 @@ namespace IrisVision.Services
             }
         }
 
-        /// <summary>
-        /// 本轮是否需要写数据：缓存里的 SN/判定与"上次已写"不同即需要。
-        /// 【为什么用"上次已写值"比对而不是一个 pending 布尔】SetSerialNumber/SetResult 是两路
-        /// 独立调用（扫码先到、判定后到），若只用布尔标记，后到的判定会把先到的 SN 再写一遍
-        /// （无害但多一次网络往返）；用"上次已写值"比对可让两路更新自然合并成一次写入，
-        /// 减少请求数（文档 6.2 批量写要求）。
-        /// </summary>
-        private bool HasPendingChange(string serial, int result)
-        {
-            return !string.Equals(_lastWrittenSerial, serial, StringComparison.Ordinal)
-                   || _lastWrittenResult != result;
-        }
-
-        // "上次已写进 DB1"的快照（仅写线程读写）：用于上面 HasPendingChange 的变化检测
+        // "上次已写进 DB1"的快照（仅写线程读写）：用于重连全量重写与日志追溯。
         private string _lastWrittenSerial;
         private int _lastWrittenResult = -1;
 
@@ -476,31 +808,48 @@ namespace IrisVision.Services
         {
             try
             {
-                // 取一份业务缓存快照（_serial/_result 受 _stateLock 保护，写线程必须锁内读，防读到撕裂值）
-                string serial;
-                bool resultReady;
-                int result;
-                lock (_stateLock) { serial = _serial; resultReady = _resultReady; result = _result; }
+                // 取"当前该摆在 DB1 里的那一件"（V2.18.5，两处来源）：
+                //   - _readReady=true：上一件已写、正等 MES 取走 → 重写它（断线期间 DB1 可能丢了数据）；
+                //   - 否则取待发送队列的队首（已结算、还没发出去的那件）。
+                // 两者都没有 → 不写 Barcode/Result（保持 DB1 原值，绝不把上一件已发出的数据覆盖成空）。
+                string serial = null;
+                int result = 0;
+                if (_readReady)
+                {
+                    serial = _lastWrittenSerial;
+                    result = _lastWrittenResult;
+                }
+                else
+                {
+                    lock (_stateLock)
+                    {
+                        if (_pending.Count > 0)
+                        {
+                            PendingPiece p = _pending.Peek();
+                            serial = p.Serial;
+                            result = p.Result;
+                        }
+                    }
+                }
 
                 WriteBoolNoLock(_cfg.HeartbeatOffset, _heartbeat, "PLC_heartbeat");
                 WriteBoolNoLock(_cfg.ReadReadyOffset, _readReady, "Read_ready");
-                WriteBarcodeNoLock(serial);
-                // 【V2.18.1】判定未出（resultReady=false，如刚启动/新件刚开始）时不写 Result：
-                // 若强行写 0，会把 DB1 里"上一件已发出去的结果"覆盖成 0，MES 侧可能误判；
-                // 保持 DB1 原值、等本件判定真正出来再写，语义更安全。
-                if (resultReady) WriteResultNoLock(result);
-                // 全量重写后，把"上次已写"快照对齐，避免紧接着的正常周期又重复写一遍
-                _lastWrittenSerial = serial;
-                _lastWrittenResult = resultReady ? result : _lastWrittenResult;
+                if (serial != null)
+                {
+                    WriteBarcodeNoLock(serial);
+                    WriteResultNoLock(result);
+                    // 全量重写后对齐"上次已写"快照（供日志/握手追溯）
+                    _lastWrittenSerial = serial;
+                    _lastWrittenResult = result;
+                }
 
                 // 重连后的状态快照：现场排查"断线恢复后 DB1 到底被写成了什么"的关键证据
                 LogHelper.Info($"S7 中转：连接建立后全量重写 DB{_cfg.DataBlock}——"
                     + $"PLC_heartbeat={BoolText(_heartbeat)}→DBB{_cfg.HeartbeatOffset}，"
                     + $"Read_ready={BoolText(_readReady)}→DBB{_cfg.ReadReadyOffset}，"
-                    + $"SN=\"{serial}\"，"
-                    + (resultReady
-                        ? $"判定={ResultText(result)}→DBW{_cfg.ResultOffset}"
-                        : "判定未出（保持 DB1 原值不写）"));
+                    + (serial != null
+                        ? $"SN=\"{serial}\"，判定={ResultText(result)}→DBW{_cfg.ResultOffset}"
+                        : "无待发送件（Barcord/Result 保持 DB1 原值不写）"));
             }
             catch (Exception ex)
             {
@@ -743,6 +1092,12 @@ namespace IrisVision.Services
             try { _writeTimer?.Dispose(); } catch { }
             _writeTimer = null;
             lock (_lock) { ClosePlcNoLock(); }
+            // 关闭时还没发出去的已结算数据：内存态，只能丢弃——记一条告警便于现场追溯
+            // （正常情况 MES 秒回 COMPLETE，队列是空的；有残留说明 MES 侧长期没取数据）。
+            int pending;
+            lock (_stateLock) pending = _pending.Count;
+            if (pending > 0)
+                LogHelper.Warn($"S7 中转关闭时仍有 {pending} 件已结算数据未写入 DB1（MES 未取走），已随服务释放丢弃");
         }
     }
 }

@@ -610,13 +610,11 @@ namespace IrisVision.Services
             // UI 侧 BeginInvoke 回 UI 线程再遍历窗口 SetImage(null)。
             RoundStarted?.Invoke();
 
-            // 【V2.18.1 S7 中转：新件开始】通知 S7 中转服务"这是新的一件"，让它重置整件汇总状态
-            // 并清掉上一件的判定。不这么做的话，SetSerialNumber 换 SN 时 _result 还是上一件的值，
-            // 后台线程会立刻把"新条码 + 旧判定"当成有效变化发给 MES（V2.18.0 的缺陷）。
-            // 同时把"本件预计要拍的点位数"告诉它——Aggregate 模式靠这个判断整件是否拍完，
-            // 只统计"有点位且窗口启用"的（空窗口/禁用点位不会拍，算进分母就永远凑不满）。
-            try { _s7?.BeginPiece(CountActiveStations()); }
-            catch (Exception ex) { LogHelper.Warn("S7 中转重置整件状态失败（不影响汇川流程）：" + ex.Message); }
+            // 【V2.18.5 S7 中转：新批次延后到"拿到 SN"时开启】见 StepScanChannel 的 BeginS7Piece。
+            // 为什么不在这一步调 WriteCycle 的 BeginPiece：现场有三种新批次——① 下一件（SN 不同）；
+            // ② 同 SN 重做（打手动后重扫/某点位 NG 重拍，PLC 从第一个点位重新拍）；③ 扫码失败（SN 空）。
+            // 只有知道本件 SN 才能区分 ① 与 ②（① 要把上一批按已检测结果结算，② 要直接作废上一批），
+            // 而 SN 在扫码完成后才拿到。S7 的批次状态留给 StepScanChannel 的 BeginS7Piece。
 
             // 【V2.18.2 本地报表：新件开始】与 S7 中转同口径——一次 PLC 扫码请求 = 一件产品，
             // BeginPiece 内部先把上一件未结算记录结算掉（不依赖"工件离开"信号）。
@@ -723,6 +721,10 @@ namespace IrisVision.Services
                     // V2.15.19：改走 DeliverSerialNumber 分流——target=Plc 照写本区（顺序保证
                     // "SN 先于结果落地"），target=Mes 不写本区、SN 改走 MES 上传（后台异步）。
                     // 顺序保证"SN 先于结果落地"，PLC 读到结果≠0 时 SN 区必已就绪。
+                    // 【V2.18.5 顺序红线】先 BeginS7Piece（重置本批 _resultReady/_result）再
+                    // DeliverSerialNumber（改 _serial）——反过来的话，后台写线程可能在两者之间
+                    // 读到"新 SN + 上一批旧判定（_resultReady 仍为 true）"，把错配数据发给 MES。
+                    BeginS7Piece(LatestSerialNumber);
                     DeliverSerialNumber(LatestSerialNumber);
                     _plc.WriteScanResult(1);      // 扫码 OK
                     _scanResultWriteUtc = DateTime.UtcNow;   // V2.14.43：记扫码结果写时刻（排查日志）
@@ -744,6 +746,9 @@ namespace IrisVision.Services
                     _plc.WriteProductModel(_productModel);
                     // V2.15.19：DeliverSerialNumber("") 分流——target=Plc 时 PLC SN 区整区清 0
                     // （防旧件残留被 PLC 误读，V2.15.17 既有语义）；MES 侧无"空 SN"上报概念，不发送。
+                    // V2.18.5：BeginS7Piece("") 让 S7 中转按"下一批（无 SN）"结算上一批并重置；
+                    // 后续人工补录拿到 SN 时会再 BeginPiece 一次（此时上一批已无未结算数据，无副作用）。
+                    BeginS7Piece("");
                     DeliverSerialNumber("");      // 本件无有效 SN
                     _plc.WriteScanResult(2);      // 扫码结果=2（通知 PLC：扫码失败，等待人工补录）
                     _scanResultWriteUtc = DateTime.UtcNow;   // V2.14.43：记扫码结果写时刻（排查日志）
@@ -759,6 +764,8 @@ namespace IrisVision.Services
                     _plc.WriteProductModel(_productModel);
                     // V2.15.19：DeliverSerialNumber("") 分流——target=Plc 时 PLC SN 区整区清 0
                     // （防旧件残留被 PLC 误读，V2.15.17 既有语义）；MES 侧无"空 SN"上报概念，不发送。
+                    // V2.18.5：同上——按"下一批（无 SN）"结算上一批并重置。
+                    BeginS7Piece("");
                     DeliverSerialNumber("");      // 超时无码
                     _plc.WriteScanResult(2);      // 扫码结果=2（通知 PLC：超时无码，等待人工补录）
                     _scanResultWriteUtc = DateTime.UtcNow;   // V2.14.43：记扫码结果写时刻（排查日志）
@@ -784,6 +791,9 @@ namespace IrisVision.Services
                 // 必须是本件补录的序列号（与扫码 OK 分支同一顺序保证）。
                 // V2.15.19：改走 DeliverSerialNumber 分流——target=Plc 照写本区后覆盖结果 1，
                 // target=Mes 不写本区、补录 SN 改走 MES 上传（后台异步）。
+                // V2.18.5：补录=拿到本件真实 SN，重新开启 S7 批次（扫码失败时那次是空 SN 批次，
+                // 还没拍任何点位，故不会结算/丢数据），让 MES 侧拿到正确条码。
+                BeginS7Piece(LatestSerialNumber);
                 DeliverSerialNumber(LatestSerialNumber);
                 _plc.WriteScanResult(1);          // 覆盖：2(NG) → 1(OK)
                 _scanResultWriteUtc = DateTime.UtcNow;   // V2.14.43：记扫码结果写时刻（排查日志，补录覆盖也算一次写）
@@ -1163,7 +1173,9 @@ namespace IrisVision.Services
                 // 交给 S7 中转服务：它只在内存里记最新值，后台线程按周期写 S7-300 的 DB1 → MES 读。
                 // 与上面写汇川 PLC 是两条互不影响的通路（S7 慢/断网都不影响汇川握手节拍）。
                 // 放在判定即写之后：这是"本件结论已定"的唯一时刻，与写汇川结果同一处收口，避免漏发。
-                try { _s7?.SetResult(code); }
+                // 【V2.18.5】必须带"相机ID + 点位号"：Aggregate 模式靠它去重（PLC 重发同一请求
+                // 不会重复计数）并按名字报缺点位，只传 code 会被拒绝（见 S7RelayService.SetResult）。
+                try { _s7?.SetResult(code, CameraIdFor(cfg, camIdx), stationNo); }
                 catch (Exception ex) { LogHelper.Warn("S7 中转更新判定失败（不影响汇川流程）：" + ex.Message); }
                 // 【V2.14.40 失败收口】判定即写成功 = 真实结果已落 PLC，finally 不再补写兜底 NG。
                 plcResultWritten = true;
@@ -1346,6 +1358,21 @@ namespace IrisVision.Services
                 {
                     try { _plc.WriteCameraResult(cfg, 2); }
                     catch (Exception ex) { LogHelper.Error($"相机[{camName}] 点位{stationNo} finally 兜底写 NG 失败", ex); }
+
+                    // 【V2.18.5 S7 中转：失败点位按 NG 计入整件汇总】
+                    // 现场语义"整件结果 = 所有相机点位的总结果"——一个点位没拍成就不能算 OK。
+                    // 不报的话它永远凑不齐（只能等兜底结算），而且整件仍可能被判 OK（NG 优先只在
+                    // "真的判出 NG"时生效），等于把失败点位藏掉。SetStationFailed 与"判定 NG"在
+                    // MES 侧编码相同（2），但日志会区分"没拍成"和"判了不良"。
+                    // ⚠️【必须检查 _disposed】与上面汇川兜底写不同：汇川那条不检查 _disposed 是为了
+                    // 让 PLC 有结果可读、能复位请求；而 S7 这条是"往本件汇总里记账"——协调器换代后
+                    // 新件可能已经 BeginPiece，旧件失败点位刚好也在新件应检清单里时，会把新件这个
+                    // 还没拍的点位提前标成 NG → 新件整件误判 NG。换代就放弃记账（新协调器会重新拍）。
+                    if (!_disposed)
+                    {
+                        try { _s7?.SetStationFailed(CameraIdFor(cfg, camIdx), stationNo); }
+                        catch (Exception ex) { LogHelper.Warn("S7 中转记录失败点位失败（不影响汇川流程）：" + ex.Message); }
+                    }
                 }
                 _chanResult = code; // 兜底：与判定即写阶段已写出的 PLC 结果一致（幂等）；失败路径靠这里落 NG
                 _taskDone = true;   // V2.13.7：拍照 Task 完全结束（判定+取图+归档+显示），放行通道复位
@@ -1611,34 +1638,84 @@ namespace IrisVision.Services
         }
 
         /// <summary>
-        /// 计算"本件预计要拍的点位数"（V2.18.1，供 S7 中转 Aggregate 模式判断整件是否拍完）。
+        /// 计算"本件应检点位清单"（V2.18.5，供 S7 中转 Aggregate 模式判断整件是否拍完）。
         ///
-        /// 【口径】= 当前型号的窗口↔点位映射里"有点位且窗口启用"的条目数——与协调器实际
-        /// 会去拍的点位完全一致（空窗口/禁用点位不拍，不能算进分母，否则永远凑不满）。
-        ///   - 映射表为空（极端兜底）→ 退回各相机点位表条目数之和（DisplayConfig.WindowCountFor）；
-        ///   - 结果至少为 1（防 0 导致"永远结算不了"）。
+        /// 【口径】= 当前型号的窗口↔点位映射里"有点位且窗口启用"的 (相机ID, 点位号) 集合——
+        /// 与协调器实际会去拍的点位完全一致（空窗口/禁用点位不拍，不能算进清单，
+        /// 否则集合永远凑不齐、整件判定永远不结算，MES 一件都收不到）。
+        ///   - 映射表为空（极端兜底）→ 退回各相机点位表条目（DisplayConfig.WindowCountFor 同源）；
+        ///   - 同一 (相机ID,点位号) 只保留一次（映射被手改重复时也不影响判定）。
         ///
-        /// 【为什么要减掉禁用点位】现场可能长期禁用某些点位（相机没装/工位不用），
-        /// 若分母仍按"全部点位"算，_aggShot 永远达不到目标 → 整件判定永远不结算，
-        /// MES 一件都收不到。必须只统计"实际会拍"的点位。
+        /// 【为什么从"数个数"升级为"清单"】V2.18.1 只算个数：PLC 重发同一点位会重复计数，
+        /// "重发 2 次 + 漏发 1 次"照样凑满，整件被当成完整发出；而且漏点位时只能报"差 1 个"。
+        /// 有了清单就能按名字去重、按名字报缺点位，结算判据也变成"集合包含"（见 S7RelayService）。
         /// </summary>
-        private int CountActiveStations()
+        private List<StationKey> ExpectedStations()
         {
-            int n = 0;
+            var list = new List<StationKey>();
             if (_windowPointMap != null && _windowPointMap.Count > 0)
             {
                 for (int i = 0; i < _windowPointMap.Count; i++)
                 {
                     // 空窗口（null 条目）= 没有点位，不拍；窗口被禁用 = 也不拍
-                    if (_windowPointMap[i] != null && IsWindowEnabled(i + 1)) n++;
+                    var it = _windowPointMap[i];
+                    if (it == null || !IsWindowEnabled(i + 1)) continue;
+                    var key = new StationKey(it.CameraId, it.StationNo);
+                    if (!list.Contains(key)) list.Add(key);
                 }
             }
+            if (list.Count == 0)
+            {
+                // 兜底：映射表异常时按各相机点位表条目算（与 WindowCountFor 同源，保证不为空）
+                for (int i = 0; i < _cameraCfgs.Count; i++)
+                {
+                    var cfg = _cameraCfgs[i];
+                    if (cfg == null) continue;
+                    int camId = CameraIdFor(cfg, i);
+                    var table = cfg.ProgramsFor(_productModel);
+                    if (table == null) continue;
+                    foreach (var item in table)
+                    {
+                        if (item == null) continue;
+                        var key = new StationKey(camId, item.StationNo);
+                        if (!list.Contains(key)) list.Add(key);
+                    }
+                }
+            }
+            return list;
+        }
+
+        /// <summary>
+        /// 本件"实际会去拍的点位数"（V2.18.1 引入，V2.18.5 改为 <see cref="ExpectedStations"/> 的薄封装）。
+        /// 保留此方法是因为本地报表（ReportService.BeginPiece）与旧调用点仍按"数量"记账；
+        /// S7 中转已改用点位清单（按名字去重/报缺点位），两者口径同源、不会打架。
+        /// 结果至少为 1（防 0 导致报表分母异常）。
+        /// </summary>
+        private int CountActiveStations()
+        {
+            int n = ExpectedStations().Count;
             if (n <= 0)
             {
                 // 兜底：映射表异常时按相机点位表条目和算（至少 1，见 WindowCountFor）
                 n = Models.DisplayConfig.WindowCountFor(_cameraCfgs, _productModel);
             }
             return Math.Max(1, n);
+        }
+
+        /// <summary>
+        /// 通知 S7 中转"本件正式开始"（V2.18.5）：传本件应检点位清单 + SN，由它区分
+        /// "下一件"（结算上一批）与"同 SN 重做"（作废上一批）。
+        ///
+        /// 【为什么调用时机是"SN 确定之后"而不是"扫码请求到达"】
+        /// 现场有三种新批次：① 下一件（SN 不同）；② 同 SN 重做（打手动后重扫 / 某点位 NG 重拍）；
+        /// ③ 扫码失败（SN 为空）。只有知道 SN 才能区分 ① 与 ②，而 SN 在扫码完成后才拿到。
+        /// 【异常一律吞掉】S7 是中转的"尽力而为"通道，它出问题绝不能影响汇川握手流程。
+        /// </summary>
+        /// <param name="serial">本件 SN（空串=无有效 SN）</param>
+        private void BeginS7Piece(string serial)
+        {
+            try { _s7?.BeginPiece(ExpectedStations(), serial); }
+            catch (Exception ex) { LogHelper.Warn("S7 中转开启新批次失败（不影响汇川流程）：" + ex.Message); }
         }
 
         /// <summary>
