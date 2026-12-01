@@ -16,10 +16,11 @@ namespace IrisVision.Views
     ///   │ S7 IP:[19.87.6.50] CPU:[S7300▾] Rack:[0] Slot:[2]          │
     ///   │ DB 块号:[1] 超时(ms):[3000] 写入周期(ms):[200]             │
     ///   │ 心跳周期(ms):[1000]  条码最大长度:[18]                     │
-    ///   │ ── DB1 字节偏移（默认按"字索引"；现场按指南 8.2 实测改）──  │
-    ///   │ PLC心跳:[8400] MES心跳:[8402] Read_ready:[8404] COMPLETE:[8406]│
-    ///   │ 条码偏移:[8408]  判定偏移:[8428]  结果发送:[整件汇总▾]      │
-    ///   │ 超长兜底(ms):[300000]                                      │
+    ///   │ ── DB1 地址（已实测 D4200=DBB4200；4 个布尔共享一个字节）──│
+    ///   │ 布尔字节偏移:[4200]                                        │
+    ///   │ PLC心跳位:[0] MES心跳位:[1] Ready位:[2] COMPLETE位:[3]     │
+    ///   │ COMPLETE位:[3] 条码偏移:[4204] 判定偏移:[4214]             │
+    ///   │ 结果发送:[整件汇总▾]  超长兜底(ms):[300000]                │
     ///   │ ┌──────────────────────────────────────────────────────┐   │
     ///   │ │说明：SN=本件扫码值（截断18位）、判定 OK=1/NG=2        │   │
     ///   │ └──────────────────────────────────────────────────────┘   │
@@ -71,14 +72,16 @@ namespace IrisVision.Views
             this.lblBarcodeLen = new System.Windows.Forms.Label();
             this.nudBarcodeLen = new System.Windows.Forms.NumericUpDown();
             this.lblOffsetsTitle = new System.Windows.Forms.Label();
-            this.lblHbOffset = new System.Windows.Forms.Label();
-            this.nudHbOffset = new System.Windows.Forms.NumericUpDown();
-            this.lblMesHbOffset = new System.Windows.Forms.Label();
-            this.nudMesHbOffset = new System.Windows.Forms.NumericUpDown();
-            this.lblReadyOffset = new System.Windows.Forms.Label();
-            this.nudReadyOffset = new System.Windows.Forms.NumericUpDown();
-            this.lblCompleteOffset = new System.Windows.Forms.Label();
-            this.nudCompleteOffset = new System.Windows.Forms.NumericUpDown();
+            this.lblBoolByteOffset = new System.Windows.Forms.Label();
+            this.nudBoolByteOffset = new System.Windows.Forms.NumericUpDown();
+            this.lblHbBit = new System.Windows.Forms.Label();
+            this.nudHbBit = new System.Windows.Forms.NumericUpDown();
+            this.lblMesHbBit = new System.Windows.Forms.Label();
+            this.nudMesHbBit = new System.Windows.Forms.NumericUpDown();
+            this.lblReadyBit = new System.Windows.Forms.Label();
+            this.nudReadyBit = new System.Windows.Forms.NumericUpDown();
+            this.lblCompleteBit = new System.Windows.Forms.Label();
+            this.nudCompleteBit = new System.Windows.Forms.NumericUpDown();
             this.lblBarcodeOffset = new System.Windows.Forms.Label();
             this.nudBarcodeOffset = new System.Windows.Forms.NumericUpDown();
             this.lblResultOffset = new System.Windows.Forms.Label();
@@ -98,10 +101,11 @@ namespace IrisVision.Views
             ((System.ComponentModel.ISupportInitialize)(this.nudWriteInterval)).BeginInit();
             ((System.ComponentModel.ISupportInitialize)(this.nudHeartbeat)).BeginInit();
             ((System.ComponentModel.ISupportInitialize)(this.nudBarcodeLen)).BeginInit();
-            ((System.ComponentModel.ISupportInitialize)(this.nudHbOffset)).BeginInit();
-            ((System.ComponentModel.ISupportInitialize)(this.nudMesHbOffset)).BeginInit();
-            ((System.ComponentModel.ISupportInitialize)(this.nudReadyOffset)).BeginInit();
-            ((System.ComponentModel.ISupportInitialize)(this.nudCompleteOffset)).BeginInit();
+            ((System.ComponentModel.ISupportInitialize)(this.nudBoolByteOffset)).BeginInit();
+            ((System.ComponentModel.ISupportInitialize)(this.nudHbBit)).BeginInit();
+            ((System.ComponentModel.ISupportInitialize)(this.nudMesHbBit)).BeginInit();
+            ((System.ComponentModel.ISupportInitialize)(this.nudReadyBit)).BeginInit();
+            ((System.ComponentModel.ISupportInitialize)(this.nudCompleteBit)).BeginInit();
             ((System.ComponentModel.ISupportInitialize)(this.nudBarcodeOffset)).BeginInit();
             ((System.ComponentModel.ISupportInitialize)(this.nudResultOffset)).BeginInit();
             ((System.ComponentModel.ISupportInitialize)(this.nudAggregateIdle)).BeginInit();
@@ -338,125 +342,143 @@ namespace IrisVision.Views
             this.lblOffsetsTitle.Name = "lblOffsetsTitle";
             this.lblOffsetsTitle.Size = new System.Drawing.Size(330, 20);
             this.lblOffsetsTitle.TabIndex = 20;
-            this.lblOffsetsTitle.Text = "DB1 字节偏移（默认按字索引，待现场实测确认）";
+            this.lblOffsetsTitle.Text = "DB1 地址（已实测：D4200 = DBB4200，不是字索引 8400）";
             // 
-            // lblHbOffset
+            // lblBoolByteOffset
+            // V2.18.7：4 个布尔共享同一个字节（MES 点表 D4200.0~D4200.3）。
             // 
-            this.lblHbOffset.AutoSize = true;
-            this.lblHbOffset.Location = new System.Drawing.Point(28, 262);
-            this.lblHbOffset.Name = "lblHbOffset";
-            this.lblHbOffset.Size = new System.Drawing.Size(80, 20);
-            this.lblHbOffset.TabIndex = 21;
-            this.lblHbOffset.Text = "PLC心跳:";
+            this.lblBoolByteOffset.AutoSize = true;
+            this.lblBoolByteOffset.Location = new System.Drawing.Point(28, 262);
+            this.lblBoolByteOffset.Name = "lblBoolByteOffset";
+            this.lblBoolByteOffset.Size = new System.Drawing.Size(96, 20);
+            this.lblBoolByteOffset.TabIndex = 21;
+            this.lblBoolByteOffset.Text = "布尔字节偏移:";
             // 
-            // nudHbOffset
+            // nudBoolByteOffset
             // 
-            this.nudHbOffset.Location = new System.Drawing.Point(120, 259);
-            this.nudHbOffset.Maximum = new decimal(new int[] { 8432, 0, 0, 0 });
-            this.nudHbOffset.Name = "nudHbOffset";
-            this.nudHbOffset.Size = new System.Drawing.Size(80, 25);
-            this.nudHbOffset.TabIndex = 22;
-            this.tip.SetToolTip(this.nudHbOffset, "PLC_heartbeat 字节偏移（MES 点表 W4200）。\r\n字索引 = 4200×2 = 8400（默认）；若实测为字节偏移则填 4200。\r\n⚠️ 指南 8.2 明确此条尚未实测，上线前必须用\"持续翻转法\"确认。");
+            this.nudBoolByteOffset.Location = new System.Drawing.Point(140, 259);
+            this.nudBoolByteOffset.Maximum = new decimal(new int[] { 8431, 0, 0, 0 });
+            this.nudBoolByteOffset.Name = "nudBoolByteOffset";
+            this.nudBoolByteOffset.Size = new System.Drawing.Size(80, 25);
+            this.nudBoolByteOffset.TabIndex = 22;
+            this.tip.SetToolTip(this.nudBoolByteOffset, "4 个布尔信号共享的 DB1 字节偏移（默认 4200 = DBB4200）。\r\n【实测依据】写 DBB4200=0x02 → MES 的 MES_heartbit 变 1；0x04 → READY=1；0x08 → COMPLETE=1。\r\n若写 8400 则 MES 完全无反应——D 号就是字节偏移，不是字索引。");
             // 
-            // lblMesHbOffset
+            // lblHbBit
             // 
-            this.lblMesHbOffset.AutoSize = true;
-            this.lblMesHbOffset.Location = new System.Drawing.Point(220, 262);
-            this.lblMesHbOffset.Name = "lblMesHbOffset";
-            this.lblMesHbOffset.Size = new System.Drawing.Size(80, 20);
-            this.lblMesHbOffset.TabIndex = 23;
-            this.lblMesHbOffset.Text = "MES心跳:";
+            this.lblHbBit.AutoSize = true;
+            this.lblHbBit.Location = new System.Drawing.Point(250, 262);
+            this.lblHbBit.Name = "lblHbBit";
+            this.lblHbBit.Size = new System.Drawing.Size(76, 20);
+            this.lblHbBit.TabIndex = 23;
+            this.lblHbBit.Text = "PLC心跳位:";
             // 
-            // nudMesHbOffset
+            // nudHbBit
             // 
-            this.nudMesHbOffset.Location = new System.Drawing.Point(312, 259);
-            this.nudMesHbOffset.Maximum = new decimal(new int[] { 8432, 0, 0, 0 });
-            this.nudMesHbOffset.Name = "nudMesHbOffset";
-            this.nudMesHbOffset.Size = new System.Drawing.Size(80, 25);
-            this.nudMesHbOffset.TabIndex = 24;
-            this.tip.SetToolTip(this.nudMesHbOffset, "MES_heartbeat 字节偏移（MES 点表 W4201，字索引 8402）。\r\n【只读】该点由 MES 写入，上位机不覆盖（指南 7.3 注意 1）。");
+            this.nudHbBit.Location = new System.Drawing.Point(340, 259);
+            this.nudHbBit.Maximum = new decimal(new int[] { 7, 0, 0, 0 });
+            this.nudHbBit.Name = "nudHbBit";
+            this.nudHbBit.Size = new System.Drawing.Size(50, 25);
+            this.nudHbBit.TabIndex = 24;
+            this.tip.SetToolTip(this.nudHbBit, "PLC_heartbeat 在布尔字节中的位号（默认 0 = D4200.0）。\r\n上位机按心跳周期翻转这一位，走 S7 位地址写（DB1.DBX4200.0），\r\n只改本位、不覆盖 MES 写的其它 3 位。");
             // 
-            // lblReadyOffset
+            // lblMesHbBit
             // 
-            this.lblReadyOffset.AutoSize = true;
-            this.lblReadyOffset.Location = new System.Drawing.Point(412, 262);
-            this.lblReadyOffset.Name = "lblReadyOffset";
-            this.lblReadyOffset.Size = new System.Drawing.Size(86, 20);
-            this.lblReadyOffset.TabIndex = 25;
-            this.lblReadyOffset.Text = "Read_ready:";
+            this.lblMesHbBit.AutoSize = true;
+            this.lblMesHbBit.Location = new System.Drawing.Point(410, 262);
+            this.lblMesHbBit.Name = "lblMesHbBit";
+            this.lblMesHbBit.Size = new System.Drawing.Size(76, 20);
+            this.lblMesHbBit.TabIndex = 25;
+            this.lblMesHbBit.Text = "MES心跳位:";
             // 
-            // nudReadyOffset
+            // nudMesHbBit
             // 
-            this.nudReadyOffset.Location = new System.Drawing.Point(510, 259);
-            this.nudReadyOffset.Maximum = new decimal(new int[] { 8432, 0, 0, 0 });
-            this.nudReadyOffset.Name = "nudReadyOffset";
-            this.nudReadyOffset.Size = new System.Drawing.Size(80, 25);
-            this.nudReadyOffset.TabIndex = 26;
-            this.tip.SetToolTip(this.nudReadyOffset, "Read_ready 字节偏移（MES 点表 W4202，字索引 8404）。\r\n新数据就绪时置 1，MES 读完后写 COMPLETE=1，上位机见到再清本信号。");
+            this.nudMesHbBit.Location = new System.Drawing.Point(500, 259);
+            this.nudMesHbBit.Maximum = new decimal(new int[] { 7, 0, 0, 0 });
+            this.nudMesHbBit.Name = "nudMesHbBit";
+            this.nudMesHbBit.Size = new System.Drawing.Size(50, 25);
+            this.nudMesHbBit.TabIndex = 26;
+            this.tip.SetToolTip(this.nudMesHbBit, "MES_heartbeat 位号（默认 1 = D4200.1）。\r\n【只读】该位由 MES 翻转，上位机只读不写（指南 7.3 注意 1）。");
             // 
-            // lblCompleteOffset
+            // lblReadyBit
             // 
-            this.lblCompleteOffset.AutoSize = true;
-            this.lblCompleteOffset.Location = new System.Drawing.Point(600, 262);
-            this.lblCompleteOffset.Name = "lblCompleteOffset";
-            this.lblCompleteOffset.Size = new System.Drawing.Size(80, 20);
-            this.lblCompleteOffset.TabIndex = 27;
-            this.lblCompleteOffset.Text = "COMPLETE:";
+            this.lblReadyBit.AutoSize = true;
+            this.lblReadyBit.Location = new System.Drawing.Point(580, 262);
+            this.lblReadyBit.Name = "lblReadyBit";
+            this.lblReadyBit.Size = new System.Drawing.Size(86, 20);
+            this.lblReadyBit.TabIndex = 27;
+            this.lblReadyBit.Text = "Read_ready位:";
             // 
-            // nudCompleteOffset
-            // 宽度必须够放 4 位数字 + 上下箭头（44px 会把 8406 显示成 "84("，现场看不全）
+            // nudReadyBit
             // 
-            this.nudCompleteOffset.Location = new System.Drawing.Point(682, 259);
-            this.nudCompleteOffset.Maximum = new decimal(new int[] { 8432, 0, 0, 0 });
-            this.nudCompleteOffset.Name = "nudCompleteOffset";
-            this.nudCompleteOffset.Size = new System.Drawing.Size(56, 25);
-            this.nudCompleteOffset.TabIndex = 28;
-            this.tip.SetToolTip(this.nudCompleteOffset, "Read_compl(COMPLETE) 字节偏移（MES 点表 W4203，字索引 8406）。\r\n【只读】该点由 MES 写入，上位机读到非零即清 Read_ready。");
+            this.nudReadyBit.Location = new System.Drawing.Point(682, 259);
+            this.nudReadyBit.Maximum = new decimal(new int[] { 7, 0, 0, 0 });
+            this.nudReadyBit.Name = "nudReadyBit";
+            this.nudReadyBit.Size = new System.Drawing.Size(50, 25);
+            this.nudReadyBit.TabIndex = 28;
+            this.tip.SetToolTip(this.nudReadyBit, "Read_ready 位号（默认 2 = D4200.2）。\r\n新数据就绪时置 1；MES 读完后把 COMPLETE 位置 1，上位机见到再清本位。");
+            // 
+            // lblCompleteBit
+            // 
+            this.lblCompleteBit.AutoSize = true;
+            this.lblCompleteBit.Location = new System.Drawing.Point(28, 300);
+            this.lblCompleteBit.Name = "lblCompleteBit";
+            this.lblCompleteBit.Size = new System.Drawing.Size(86, 20);
+            this.lblCompleteBit.TabIndex = 29;
+            this.lblCompleteBit.Text = "COMPLETE位:";
+            // 
+            // nudCompleteBit
+            // 
+            this.nudCompleteBit.Location = new System.Drawing.Point(140, 297);
+            this.nudCompleteBit.Maximum = new decimal(new int[] { 7, 0, 0, 0 });
+            this.nudCompleteBit.Name = "nudCompleteBit";
+            this.nudCompleteBit.Size = new System.Drawing.Size(50, 25);
+            this.nudCompleteBit.TabIndex = 30;
+            this.tip.SetToolTip(this.nudCompleteBit, "Read_compl(COMPLETE) 位号（默认 3 = D4200.3）。\r\n【只读】该位由 MES 写入，上位机读到 1 即清 Read_ready 位。");
             // 
             // lblBarcodeOffset
             // 
             this.lblBarcodeOffset.AutoSize = true;
-            this.lblBarcodeOffset.Location = new System.Drawing.Point(28, 302);
+            this.lblBarcodeOffset.Location = new System.Drawing.Point(230, 300);
             this.lblBarcodeOffset.Name = "lblBarcodeOffset";
             this.lblBarcodeOffset.Size = new System.Drawing.Size(72, 20);
-            this.lblBarcodeOffset.TabIndex = 29;
+            this.lblBarcodeOffset.TabIndex = 31;
             this.lblBarcodeOffset.Text = "条码偏移:";
             // 
             // nudBarcodeOffset
             // 
-            this.nudBarcodeOffset.Location = new System.Drawing.Point(120, 299);
-            this.nudBarcodeOffset.Maximum = new decimal(new int[] { 8432, 0, 0, 0 });
+            this.nudBarcodeOffset.Location = new System.Drawing.Point(312, 297);
+            this.nudBarcodeOffset.Maximum = new decimal(new int[] { 8431, 0, 0, 0 });
             this.nudBarcodeOffset.Name = "nudBarcodeOffset";
             this.nudBarcodeOffset.Size = new System.Drawing.Size(80, 25);
-            this.nudBarcodeOffset.TabIndex = 30;
-            this.tip.SetToolTip(this.nudBarcodeOffset, "Barcord 的 S7 String 起始字节偏移（MES 点表 S7STRING4204,20，字索引 8408）。\r\n占 22 字节：0=最大长度(20)、1=实际长度、2~21=ASCII。");
+            this.nudBarcodeOffset.TabIndex = 32;
+            this.tip.SetToolTip(this.nudBarcodeOffset, "Barcord 的 S7 String 起始字节偏移（MES 点表 D4204，默认 4204）。\r\n占 22 字节：0=最大长度(20)、1=实际长度、2~21=ASCII。\r\n⚠️ MES 点表把 Barcord 写成 BYTE[18]、Result 写成 REAL，且 4204+18 会压到 4214——\r\n这两段的真实类型/长度请现场用同样方法（写可识别值看 MES 变化）确认后按需调整。");
             // 
             // lblResultOffset
             // 
             this.lblResultOffset.AutoSize = true;
-            this.lblResultOffset.Location = new System.Drawing.Point(220, 302);
+            this.lblResultOffset.Location = new System.Drawing.Point(412, 300);
             this.lblResultOffset.Name = "lblResultOffset";
             this.lblResultOffset.Size = new System.Drawing.Size(72, 20);
-            this.lblResultOffset.TabIndex = 31;
+            this.lblResultOffset.TabIndex = 33;
             this.lblResultOffset.Text = "判定偏移:";
             // 
             // nudResultOffset
             // 
-            this.nudResultOffset.Location = new System.Drawing.Point(312, 299);
-            this.nudResultOffset.Maximum = new decimal(new int[] { 8432, 0, 0, 0 });
+            this.nudResultOffset.Location = new System.Drawing.Point(500, 297);
+            this.nudResultOffset.Maximum = new decimal(new int[] { 8431, 0, 0, 0 });
             this.nudResultOffset.Name = "nudResultOffset";
             this.nudResultOffset.Size = new System.Drawing.Size(80, 25);
-            this.nudResultOffset.TabIndex = 32;
-            this.tip.SetToolTip(this.nudResultOffset, "Result 的 Word 字节偏移（MES 点表 W4214，字索引 8428）。\r\n写大端 2 字节（高字节在前）：OK=1、NG=2。");
+            this.nudResultOffset.TabIndex = 34;
+            this.tip.SetToolTip(this.nudResultOffset, "Result 的 Word 字节偏移（MES 点表 D4214，默认 4214）。\r\n写大端 2 字节（高字节在前）：OK=1 → {00 01}、NG=2 → {00 02}。\r\n⚠️ MES 点表把 Result 标成 REAL（4 字节浮点）；若 MES 真按 REAL 取，需要 MES 侧改点表或上位机改写法，\r\n现场先确认 MES 显示的值是否正确（1/2 还是乱码大数）。");
             // 
             // lblResultMode
             // 结果发送粒度（V2.18.1）：决定"一个工件往 MES 发几条"。
             // 
             this.lblResultMode.AutoSize = true;
-            this.lblResultMode.Location = new System.Drawing.Point(412, 302);
+            this.lblResultMode.Location = new System.Drawing.Point(28, 342);
             this.lblResultMode.Name = "lblResultMode";
             this.lblResultMode.Size = new System.Drawing.Size(72, 20);
-            this.lblResultMode.TabIndex = 33;
+            this.lblResultMode.TabIndex = 35;
             this.lblResultMode.Text = "结果发送:";
             // 
             // cmbResultMode
@@ -466,10 +488,10 @@ namespace IrisVision.Views
             this.cmbResultMode.Items.AddRange(new object[] {
             "整件汇总（一条）",
             "分点位（每点位一条）"});
-            this.cmbResultMode.Location = new System.Drawing.Point(510, 299);
+            this.cmbResultMode.Location = new System.Drawing.Point(140, 339);
             this.cmbResultMode.Name = "cmbResultMode";
             this.cmbResultMode.Size = new System.Drawing.Size(160, 28);
-            this.cmbResultMode.TabIndex = 34;
+            this.cmbResultMode.TabIndex = 36;
             this.tip.SetToolTip(this.cmbResultMode,
                 "一个工件往 MES 发几条判定：\r\n" +
                 "【整件汇总（默认）】所有点位拍完后只发一条，任一点位 NG 则整件 NG（NG 优先）。\r\n" +
@@ -482,21 +504,21 @@ namespace IrisVision.Views
             // 超长兜底（仅"整件汇总"模式生效；正常结算靠"应检点位集合到齐"，这个值只兜异常）
             // 
             this.lblAggregateIdle.AutoSize = true;
-            this.lblAggregateIdle.Location = new System.Drawing.Point(28, 342);
+            this.lblAggregateIdle.Location = new System.Drawing.Point(340, 342);
             this.lblAggregateIdle.Name = "lblAggregateIdle";
             this.lblAggregateIdle.Size = new System.Drawing.Size(110, 20);
-            this.lblAggregateIdle.TabIndex = 35;
+            this.lblAggregateIdle.TabIndex = 37;
             this.lblAggregateIdle.Text = "超长兜底(ms):";
             // 
             // nudAggregateIdle
             // 
             this.nudAggregateIdle.Increment = new decimal(new int[] { 1000, 0, 0, 0 });
-            this.nudAggregateIdle.Location = new System.Drawing.Point(150, 339);
+            this.nudAggregateIdle.Location = new System.Drawing.Point(462, 339);
             this.nudAggregateIdle.Maximum = new decimal(new int[] { 3600000, 0, 0, 0 });
             this.nudAggregateIdle.Minimum = new decimal(new int[] { 500, 0, 0, 0 });
             this.nudAggregateIdle.Name = "nudAggregateIdle";
             this.nudAggregateIdle.Size = new System.Drawing.Size(110, 25);
-            this.nudAggregateIdle.TabIndex = 36;
+            this.nudAggregateIdle.TabIndex = 38;
             this.tip.SetToolTip(this.nudAggregateIdle,
                 "仅\"整件汇总\"模式生效（默认 300000ms = 5 分钟）。\r\n" +
                 "这是【最后一道自愈】，正常生产不应触发：\r\n" +
@@ -511,12 +533,12 @@ namespace IrisVision.Views
             this.lblHint.BorderStyle = System.Windows.Forms.BorderStyle.FixedSingle;
             this.lblHint.Font = new System.Drawing.Font("Microsoft YaHei", 9F);
             this.lblHint.ForeColor = System.Drawing.Color.FromArgb(((int)(((byte)(52)))), ((int)(((byte)(73)))), ((int)(((byte)(94)))));
-            this.lblHint.Location = new System.Drawing.Point(28, 376);
+            this.lblHint.Location = new System.Drawing.Point(28, 400);
             this.lblHint.Name = "lblHint";
             this.lblHint.Padding = new System.Windows.Forms.Padding(10, 8, 10, 8);
-            this.lblHint.Size = new System.Drawing.Size(710, 62);
-            this.lblHint.TabIndex = 37;
-            this.lblHint.Text = "数据口径：SN = 本件扫码值（超 18 位截断）；判定 Result = OK(1) / NG(2)，与汇川结果寄存器编码一致。\r\n布尔信号按\"首字节 0x01 + 次字节 0x00\"写（指南 4.2.2），保证 MES 取首字节或取整个 Word 非零都能读到 True。";
+            this.lblHint.Size = new System.Drawing.Size(710, 68);
+            this.lblHint.TabIndex = 39;
+            this.lblHint.Text = "数据口径：SN = 本件扫码值（超 18 位截断）；判定 Result = OK(1) / NG(2)，与汇川结果寄存器编码一致。\r\n布尔信号 4 个共享 DBB4200 的 D4200.0~.3，上位机按位写（DB1.DBX4200.n）——只改自己那一位，不会覆盖 MES 的 MES_heartbeat/COMPLETE。";
             // 
             // btnOk
             // 
@@ -525,10 +547,10 @@ namespace IrisVision.Views
             this.btnOk.FlatStyle = System.Windows.Forms.FlatStyle.Flat;
             this.btnOk.Font = new System.Drawing.Font("Microsoft YaHei", 10F, System.Drawing.FontStyle.Bold);
             this.btnOk.ForeColor = System.Drawing.Color.White;
-            this.btnOk.Location = new System.Drawing.Point(634, 454);
+            this.btnOk.Location = new System.Drawing.Point(634, 486);
             this.btnOk.Name = "btnOk";
             this.btnOk.Size = new System.Drawing.Size(104, 38);
-            this.btnOk.TabIndex = 38;
+            this.btnOk.TabIndex = 40;
             this.btnOk.Text = "确  定";
             this.btnOk.UseVisualStyleBackColor = false;
             // 
@@ -540,10 +562,10 @@ namespace IrisVision.Views
             this.btnCancel.FlatStyle = System.Windows.Forms.FlatStyle.Flat;
             this.btnCancel.Font = new System.Drawing.Font("Microsoft YaHei", 10F);
             this.btnCancel.ForeColor = System.Drawing.Color.FromArgb(((int)(((byte)(52)))), ((int)(((byte)(73)))), ((int)(((byte)(94)))));
-            this.btnCancel.Location = new System.Drawing.Point(28, 454);
+            this.btnCancel.Location = new System.Drawing.Point(28, 486);
             this.btnCancel.Name = "btnCancel";
             this.btnCancel.Size = new System.Drawing.Size(104, 38);
-            this.btnCancel.TabIndex = 39;
+            this.btnCancel.TabIndex = 41;
             this.btnCancel.Text = "取  消";
             this.btnCancel.UseVisualStyleBackColor = false;
             // 
@@ -560,7 +582,7 @@ namespace IrisVision.Views
             this.AutoScaleDimensions = new System.Drawing.SizeF(8F, 19F);
             this.AutoScaleMode = System.Windows.Forms.AutoScaleMode.Font;
             this.CancelButton = this.btnCancel;
-            this.ClientSize = new System.Drawing.Size(760, 510);
+            this.ClientSize = new System.Drawing.Size(760, 542);
             this.Controls.Add(this.btnCancel);
             this.Controls.Add(this.btnOk);
             this.Controls.Add(this.lblHint);
@@ -572,14 +594,16 @@ namespace IrisVision.Views
             this.Controls.Add(this.lblResultOffset);
             this.Controls.Add(this.nudBarcodeOffset);
             this.Controls.Add(this.lblBarcodeOffset);
-            this.Controls.Add(this.nudCompleteOffset);
-            this.Controls.Add(this.lblCompleteOffset);
-            this.Controls.Add(this.nudReadyOffset);
-            this.Controls.Add(this.lblReadyOffset);
-            this.Controls.Add(this.nudMesHbOffset);
-            this.Controls.Add(this.lblMesHbOffset);
-            this.Controls.Add(this.nudHbOffset);
-            this.Controls.Add(this.lblHbOffset);
+            this.Controls.Add(this.nudCompleteBit);
+            this.Controls.Add(this.lblCompleteBit);
+            this.Controls.Add(this.nudReadyBit);
+            this.Controls.Add(this.lblReadyBit);
+            this.Controls.Add(this.nudMesHbBit);
+            this.Controls.Add(this.lblMesHbBit);
+            this.Controls.Add(this.nudHbBit);
+            this.Controls.Add(this.lblHbBit);
+            this.Controls.Add(this.nudBoolByteOffset);
+            this.Controls.Add(this.lblBoolByteOffset);
             this.Controls.Add(this.lblOffsetsTitle);
             this.Controls.Add(this.nudBarcodeLen);
             this.Controls.Add(this.lblBarcodeLen);
@@ -616,10 +640,11 @@ namespace IrisVision.Views
             ((System.ComponentModel.ISupportInitialize)(this.nudWriteInterval)).EndInit();
             ((System.ComponentModel.ISupportInitialize)(this.nudHeartbeat)).EndInit();
             ((System.ComponentModel.ISupportInitialize)(this.nudBarcodeLen)).EndInit();
-            ((System.ComponentModel.ISupportInitialize)(this.nudHbOffset)).EndInit();
-            ((System.ComponentModel.ISupportInitialize)(this.nudMesHbOffset)).EndInit();
-            ((System.ComponentModel.ISupportInitialize)(this.nudReadyOffset)).EndInit();
-            ((System.ComponentModel.ISupportInitialize)(this.nudCompleteOffset)).EndInit();
+            ((System.ComponentModel.ISupportInitialize)(this.nudBoolByteOffset)).EndInit();
+            ((System.ComponentModel.ISupportInitialize)(this.nudHbBit)).EndInit();
+            ((System.ComponentModel.ISupportInitialize)(this.nudMesHbBit)).EndInit();
+            ((System.ComponentModel.ISupportInitialize)(this.nudReadyBit)).EndInit();
+            ((System.ComponentModel.ISupportInitialize)(this.nudCompleteBit)).EndInit();
             ((System.ComponentModel.ISupportInitialize)(this.nudBarcodeOffset)).EndInit();
             ((System.ComponentModel.ISupportInitialize)(this.nudResultOffset)).EndInit();
             ((System.ComponentModel.ISupportInitialize)(this.nudAggregateIdle)).EndInit();
@@ -655,14 +680,16 @@ namespace IrisVision.Views
         private Label lblBarcodeLen;
         private NumericUpDown nudBarcodeLen;
         private Label lblOffsetsTitle;
-        private Label lblHbOffset;
-        private NumericUpDown nudHbOffset;
-        private Label lblMesHbOffset;
-        private NumericUpDown nudMesHbOffset;
-        private Label lblReadyOffset;
-        private NumericUpDown nudReadyOffset;
-        private Label lblCompleteOffset;
-        private NumericUpDown nudCompleteOffset;
+        private Label lblBoolByteOffset;
+        private NumericUpDown nudBoolByteOffset;
+        private Label lblHbBit;
+        private NumericUpDown nudHbBit;
+        private Label lblMesHbBit;
+        private NumericUpDown nudMesHbBit;
+        private Label lblReadyBit;
+        private NumericUpDown nudReadyBit;
+        private Label lblCompleteBit;
+        private NumericUpDown nudCompleteBit;
         private Label lblBarcodeOffset;
         private NumericUpDown nudBarcodeOffset;
         private Label lblResultOffset;

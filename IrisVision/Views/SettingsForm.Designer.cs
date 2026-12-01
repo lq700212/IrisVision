@@ -255,8 +255,8 @@ namespace IrisVision.Views
             this.btnS7Config.UseVisualStyleBackColor = true;
             this.tip.SetToolTip(this.btnS7Config, "配置 S7-300 / MES 中转（V2.18.0）：上位机把本件 SN 与判定（OK=1 / NG=2）按固定偏移写进 S7-300 的 DB1，" +
         "客户 MES 只读 DB1 取数据。\r\n可配：S7 IP、CPU 类型、Rack/Slot（S7-300 固定 Slot=2）、DB 块号、连接超时、写入周期、" +
-        "心跳周期，以及 6 个信号的字节偏移（默认按\"字索引\"：心跳 8400 / Read_ready 8404 / 条码 8408 / 判定 8428）。\r\n" +
-        "【重要】MES 的 W4200 究竟是字索引（→8400）还是字节偏移（→4200）尚未实测（见指南 8.2），现场按实测结果改偏移即可，无需改代码。\r\n" +
+        "心跳周期，以及布尔字节偏移 + 4 个位号、条码/判定偏移。\r\n" +
+        "【已实测】MES 的 D4200 就是 DBB4200（字节偏移，不是字索引 8400）；4 个布尔共享同一字节的 4 个位（D4200.0~.3）。\r\n" +
         "保存后热生效（重建 S7 中转服务）。");
             // 
             // lblRows

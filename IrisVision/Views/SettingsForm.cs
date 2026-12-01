@@ -132,8 +132,9 @@ namespace IrisVision.Views
             // 不用打开弹窗就能核对——现场排查"到底连的哪台 S7"最常用）。
             tip.SetToolTip(btnS7Config, S7RelayConfigForm.DescribeConfig(_cfg.S7Relay)
                 + "\r\n\r\n点击打开【S7-300 / MES 中转配置】：S7 IP、CPU 类型、Rack/Slot、DB 块号、连接超时、写入周期、"
-                + "心跳周期，以及 6 个信号的字节偏移。\r\n【重要】MES 的 W4200 究竟是字索引（→8400）还是字节偏移（→4200）"
-                + "尚未实测（见指南 8.2），现场按实测结果改偏移即可，无需改代码。\r\n保存后热生效（重建 S7 中转服务）。");
+                + "心跳周期，以及布尔字节偏移 + 4 个位号、条码/判定偏移。\r\n"
+                + "【已实测】MES 的 D4200 就是 DBB4200（字节偏移，不是字索引 8400），4 个布尔共享同一字节的 4 个位。\r\n"
+                + "保存后热生效（重建 S7 中转服务）。");
             // 显示窗口行列（V2.12.0 自适应开关：勾选后行/列输入框置灰，行列按相机点位表自动算）
             chkAutoFit.Checked = _cfg.Display.AutoFit;
             UpdateAutoFitUi();

@@ -1,5 +1,74 @@
 # 版本改动记录
 
+## V2.18.7（2026-12-01）S7 中转地址按现场实测校正：D4200 = DBB4200，4 个布尔共享字节按位写
+
+> 现场用 OPC 客户端逐字节实测，坐实了 MES 点表的地址语义：**MES 的 `D4200` 就是 `DB1.DBB4200`
+> （字节偏移），不是"字索引 ×2 = 8400"**——向 `DBB4200` 写 `02 00` 时 MES 的 `MES_heartbit` 立刻变 1，
+> 写 `04 00` → `READY`=1，写 `08 00` → `COMPLETE`=1；而按旧默认写 8400 时 MES 完全无反应。
+> 更关键的是：**4 个布尔不是各占一个 Word，而是同一字节的 4 个位**（`D4200.0~.3`）。
+> 旧实现"每个布尔各写一个字节"会**每秒把 MES 写的 MES_heartbeat/COMPLETE 抹掉**（现场表现为
+> "上位机心跳一跳，MES 的位就没了"），本版把布尔模型整体改为**共享字节 + 各自位号**，写入走 S7 位地址。
+
+### 改动范围
+
+- **`Models/AppConfig.cs`（`S7RelayConfig`，破坏性字段调整）**：
+  - 删除 `HeartbeatOffset` / `MesHeartbeatOffset` / `ReadReadyOffset` / `ReadCompleteOffset`（旧的"每信号一个字节偏移"）。
+  - 新增 `BoolByteOffset`（默认 **4200**）+ `PlcHeartbeatBit`(**0**) / `MesHeartbeatBit`(**1**) /
+    `ReadReadyBit`(**2**) / `ReadCompleteBit`(**3**)——与 MES 点表 `D4200.0~D4200.3` 一一对应。
+  - `BarcodeOffset` 默认 8408 → **4204**；`ResultOffset` 默认 8428 → **4214**（均改为字节偏移语义）。
+  - 类注释写明实测依据与"Barcord `BYTE[18]` / Result `REAL` 与 4204+18=4222 压到 4214"的点表疑问（待现场确认）。
+  - **bit0（PLC_heartbeat）是推断**：实测已锁定 bit1/bit2/bit3（MES_heartbit / READY / COMPLETE），
+    bit0 是唯一剩余位且与点表顺序一致；按 10 秒复核法（暂停后台写入 → 写 `DB1.4200.0` → 看 MES
+    的 `PLC_heartbit`）确认即可，若不符只改 `plcHeartbeatBit` 配置、不用改代码。
+- **`Utils/S7SignalCodec.cs`**：
+  - `S7SignalPreset` 新增 `Bit`（布尔位号，非布尔为 -1）与 `AddressText`（表格显示 `4200.1`，与 MES 点表同写法）。
+  - `BuildPresets` 改为"4 个布尔共享 `BoolByteOffset` + 各自位号"。
+  - 新增 `BuildBooleanBit`（只改一位、其余位原样保留，位号越界原样返回）、`ParseBooleanBit`（空安全）、
+    `DescribeBooleanBit`（`位1=1（True）[0A]`，带整字节便于看 MES 的位有没有被误伤）、
+    `Describe(S7SignalPreset, byte[])`（测试页"当前值"列统一入口）。
+  - `BuildBoolean` / `ParseBoolean` **保留但标注仅供整字节观察场景**，正式链路与测试页不再使用。
+- **`Services/S7RelayService.cs`（核心）**：
+  - 新增 `WriteBit` / `WriteBitNoLock` / `ReadBit` / `ReadByteNoLock` / `DbBitAddress` / `TestWriteBit`：
+    写 `DB1.<offset>.<bit>` 位地址（`DbBitAddress` 生成 `DB1.4200.1` 形式）。
+    **位地址写失败时自动降级为"读 1 字节 → 改位 → 写回"**（部分 CPU/固件对 DBX 位写支持不一），
+    降级只告警一次（`_bitWriteUnsupported`），不会每 200ms 刷日志。
+  - `WriteCycle`：心跳翻转、MES_heartbeat 读取、Read_ready 置位/超时清零、Read_compl 读取**全部改按位**。
+  - `FullRewriteNoLock`：重连后全量重写改为"按位恢复 PLC_heartbeat / Read_ready"，**绝不整字节覆盖**。
+  - 删除 `WriteBool` / `WriteBoolNoLock`（整字节布尔写，共享字节场景下是错误用法）。
+  - 类头 ASCII 图与红线注释同步更新（含"为什么必须按位"的现场故障说明）。
+- **`Views/S7RelayConfigForm.cs` + `.Designer.cs`**：偏移区改为"布尔字节偏移 + 4 个位号 + 条码偏移 + 判定偏移"；
+  **新增"4 个位号必须互不相同"硬校验**（重复会互相覆盖，现场表现为"写一个信号另一个也变"）；
+  摘要/提示文案改为实测口径。
+- **`Views/DeveloperModeForm.cs` + `.Designer.cs`（S7 测试页）**：
+  - 预置表"写入"：布尔改走 `TestWriteBit`（只改自己那一位），非布尔仍走 `TestWrite`；
+    写后读回用 `Describe(preset, data)`，表格直接显示"位N=… + 整字节"。
+  - "读取全部"/单行读取：布尔只读 1 字节并按位解析。
+  - 心跳翻转三处（开始/停止/每秒 Tick）改 `BoolByteOffset` + `PlcHeartbeatBit`，日志打 `DB1.DBX4200.0`。
+  - 手动偏移框默认值 `8400` → **4200**，两处输入校验提示同步；帮助区文案改为实测结论 + 点表重叠提醒。
+- **`Views/SettingsForm.cs` + `.Designer.cs`**：`btnS7Config` 悬停提示改为"布尔字节偏移 + 4 个位号"，删掉"字索引未实测"的旧说法。
+- **`Utils/ConfigStore.cs`（升级迁移，现场沿用旧 json 必须自动纠正）**：
+  - `BarcodeOffset` / `ResultOffset` 为 0、负数或 **≥8000**（旧"字索引×2"值只可能落在这个区间）→ 拉回 4204 / 4214。
+  - `BoolByteOffset` 非法（≤0 或 ≥8431）→ 4200；4 个位号经新增 `NormalizeBit` 归一到 0~7（越界回落各自默认）。
+  - 位号重复不在加载时强改（现场可能有特殊约定），由配置窗体保存校验拦截。
+- **回归用例**：`TestRunner` ㉓ 组改为实测口径（默认值 4200/4204/4214、位号、`BuildBooleanBit` 位运算
+  "改一位不动其它位"、旧配置迁移、位号越界兜底、点表重叠事实锚定）；㉓-b 组改为共享字节预置/`AddressText`/按位描述；
+  `UiProbe` ⑤ 组改为断言弹窗预载 4200 + 4 个位号。当前 **912 通过 / 0 失败 + 133 UI 交互 + 两轮冒烟**全绿。
+
+### 为什么这么改
+
+- **地址语义错了，功能等于没通**：旧默认按"W4200 字索引 → 8400"写，MES 一个点都读不到；
+  现场实测证明 D 号直接就是 DBB 偏移，配置必须落到 4200 一带，且**不需要再做任何换算**。
+- **共享字节必须按位写**：4 个信号挤在一个字节里，整字节写等于"我写我的心跳，顺手清掉你的 COMPLETE"。
+  现场若继续整字节写，MES 侧会看到心跳/COMPLETE 随机丢失，且极难归因到上位机。
+- **降级路径保兼容**：不同 S7-300 CPU/固件对 DBX 位写支持不一致，位写失败自动退化为读-改-写，
+  现场不用为了"这台 CPU 不支持位写"改配置或换代码。
+
+### 优化点
+
+- 布尔位写只产生 1 位变化，DB1 里 MES 写的位永远不被触碰，双方可安全并发读写同一字节。
+- 旧配置自动迁移（≥8000 拉回新默认），升级不用手改 `appconfig.json`，也不会继续往 8400 写。
+- 测试页按位写 + 位级读回，现场可直接看到"我这一位变了、MES 的位还在"，一次操作完成验证。
+
 ## V2.18.6（2026-12-01）开发者模式改分页 + 新增"西门子 PLC（MES 中转）"测试页
 
 > 现场联调 S7-300/MES 时，判断"是上位机没写、还是 MES 地址读错"只能靠翻日志猜。

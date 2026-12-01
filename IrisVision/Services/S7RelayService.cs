@@ -53,19 +53,21 @@ namespace IrisVision.Services
     /// │                                  待发送队列 _pending（逐件发，不互相覆盖）│
     /// │                                    │                                 │
     /// │                                    └─ 定时写线程（200ms）────────────►│ DB1  │
-    /// │                                       ① 心跳翻转（1s）                │      │
-    /// │                                       ② Read_ready 握手              │      │
+    /// │                                       ① 心跳翻转（1s，按位写 D4200.0）│      │
+    /// │                                       ② Read_ready 握手（D4200.2）   │      │
     /// │                                       ③ Barcode（22 字节 S7 String） │      │
     /// │                                       ④ Result（2 字节大端 Word）    │      │
-    /// │                                       ⑤ 读回 MES_heartbeat / COMPLETE│      │
+    /// │                                       ⑤ 按位读 MES 心跳/COMPLETE     │      │
     /// └──────────────────────────────────────────────────────────────────────┘
     ///
     /// 【架构依据】docs/S7-300_MES中转_上位机二次开发指南.md 第 5~7 章：
     ///   - 采集与写入解耦（6.3）：业务侧只调 SetSerialNumber/SetResult 更新缓存，本服务的后台
     ///     定时线程按 WriteIntervalMs 批量写；写入失败只记日志、下一周期重试，绝不影响生产流程。
     ///   - 单例连接 + 指数退避重连（6.1）：1s→2s→4s→8s，上限 30s；重连成功后全量重写一次 DB1。
-    ///   - 批量写布尔（6.2）：PLC_heartbeat 单独写 2 字节（MES_heartbeat/COMPLETE 归 MES 写，
-    ///     上位机【不覆盖】——文档 7.3 注意 1）。
+    ///   - 按位写布尔（V2.18.7 现场实测后修正）：MES 的 4 个布尔是 **DBB4200 的 4 个位**
+    ///     （D4200.0~.3），不是"各占 2 字节"。上位机只写 PLC_heartbeat(D4200.0) 与
+    ///     Read_ready(D4200.2)，用 S7 位地址写（DB1.4200.n）——PLC 侧只改这一位，
+    ///     MES 的 MES_heartbeat(D4200.1)/COMPLETE(D4200.3) 绝不被覆盖（文档 7.3 注意 1）。
     ///
     /// 【线程与红线】
     ///   - 所有网络 IO（Open/WriteBytes/ReadBytes）都在本服务自己的后台线程里执行，
@@ -184,6 +186,15 @@ namespace IrisVision.Services
         // ── 重连退避 ──
         private int _retrySeconds = 1;     // 下一次重连等待秒数（指数退避 1→2→4→8，上限 30）
         private DateTime _nextConnectUtc = DateTime.UtcNow;  // 最早允许重连的时刻
+
+        /// <summary>
+        /// HSL 位地址写（DB1.DBX4200.n）是否不可用（V2.18.7）。
+        /// 正常情况下位写是首选（PLC 侧只改这一位，不会误清 MES 写在同一字节的位）；
+        /// 万一现场 HSL 版本不支持 DB 位地址，第一次失败后置 true，之后统一降级为
+        /// "读 1 字节 → 改位 → 写回 1 字节"（有极小的读改写竞态，但比整字节覆盖安全）。
+        /// 只告警一次，避免每 200ms 刷日志。
+        /// </summary>
+        private volatile bool _bitWriteUnsupported;
 
         /// <summary>
         /// Read_ready 置 1 后等待 MES 回 COMPLETE 的最长时间（毫秒，默认 15 秒）。
@@ -685,36 +696,37 @@ namespace IrisVision.Services
                 //    暂停期间协调器送来的 SN/判定仍进缓存与队列，恢复后照常发送，不会丢件。
                 if (_suspendBackgroundWrite) return;
 
-                // ① 心跳：按 HeartbeatIntervalMs 翻转 PLC_heartbeat（文档 5.3 建议每秒一次）。
-                //    布尔按"首字节 0x01 + 次字节 0x00"写（文档 4.2.2：写 Word=1 会变 {0x00,0x01}，
-                //    首字节 0 会让 MES 永远读到 False）。
+                // ① 心跳：按 HeartbeatIntervalMs 翻转 PLC_heartbeat 位（文档 5.3 建议每秒一次）。
+                //    V2.18.7：4 个布尔共享 DBB4200，必须按位写（只改 D4200.0），
+                //    绝不整字节覆盖——否则每秒都会把 MES 写的 MES_heartbeat/COMPLETE 抹掉。
                 int hbInterval = Math.Max(200, _cfg.HeartbeatIntervalMs);
                 if ((DateTime.UtcNow - _lastHeartbeatUtc).TotalMilliseconds >= hbInterval)
                 {
                     _heartbeat = !_heartbeat;
                     _lastHeartbeatUtc = DateTime.UtcNow;
-                    WriteBool(_cfg.HeartbeatOffset, _heartbeat, "PLC_heartbeat");
+                    WriteBit(_cfg.BoolByteOffset, _cfg.PlcHeartbeatBit, _heartbeat, "PLC_heartbeat");
                 }
 
                 // ② Read_ready 握手：MES 读到 COMPLETE=1 表示"已取走本件数据"→ 上位机清 Read_ready。
                 //    另加超时兜底（ReadReadyTimeoutMs 未等到 COMPLETE 就强制清），防 MES 停机时卡死后续所有件。
                 if (_readReady)
                 {
-                    bool complete = ReadFirstByte(_cfg.ReadCompleteOffset) != 0;
+                    // V2.18.7：COMPLETE 是 DBB4200 的某一位（默认 D4200.3），按位读
+                    bool complete = ReadBit(_cfg.BoolByteOffset, _cfg.ReadCompleteBit, "Read_compl");
                     if (complete)
                     {
                         _readReady = false;
-                        WriteBool(_cfg.ReadReadyOffset, false, "Read_ready");
+                        WriteBit(_cfg.BoolByteOffset, _cfg.ReadReadyBit, false, "Read_ready");
                         LogHelper.Info($"S7 中转：MES 已回 COMPLETE，Read_ready 已清 0（本件握手完成）——"
                             + $"SN=\"{_lastWrittenSerial}\"，判定={ResultText(_lastWrittenResult)}");
                     }
                     else if ((DateTime.UtcNow - _readReadySetUtc).TotalMilliseconds >= ReadReadyTimeoutMs)
                     {
                         _readReady = false;
-                        WriteBool(_cfg.ReadReadyOffset, false, "Read_ready");
+                        WriteBit(_cfg.BoolByteOffset, _cfg.ReadReadyBit, false, "Read_ready");
                         LogHelper.Warn($"S7 中转：Read_ready 置 1 后 {ReadReadyTimeoutMs}ms 未收到 MES 的 COMPLETE，"
                             + $"已强制清 0（本件 SN=\"{_lastWrittenSerial}\"，判定={ResultText(_lastWrittenResult)}；"
-                            + "请检查 MES 侧订阅/COMPLETE 偏移配置）");
+                            + "请检查 MES 侧订阅/COMPLETE 位号配置）");
                     }
                 }
 
@@ -753,15 +765,16 @@ namespace IrisVision.Services
                     }
                     _readReady = true;
                     _readReadySetUtc = DateTime.UtcNow;
-                    WriteBool(_cfg.ReadReadyOffset, true, "Read_ready");
+                    WriteBit(_cfg.BoolByteOffset, _cfg.ReadReadyBit, true, "Read_ready");
                     LogHelper.Info($"S7 中转：已写 DB{_cfg.DataBlock} 并置 Read_ready——SN=\"{piece.Serial}\"（{piece.Serial.Length} 字符）"
                         + $" → DBB{_cfg.BarcodeOffset}；判定={ResultText(piece.Result)} → DBW{_cfg.ResultOffset}；"
-                        + $"Read_ready=1 → DBB{_cfg.ReadReadyOffset}；等待 MES 取走（队列剩余 {_pending.Count} 件）");
+                        + $"Read_ready=1 → D{_cfg.BoolByteOffset}.{_cfg.ReadReadyBit}；等待 MES 取走（队列剩余 {_pending.Count} 件）");
                 }
 
                 // ④ 读回 MES_heartbeat（只读，文档 7.3 注意 1：上位机不覆盖 MES 写的点位）。
-                //    仅用于状态展示/排查；读失败按断连处理（与写一致）。
-                ReadFirstByte(_cfg.MesHeartbeatOffset);
+                //    V2.18.7：按位读（默认 D4200.1），仅用于状态展示/排查；
+                //    读失败按断连处理（与写一致）。
+                ReadBit(_cfg.BoolByteOffset, _cfg.MesHeartbeatBit, "MES_heartbeat");
             }
             catch (Exception ex)
             {
@@ -881,8 +894,8 @@ namespace IrisVision.Services
                     }
                 }
 
-                WriteBoolNoLock(_cfg.HeartbeatOffset, _heartbeat, "PLC_heartbeat");
-                WriteBoolNoLock(_cfg.ReadReadyOffset, _readReady, "Read_ready");
+                WriteBitNoLock(_cfg.BoolByteOffset, _cfg.PlcHeartbeatBit, _heartbeat, "PLC_heartbeat");
+                WriteBitNoLock(_cfg.BoolByteOffset, _cfg.ReadReadyBit, _readReady, "Read_ready");
                 if (serial != null)
                 {
                     WriteBarcodeNoLock(serial);
@@ -894,8 +907,8 @@ namespace IrisVision.Services
 
                 // 重连后的状态快照：现场排查"断线恢复后 DB1 到底被写成了什么"的关键证据
                 LogHelper.Info($"S7 中转：连接建立后全量重写 DB{_cfg.DataBlock}——"
-                    + $"PLC_heartbeat={BoolText(_heartbeat)}→DBB{_cfg.HeartbeatOffset}，"
-                    + $"Read_ready={BoolText(_readReady)}→DBB{_cfg.ReadReadyOffset}，"
+                    + $"PLC_heartbeat={BoolText(_heartbeat)}→D{_cfg.BoolByteOffset}.{_cfg.PlcHeartbeatBit}，"
+                    + $"Read_ready={BoolText(_readReady)}→D{_cfg.BoolByteOffset}.{_cfg.ReadReadyBit}，"
                     + (serial != null
                         ? $"SN=\"{serial}\"，判定={ResultText(result)}→DBW{_cfg.ResultOffset}"
                         : "无待发送件（Barcord/Result 保持 DB1 原值不写）"));
@@ -906,24 +919,84 @@ namespace IrisVision.Services
             }
         }
 
-        /// <summary>写布尔信号：True→首字节 0x01 + 次字节 0x00；False→两字节全 0（文档 4.2.2 推荐写法）。</summary>
-        private void WriteBool(int offset, bool value, string name)
+        /// <summary>
+        /// 写某一位（V2.18.7，4 个布尔共享 DBB4200 的 D4200.0~.3）。
+        /// 【为什么必须按位写】旧实现每个布尔写 2 字节（{0x01,0x00}），会把同一字节里
+        /// MES 写的 MES_heartbeat / COMPLETE 位一起清零——心跳每秒翻转就会抹掉 MES 的状态。
+        /// </summary>
+        private void WriteBit(int byteOffset, int bit, bool value, string name)
         {
-            lock (_lock) { WriteBoolNoLock(offset, value, name); }
+            lock (_lock) { WriteBitNoLock(byteOffset, bit, value, name); }
         }
 
-        /// <summary>写布尔的内部实现（调用方已持 _lock，避免重复加锁死锁）。</summary>
-        private void WriteBoolNoLock(int offset, bool value, string name)
+        /// <summary>写位的内部实现（调用方已持 _lock）。</summary>
+        private void WriteBitNoLock(int byteOffset, int bit, bool value, string name)
         {
-            if (!CheckRange(offset, 2, name)) return;
-            // 首字节 = 0x01/0x00、次字节固定 0：覆盖"MES 取首字节"与"MES 取整个 Word 非零"两种判定。
-            // 绝不写成 {0x00,0x01}（Word=1，首字节是 0，MES 取首字节时永远读到 False）。
-            var buf = new byte[] { (byte)(value ? 0x01 : 0x00), 0x00 };
-            WriteBytesNoLock(offset, buf, name);
-            // 详细日志（VerboseLog=true 才记）：心跳每秒翻转，常态全记会淹没业务日志。
+            if (bit < 0 || bit > 7)
+            {
+                // 位号脏值（手改 json 写错）：只告警一次，绝不按"位 0"瞎写
+                string key = name + "@bit" + bit;
+                if (!string.Equals(_lastRangeWarnKey, key, StringComparison.Ordinal))
+                {
+                    _lastRangeWarnKey = key;
+                    LogHelper.Warn($"S7 中转：{name} 位号 {bit} 非法（必须 0~7），本次跳过写入，请检查【S7 中转配置】");
+                }
+                return;
+            }
+            if (!CheckRange(byteOffset, 1, name)) return;
+
+            // 首选 S7 位地址写：PLC 侧只改这一位，不触碰同字节的其它位
+            if (!_bitWriteUnsupported)
+            {
+                if (_s7 == null || !_connected)
+                    throw new Exception($"{name} 位写入失败（DB{_cfg.DataBlock}.DBB{byteOffset}.{bit}）：S7 未连接");
+                OperateResult r = _s7.Write(DbBitAddress(byteOffset, bit), value);
+                if (r.IsSuccess)
+                {
+                    if (_cfg.VerboseLog)
+                        LogHelper.Info($"S7 中转[详细]：{name} 位写 DB{_cfg.DataBlock}.DBX{byteOffset}.{bit}={BoolText(value)}"
+                            + "（只改本位，不覆盖 MES 的位）");
+                    return;
+                }
+                // 位地址语法不被当前 HSL 版本支持 → 永久降级（只告警一次）
+                _bitWriteUnsupported = true;
+                LogHelper.Warn($"S7 中转：位地址写入不可用（{r.Message}），"
+                    + "已降级为\"读 1 字节 → 改位 → 写回\"（功能不变，但请留意同字节并发写；"
+                    + "此提示只出现一次）");
+            }
+
+            // 降级路径：读-改-写单字节（保留其它位）
+            byte current = ReadByteNoLock(byteOffset, name);
+            byte updated = S7SignalCodec.BuildBooleanBit(current, bit, value);
+            if (updated == current)
+            {
+                if (_cfg.VerboseLog)
+                    LogHelper.Info($"S7 中转[详细]：{name} 位 {byteOffset}.{bit} 已是 {BoolText(value)}，无需写");
+                return;
+            }
+            WriteBytesNoLock(byteOffset, new[] { updated }, name);
             if (_cfg.VerboseLog)
-                LogHelper.Info($"S7 中转[详细]：{name} 写入 DB{_cfg.DataBlock}.DBB{offset}={BoolText(value)}"
-                    + $"（字节 {BytesPreview(buf)}；首字节判定与 Word 非零判定都成立）");
+                LogHelper.Info($"S7 中转[详细]：{name} 位写（读-改-写）DB{_cfg.DataBlock}.DBB{byteOffset}"
+                    + $" {current:X2}→{updated:X2}，位{bit}={BoolText(value)}");
+        }
+
+        /// <summary>读某一位（V2.18.7）：读 1 字节再取位；位号非法/未连接返回 false。</summary>
+        private bool ReadBit(int byteOffset, int bit, string name)
+        {
+            if (bit < 0 || bit > 7) return false;
+            byte b = ReadFirstByte(byteOffset);
+            return (b & (1 << bit)) != 0;
+        }
+
+        /// <summary>读 1 字节的内部实现（调用方已持 _lock；失败抛异常走统一断连链路）。</summary>
+        private byte ReadByteNoLock(int offset, string name)
+        {
+            if (_s7 == null || !_connected)
+                throw new Exception($"读取 {name}（DB{_cfg.DataBlock}.DBB{offset}）失败：S7 未连接");
+            OperateResult<byte[]> r = _s7.Read(DbAddress(offset), 1);
+            if (!r.IsSuccess)
+                throw new Exception($"读取 {name}（DB{_cfg.DataBlock}.DBB{offset}）失败：{r.Message}");
+            return (r.Content != null && r.Content.Length > 0) ? r.Content[0] : (byte)0;
         }
 
         /// <summary>
@@ -942,12 +1015,22 @@ namespace IrisVision.Services
         }
 
         /// <summary>
-        /// 把字节偏移翻译成 HSL 的西门子地址字符串（如 DB1 的 8400 → "DB1.DBB8400"）。
+        /// 把字节偏移翻译成 HSL 的西门子地址字符串（如 DB1 的 4200 → "DB1.DBB4200"）。
         /// 【为什么不写死 DB1】DataBlock 是配置项，换项目/换块号只改配置，代码零改动。
         /// </summary>
         private string DbAddress(int offset)
         {
             return "DB" + _cfg.DataBlock + ".DBB" + offset;
+        }
+
+        /// <summary>
+        /// 把"字节偏移 + 位号"翻译成 HSL 的西门子位地址（如 DB1 的 4200.1 → "DB1.4200.1"）。
+        /// 位地址写是 PLC 侧的原子位操作：只改目标位，不会覆盖同一字节里 MES 写的其它位
+        /// （V2.18.7：4 个布尔共享 DBB4200，这是不误伤 MES 心跳/COMPLETE 的关键）。
+        /// </summary>
+        private string DbBitAddress(int offset, int bit)
+        {
+            return "DB" + _cfg.DataBlock + "." + offset + "." + bit;
         }
 
         /// <summary>DB1 容量（字节，文档 4.1：现场固定 Array[0..8431] of Byte = 8432 字节）。</summary>
@@ -1076,8 +1159,8 @@ namespace IrisVision.Services
 
         /// <summary>
         /// 读某偏移的 1 个字节（只读 MES 写入的点位，文档 7.6）。
-        /// 【判定方式】统一按"首字节非零"判断——MES 按字节写是 0x01、按 Word 写首字节同样是 0x01；
-        /// 不能用 (buf[0]&lt;&lt;8)|buf[1]==1 判断（MES 写 0x01 进首字节时按 Word 读是 256≠1）。
+        /// 【V2.18.7 变更】MES 的四个布尔在同一个字节的位上，调用方应改用
+        /// <see cref="ReadBit"/> 按位判断；本方法保留给"整字节观察/位降级路径"。
         /// 读失败按断连处理（与写一致），返回 0 表示"未读到/为 0"。
         /// </summary>
         private byte ReadFirstByte(int offset)
@@ -1246,6 +1329,53 @@ namespace IrisVision.Services
                 {
                     LastError = ex.Message;
                     LogHelper.Warn($"S7 中转测试写入失败（将断线重连）：{ex.Message}");
+                    MarkDisconnected();
+                    error = ex.Message;
+                    return false;
+                }
+            }
+        }
+
+        /// <summary>
+        /// 测试页写"某字节的某一位"（V2.18.7，4 个布尔共享 DBB4200 后新增）。
+        ///
+        /// 【为什么必须走服务而不是 TestWrite 整字节】整字节写会把同一字节里 MES 写的
+        /// MES_heartbeat / COMPLETE 位一起覆盖；测试页发"PLC_heartbeat=1"时若整字节写
+        /// `01 00`，现场会看到"发完心跳，MES 的 COMPLETE 也没了"，误判成 MES 问题。
+        /// 本方法内部走正式链路同一条 <see cref="WriteBitNoLock"/>（优先 S7 位写、失败降级读-改-写）。
+        /// </summary>
+        /// <param name="offset">DB1 字节偏移（0 起）</param>
+        /// <param name="bit">位号 0~7</param>
+        /// <param name="value">目标电平</param>
+        /// <param name="error">失败原因（空串=成功）</param>
+        public bool TestWriteBit(int offset, int bit, bool value, out string error)
+        {
+            error = "";
+            if (_disposed) { error = "S7 中转服务已释放"; return false; }
+            if (!_cfg.Enabled) { error = "S7 中转未启用（s7Relay.enabled=false）"; return false; }
+            if (bit < 0 || bit > 7) { error = "位号必须在 0~7 之间"; return false; }
+            if (!CheckRange(offset, 1, "测试位写入"))
+            {
+                error = $"偏移 {offset}+1 字节超出 DB{_cfg.DataBlock} 容量 {Db1Size} 字节";
+                return false;
+            }
+
+            lock (_lock)
+            {
+                if (!EnsureConnected())
+                {
+                    error = string.IsNullOrEmpty(LastError) ? "S7 未连接（等待重连）" : LastError;
+                    return false;
+                }
+                try
+                {
+                    WriteBitNoLock(offset, bit, value, "测试位写入");
+                    return true;
+                }
+                catch (Exception ex)
+                {
+                    LastError = ex.Message;
+                    LogHelper.Warn($"S7 中转测试位写入失败（将断线重连）：{ex.Message}");
                     MarkDisconnected();
                     error = ex.Message;
                     return false;

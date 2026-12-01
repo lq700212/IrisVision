@@ -558,8 +558,14 @@ namespace IrisVision.Views
             S7RelayConfig cfg = CurrentS7Config();
             foreach (S7SignalPreset p in S7SignalCodec.BuildPresets(cfg))
             {
+                // V2.18.7：布尔信号显示"字节.位"（如 4200.1，与 MES 点表 D4200.1 同写法），
+                // 长度列显示"1 位"——避免现场以为它占 2 个字节又去按字节写。
+                string addr = p.AddressText;
+                string len = p.Kind == S7SignalKind.Boolean
+                    ? I18n.T("1 位", "1 bit")
+                    : p.Length.ToString();
                 int index = dgvS7Signals.Rows.Add(
-                    p.Name, p.MesName, p.Offset.ToString(), p.Length.ToString(),
+                    p.Name, p.MesName, addr, len,
                     p.KindText, I18n.T("（未读取）", "(not read)"), DefaultS7Input(p), null, null);
                 dgvS7Signals.Rows[index].Tag = p;
             }
@@ -706,8 +712,12 @@ namespace IrisVision.Views
                 foreach (S7SignalPreset p in presets)
                 {
                     byte[] data; string error;
-                    texts.Add(_s7Relay.TestRead(p.Offset, p.Length, out data, out error)
-                        ? S7SignalCodec.Describe(p.Kind, data)
+                    // V2.18.7：布尔按 preset.Bit 解析（Describe(preset, data)），
+                    // 显示"位1=1（True）[0A]"，现场能同时看到整字节的其它位；
+                    // 布尔只需读 1 字节，其它类型仍按各自长度读。
+                    int len = p.Kind == S7SignalKind.Boolean ? 1 : p.Length;
+                    texts.Add(_s7Relay.TestRead(p.Offset, len, out data, out error)
+                        ? S7SignalCodec.Describe(p, data)
                         : I18n.T($"读取失败：{error}", $"Read failed: {error}"));
                 }
                 SafeInvoke(() =>
@@ -728,29 +738,45 @@ namespace IrisVision.Views
             Task.Run(() =>
             {
                 byte[] data; string error;
-                string text = _s7Relay.TestRead(preset.Offset, preset.Length, out data, out error)
-                    ? S7SignalCodec.Describe(preset.Kind, data)
+                int len = preset.Kind == S7SignalKind.Boolean ? 1 : preset.Length;
+                string text = _s7Relay.TestRead(preset.Offset, len, out data, out error)
+                    ? S7SignalCodec.Describe(preset, data)
                     : I18n.T($"读取失败：{error}", $"Read failed: {error}");
                 SafeInvoke(() =>
                 {
                     dgvS7Signals.Rows[rowIndex].Cells[colS7Value.Index].Value = text;
-                    AppendLog($"S7 读取 {preset.Name}（DBB{preset.Offset}，{preset.Length} 字节）：{text}");
+                    AppendLog($"S7 读取 {preset.Name}（{preset.AddressText}，{preset.KindText}）：{text}");
                     FinishOp();
                 });
             });
         }
 
         /// <summary>
-        /// 写一个预置信号：按类型把界面输入组装成字节（S7SignalCodec，与正式链路同一套规则）
-        /// → TestWrite → 成功后立即读回一次 → 日志 + 表格"当前值"更新。
-        /// 写后读回很关键：现场能直接看到"MES 应该看到的字节"，不用再点一次读取。
+        /// 写一个预置信号：按类型组装（S7SignalCodec，与正式链路同一套规则）→ 写入 → 读回一次 → 日志 + 表格更新。
+        ///
+        /// 【V2.18.7 关键】布尔不再走 TestWrite 整字节写，而是走 <see cref="S7RelayService.TestWriteBit"/>：
+        /// 4 个布尔共享 DBB4200，整字节写会把 MES 的 MES_heartbeat/COMPLETE 位一起覆盖，
+        /// 现场会误判"发完 PLC 心跳，MES 的 COMPLETE 也没了"。位写只改自己那一位。
+        /// 写后读回很关键：现场能直接看到"MES 应该看到的字节"（含整字节的其它位）。
         /// </summary>
         private void WriteS7PresetRow(int rowIndex, S7SignalPreset preset)
         {
             if (_busy) return;
             string input = Convert.ToString(dgvS7Signals.Rows[rowIndex].Cells[colS7Input.Index].Value) ?? "";
-            byte[] bytes; string buildError;
-            if (!TryBuildS7SignalBytes(preset, input, out bytes, out buildError))
+            bool isBool = preset.Kind == S7SignalKind.Boolean;
+            byte[] bytes = null;
+            bool boolValue = false;
+            string buildError;
+            if (isBool)
+            {
+                // 布尔：只解析电平，字节组装交给服务端位写（读-改-写或 DBX 位写）
+                if (!S7SignalCodec.TryParseBoolean(input, out boolValue, out buildError))
+                {
+                    MessageBox.Show(this, buildError, Title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+            }
+            else if (!TryBuildS7SignalBytes(preset, input, out bytes, out buildError))
             {
                 MessageBox.Show(this, buildError, Title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
@@ -760,13 +786,16 @@ namespace IrisVision.Views
             Task.Run(() =>
             {
                 string writeError;
-                bool ok = _s7Relay.TestWrite(preset.Offset, bytes, out writeError);
+                bool ok = isBool
+                    ? _s7Relay.TestWriteBit(preset.Offset, preset.Bit, boolValue, out writeError)
+                    : _s7Relay.TestWrite(preset.Offset, bytes, out writeError);
                 string readText = "";
                 if (ok)
                 {
                     byte[] data; string readError;
-                    readText = _s7Relay.TestRead(preset.Offset, preset.Length, out data, out readError)
-                        ? S7SignalCodec.Describe(preset.Kind, data)
+                    int len = isBool ? 1 : preset.Length;
+                    readText = _s7Relay.TestRead(preset.Offset, len, out data, out readError)
+                        ? S7SignalCodec.Describe(preset, data)
                         : I18n.T($"（读回失败：{readError}）", $"(read-back failed: {readError})");
                 }
                 SafeInvoke(() =>
@@ -775,7 +804,10 @@ namespace IrisVision.Views
                     {
                         if (readText.Length > 0)
                             dgvS7Signals.Rows[rowIndex].Cells[colS7Value.Index].Value = readText;
-                        AppendLog($"S7 写入 {preset.Name} → DBB{preset.Offset}：{S7SignalCodec.FormatHex(bytes)}；"
+                        string written = isBool
+                            ? (boolValue ? "1" : "0")
+                            : S7SignalCodec.FormatHex(bytes);
+                        AppendLog($"S7 写入 {preset.Name} → {preset.AddressText}：{written}；"
                             + $"读回 {readText}（MES 名称 {preset.MesName}）");
                     }
                     else
@@ -790,9 +822,11 @@ namespace IrisVision.Views
 
         /// <summary>
         /// 把界面"写入值"按信号类型组装成要写进 DB1 的字节：
-        ///   Boolean → TryParseBoolean → {01,00}/{00,00}（指南 4.2.2）
         ///   Word    → 数字 → 大端 2 字节（指南 7.5）
         ///   Barcode → S7 String 22 字节，按配置 BarcodeMaxChars 截断（指南 4.3/4.4）
+        /// 【V2.18.7】Boolean 不在这里组装：4 个布尔共享同一字节，必须走
+        /// <see cref="S7RelayService.TestWriteBit"/> 按位写（整字节写会覆盖 MES 的位），
+        /// 调用方 <see cref="WriteS7PresetRow"/> 已提前分流，这里保留防御性错误提示。
         /// 组装规则全部来自 S7SignalCodec，窗体里不再各写一套字节操作。
         /// </summary>
         private bool TryBuildS7SignalBytes(S7SignalPreset preset, string input, out byte[] bytes, out string error)
@@ -802,10 +836,9 @@ namespace IrisVision.Views
             switch (preset.Kind)
             {
                 case S7SignalKind.Boolean:
-                    bool flag;
-                    if (!S7SignalCodec.TryParseBoolean(input, out flag, out error)) return false;
-                    bytes = S7SignalCodec.BuildBoolean(flag);
-                    return true;
+                    error = I18n.T("布尔信号必须按位写（TestWriteBit），不能整字节写。",
+                        "Boolean signals must be written bit-wise (TestWriteBit).");
+                    return false;
 
                 case S7SignalKind.Word:
                     int value;
@@ -863,11 +896,11 @@ namespace IrisVision.Views
 
             btnS7Heartbeat.Text = I18n.T("停止心跳翻转", "Stop heartbeat toggle");
             lblS7HeartbeatState.Text = I18n.T("当前：运行中（0）", "Current: running (0)");
-            AppendLog($"S7 心跳翻转已开始：每秒翻转 DB{cfg.DataBlock}.DBB{cfg.HeartbeatOffset}（01 00 / 00 00 交替），"
-                + "请让 MES 侧观察该点是否同步变化（持续翻转法，指南 8.2.3）。");
+            AppendLog($"S7 心跳翻转已开始：每秒翻转 DB{cfg.DataBlock}.DBX{cfg.BoolByteOffset}.{cfg.PlcHeartbeatBit}"
+                + "（只改这一位，不动 MES 的位），请让 MES 侧观察该点是否同步变化（持续翻转法，指南 8.2.3）。");
         }
 
-        /// <summary>停止心跳翻转；writeZero=true 时在后台把该点清 0（方便现场收尾）。</summary>
+        /// <summary>停止心跳翻转；writeZero=true 时在后台把该位清 0（方便现场收尾）。</summary>
         private void StopS7Heartbeat(bool writeZero)
         {
             _s7HeartbeatOn = false;
@@ -883,9 +916,9 @@ namespace IrisVision.Views
             Task.Run(() =>
             {
                 string error;
-                bool ok = _s7Relay.TestWrite(cfg.HeartbeatOffset, S7SignalCodec.BuildBoolean(false), out error);
+                bool ok = _s7Relay.TestWriteBit(cfg.BoolByteOffset, cfg.PlcHeartbeatBit, false, out error);
                 SafeInvoke(() => AppendLog(ok
-                    ? $"S7 心跳翻转收尾：DBB{cfg.HeartbeatOffset} 已清 0。"
+                    ? $"S7 心跳翻转收尾：DB{cfg.DataBlock}.DBX{cfg.BoolByteOffset}.{cfg.PlcHeartbeatBit} 已清 0。"
                     : $"S7 心跳翻转收尾失败（不影响其它测试）：{error}"));
             });
         }
@@ -901,8 +934,8 @@ namespace IrisVision.Views
                 bool value = !_s7HeartbeatValue;
                 _s7HeartbeatValue = value;
                 string error;
-                bool ok = _s7Relay.TestWrite(_s7Relay.Config.HeartbeatOffset,
-                    S7SignalCodec.BuildBoolean(value), out error);
+                bool ok = _s7Relay.TestWriteBit(_s7Relay.Config.BoolByteOffset,
+                    _s7Relay.Config.PlcHeartbeatBit, value, out error);
                 if (!ok)
                 {
                     SafeInvoke(() =>
@@ -937,7 +970,7 @@ namespace IrisVision.Views
             int offset;
             if (!int.TryParse((txtS7ManualOffset.Text ?? "").Trim(), out offset) || offset < 0)
             {
-                MessageBox.Show(this, I18n.T("偏移必须是不小于 0 的整数（十进制，如 8400）。", "Offset must be an integer >= 0."),
+                MessageBox.Show(this, I18n.T("偏移必须是不小于 0 的整数（十进制，如 4200）。", "Offset must be an integer >= 0."),
                     Title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
@@ -987,7 +1020,7 @@ namespace IrisVision.Views
             int offset;
             if (!int.TryParse((txtS7ManualOffset.Text ?? "").Trim(), out offset) || offset < 0)
             {
-                MessageBox.Show(this, I18n.T("偏移必须是不小于 0 的整数（十进制，如 8400）。", "Offset must be an integer >= 0."),
+                MessageBox.Show(this, I18n.T("偏移必须是不小于 0 的整数（十进制，如 4200）。", "Offset must be an integer >= 0."),
                     Title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
@@ -1693,13 +1726,15 @@ namespace IrisVision.Views
             lblS7ManualResult.Text = I18n.T("（尚未操作）", "(Not operated yet)");
             grpS7Help.Text = I18n.T("联调要点（现场排查必读）", "Field notes");
             lblS7Help.Text = I18n.T(
-                "• 布尔信号按\"首字节 0x01 + 次字节 0x00\"写（指南 4.2.2）：写成 Word=1（00 01）MES 取首字节会永远读到 False。\r\n"
+                "• 4 个布尔共享 DBB4200 的 D4200.0~.3：本页按位写（只改自己那一位），不会覆盖 MES 的位。\r\n"
                 + "• Barcord 按 S7 String 22 字节写：头[最大长度]=20、头[实际长度]、字符区 ASCII；超 18 字符会覆盖 Result（指南 4.4）。\r\n"
-                + "• Result 大端 Word：OK=1（00 01）、NG=2（00 02）；MES 点位地址按字索引(W4200→8400)还是字节偏移未实测，用本页翻转法确认。\r\n"
-                + "• MES_heartbeat / Read_compl 是 MES 写的点，只读取观察；本页写它们只用于验证地址语义，验证完请清零。",
-                "• Boolean = first byte 0x01 + second byte 0x00 (guide 4.2.2); Word=1 (00 01) makes MES read False.\r\n"
+                + "• Result 大端 Word：OK=1（00 01）、NG=2（00 02）。地址已实测为字节偏移（D4200 = DBB4200），不是字索引 8400。\r\n"
+                + "• MES 点表把 Barcord 标成 BYTE[18]、Result 标成 REAL，且 4204+18 会压到 4214——这两段请用本页写可识别值确认。\r\n"
+                + "• MES_heartbeat / Read_compl 是 MES 写的位，只读取观察；本页写它们只用于验证地址语义，验证完请清零。",
+                "• The four booleans share DBB4200 (D4200.0~.3); this page writes single bits and never overwrites MES bits.\r\n"
                 + "• Barcord = 22-byte S7 String: max len 20, actual len, ASCII; >18 chars overwrites Result (guide 4.4).\r\n"
-                + "• Result = big-endian Word: OK=1 (00 01), NG=2 (00 02); use the toggle test to confirm MES addressing.\r\n"
+                + "• Result = big-endian Word: OK=1 (00 01), NG=2 (00 02). Addressing is byte offset (D4200 = DBB4200), not word index 8400.\r\n"
+                + "• The MES sheet lists Barcord as BYTE[18] and Result as REAL, and 4204+18 overlaps 4214 - confirm both with identifiable values here.\r\n"
                 + "• MES_heartbeat / Read_compl are written by MES; only read them unless verifying address semantics, then clear.");
             RefreshStates(); // 状态标签按当前语言刷新（初始文案也随语言走）
         }

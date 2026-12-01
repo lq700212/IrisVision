@@ -1394,14 +1394,21 @@ namespace IrisVision.Models
     ///   - Read_ready：新数据（SN/判定）就绪时置 1，MES 读完后由 MES 写 COMPLETE=1，
     ///     上位机见到 COMPLETE 再清 Read_ready（三拍握手，见 Services/S7RelayService）。
     ///
-    /// 【地址语义尚未实测（文档 8.2）】MES 配的是 W4200/W4201/...（字索引），按字索引换算成
-    /// 字节偏移是 8400/8402/...；但也可能是字节偏移（4200/4201/...）。文档明确说这一条"待 8.2 实测"，
-    /// 故所有偏移都做成配置项：现场按 8.2 判定结果改 json 即可，不用改代码重发版本。
-    /// 默认值按"字索引"（最可能成立的假设）填写。
+    /// 【地址语义已现场实测（V2.18.7，2026-12-01）】MES 的 `D4200` **就是 `DB1.DBB4200`（字节偏移）**，
+    /// 不是"字索引 ×2 = 8400"——实测证据：向 DBB4200 写 `02 00`，MES 侧 `MES_heartbit` 立刻变 1；
+    /// 写 `04 00` → `READY`=1；写 `08 00` → `COMPLETE`=1。若按 8400 写则 MES 完全无反应。
     ///
-    /// 【Boolean 写法（文档 4.2.2）】S7 是大端，写 Word=1 会变成 {0x00,0x01}、首字节是 0，
-    /// MES 若取首字节就永远读到 False。故布尔信号统一按"首字节 0x01 + 次字节 0x00"写
-    /// （Word=256 非零、首字节又是 1，两种判定都过）。本服务已内置该写法，配置只给偏移。
+    /// 【四个布尔信号共享同一个字节（V2.18.7 关键变更）】MES 点表是 `D4200.0~D4200.3`：
+    ///   D4200.0=PLC_heartbeat、D4200.1=MES_heartbeat、D4200.2=Read_ready、D4200.3=Read_compl。
+    /// 也就是说它们不是"各占 2 字节"，而是**同一个字节的 4 个位**。旧实现（V2.18.6 及以前）
+    /// 按"每个布尔独立偏移 + 写 {0x01,0x00} 两字节"写，会把同一字节里的其它 3 位一并清零——
+    /// 心跳每秒翻转就会把 MES 的 MES_heartbeat/COMPLETE 抹掉。故改为【共享字节偏移 + 各自位号】，
+    /// 写入走 S7 位地址（DB1.DBX4200.n），只改自己那一位。
+    ///
+    /// 【Barcord / Result 的偏移仍需现场实测】MES 点表写的是 `Barcord BYTE[18] D4204`、
+    /// `Result REAL D4214`，但这两段地址按"同号字节偏移"会互相重叠（4204+18=4222 > 4214），
+    /// 说明 MES 侧 OPC 组态不一定与 D 号同号。默认先按 4204 / 4214 填（与 D4200 同号口径），
+    /// 现场用同样方法（写一个可识别值 → 看 OPC 里 Barcord/Result 是否变化）确认后再改配置。
     /// </summary>
     public class S7RelayConfig
     {
@@ -1437,38 +1444,45 @@ namespace IrisVision.Models
         /// <summary>PLC_heartbeat 翻转周期毫秒（文档 5.3 建议每 1 秒翻转一次，默认 1000）</summary>
         public int HeartbeatIntervalMs { get; set; } = 1000;
 
-        // ─── DB1 字节偏移（文档 4.2；默认按"字索引"换算，即 W4200 → 8400）───
-        // 布尔信号每个占 2 字节（首字节 0x01/0x00 + 次字节固定 0），见类注释"Boolean 写法"。
+        // ─── DB1 地址（V2.18.7：4 个布尔共享一个字节 + 各自位号；Barcord/Result 独立偏移）───
+        // 【为什么改成"共享字节 + 位号"】MES 点表是 D4200.0~D4200.3，四个布尔在同一个字节的
+        // 4 个位上。旧模型"每个布尔各占 2 字节、写 {0x01,0x00}"会把同字节其它位一起清零
+        // （心跳每秒翻转 → 把 MES_heartbeat/COMPLETE 抹掉），必须按位写。
 
-        /// <summary>PLC_heartbeat 字节偏移（文档 4.2，字索引默认 8400 = W4200）。
-        /// 上位机每秒翻转：置 1 写 {0x01,0x00}、置 0 写 {0x00,0x00}。</summary>
-        public int HeartbeatOffset { get; set; } = 8400;
+        /// <summary>4 个布尔信号共享的字节偏移（V2.18.7，默认 4200 = DBB4200）。
+        /// 【实测依据】MES 的 D4200 就是 DB1.DBB4200（字节偏移），不是字索引 8400：
+        /// 写 DBB4200=0x02 → MES_heartbit=1；0x04 → READY=1；0x08 → COMPLETE=1。</summary>
+        public int BoolByteOffset { get; set; } = 4200;
 
-        /// <summary>MES_heartbeat 字节偏移（文档 4.2，字索引默认 8402 = W4201）。
-        /// 【只读不写】该点由 MES 写入，上位机只读取用于状态展示（文档 7.3 注意 1：
-        /// 上位机不要覆盖它，避免与 MES 打架）。</summary>
-        public int MesHeartbeatOffset { get; set; } = 8402;
+        /// <summary>PLC_heartbeat 在 <see cref="BoolByteOffset"/> 字节中的位号（默认 0 = D4200.0）。
+        /// 上位机按 HeartbeatIntervalMs 翻转这一位（S7 位写只改本位，不动 MES 的位）。</summary>
+        public int PlcHeartbeatBit { get; set; } = 0;
 
-        /// <summary>Read_ready 字节偏移（文档 4.2，字索引默认 8404 = W4202）。
-        /// 新数据就绪时置 1；MES 读完后写 COMPLETE=1，上位机见到 COMPLETE 再清本信号。</summary>
-        public int ReadReadyOffset { get; set; } = 8404;
+        /// <summary>MES_heartbeat 位号（默认 1 = D4200.1）。
+        /// 【只读不写】该位由 MES 翻转，上位机只读（指南 7.3 注意 1：不要覆盖 MES 的点）。</summary>
+        public int MesHeartbeatBit { get; set; } = 1;
 
-        /// <summary>Read_compl(COMPLETE) 字节偏移（文档 4.2，字索引默认 8406 = W4203）。
-        /// 【只读不写】该点由 MES 写入，上位机读取它判断"MES 已取走本件数据"，读到非零即清 Read_ready。</summary>
-        public int ReadCompleteOffset { get; set; } = 8406;
+        /// <summary>Read_ready 位号（默认 2 = D4200.2）。
+        /// 新数据就绪时置 1；MES 读完后把 COMPLETE 位置 1，上位机见到再清本位。</summary>
+        public int ReadReadyBit { get; set; } = 2;
 
-        /// <summary>Barcord 的 S7 String 起始字节偏移（文档 4.2/4.3，字索引默认 8408 = S7STRING4204）。
-        /// 占 22 字节：偏移 0=最大长度(固定 20)、偏移 1=实际长度、偏移 2~21=ASCII 字符。</summary>
-        public int BarcodeOffset { get; set; } = 8408;
+        /// <summary>Read_compl(COMPLETE) 位号（默认 3 = D4200.3）。
+        /// 【只读不写】该位由 MES 写入，上位机读它判断"MES 已取走本件数据"，读到 1 即清 Read_ready。</summary>
+        public int ReadCompleteBit { get; set; } = 3;
 
-        /// <summary>Result 的 Word 字节偏移（文档 4.2，字索引默认 8428 = W4214）。
+        /// <summary>Barcord 的 S7 String 起始字节偏移（V2.18.7 默认 4204 = MES 点表 D4204）。
+        /// 占 22 字节：偏移 0=最大长度(固定 20)、偏移 1=实际长度、偏移 2~21=ASCII 字符。
+        /// ⚠️ 与 <see cref="ResultOffset"/> 的重叠风险见类注释"Barcord/Result 的偏移仍需现场实测"。</summary>
+        public int BarcodeOffset { get; set; } = 4204;
+
+        /// <summary>Result 的 Word 字节偏移（V2.18.7 默认 4214 = MES 点表 D4214）。
         /// 写大端 2 字节（高字节在前）：OK=1 → {0x00,0x01}，NG=2 → {0x00,0x02}。
         /// ⚠️ 不要用 BitConverter.GetBytes（小端会写反），本服务内部已按"高字节在前"手动组装。</summary>
-        public int ResultOffset { get; set; } = 8428;
+        public int ResultOffset { get; set; } = 4214;
 
         /// <summary>条码最大长度（文档 4.3/4.4，默认 18）。
         /// S7 String 头里"最大长度"字段固定写 20（MES 点表 S7STRING4204,20），但字符区只有 18 位
-        /// 是安全的：19 位起会覆盖 Result（8428~8429）。上位机写 Barcord 时按本值硬截断。</summary>
+        /// 是安全的：19 位起会覆盖 Result。上位机写 Barcord 时按本值硬截断。</summary>
         public int BarcodeMaxChars { get; set; } = 18;
 
         /// <summary>

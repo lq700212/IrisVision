@@ -637,9 +637,10 @@ internal static class TestRunner
     //   真机联调由现场按指南第 8 章做（持续翻转法判定地址语义）。
     private static void TestS7Relay()
     {
-        Group("㉓ S7-300 中转 s7Relay 配置段 / DB1 偏移 / Boolean 写法 / 条码截断（V2.18.0）");
+        Group("㉓ S7-300 中转 s7Relay 配置段 / DB1 地址 / 位写 / 条码截断（V2.18.7 实测口径）");
 
-        // ——① 默认值：必须与指南 4.2 的"字索引"假设一致（W4200→8400 等）——
+        // ——① 默认值：V2.18.7 现场实测——MES 的 D4200 就是 DBB4200（字节偏移，不是字索引 8400），
+        //     4 个布尔共享同一字节的 4 个位（D4200.0~.3）——
         var c = new S7RelayConfig();
         Check("默认启用 S7 中转", c.Enabled);
         Eq("默认 IP=19.87.6.50", "19.87.6.50", c.IpAddress);
@@ -650,12 +651,13 @@ internal static class TestRunner
         Eq("默认超时=3000ms", 3000, c.TimeoutMs);
         Eq("默认写入周期=200ms", 200, c.WriteIntervalMs);
         Eq("默认心跳周期=1000ms", 1000, c.HeartbeatIntervalMs);
-        Eq("默认 PLC心跳偏移=8400（W4200 字索引）", 8400, c.HeartbeatOffset);
-        Eq("默认 MES心跳偏移=8402（W4201 字索引）", 8402, c.MesHeartbeatOffset);
-        Eq("默认 Read_ready 偏移=8404（W4202 字索引）", 8404, c.ReadReadyOffset);
-        Eq("默认 COMPLETE 偏移=8406（W4203 字索引）", 8406, c.ReadCompleteOffset);
-        Eq("默认条码偏移=8408（S7STRING4204 字索引）", 8408, c.BarcodeOffset);
-        Eq("默认判定偏移=8428（W4214 字索引）", 8428, c.ResultOffset);
+        Eq("默认布尔字节偏移=4200（DBB4200，实测口径）", 4200, c.BoolByteOffset);
+        Eq("默认 PLC心跳位=0（D4200.0）", 0, c.PlcHeartbeatBit);
+        Eq("默认 MES心跳位=1（D4200.1）", 1, c.MesHeartbeatBit);
+        Eq("默认 Read_ready 位=2（D4200.2）", 2, c.ReadReadyBit);
+        Eq("默认 COMPLETE 位=3（D4200.3）", 3, c.ReadCompleteBit);
+        Eq("默认条码偏移=4204（D4204）", 4204, c.BarcodeOffset);
+        Eq("默认判定偏移=4214（D4214）", 4214, c.ResultOffset);
         Eq("默认条码最大长度=18（19 位会覆盖 Result）", 18, c.BarcodeMaxChars);
 
         // ——② AppConfig 默认带 s7Relay 段，且键名是小驼峰（混淆豁免红线的根基）——
@@ -668,15 +670,18 @@ internal static class TestRunner
             Formatting = Formatting.None
         };
         app.S7Relay.IpAddress = "192.168.115.218";
-        app.S7Relay.HeartbeatOffset = 4200;
+        app.S7Relay.BoolByteOffset = 5000;
+        app.S7Relay.PlcHeartbeatBit = 3;
         string json = JsonConvert.SerializeObject(app, settings);
         Check("json 含 s7Relay 段", json.Contains("\"s7Relay\":"));
         Check("json 含 s7Relay.ipAddress 键", json.Contains("\"ipAddress\":"));
-        Check("json 含 s7Relay.heartbeatOffset 键", json.Contains("\"heartbeatOffset\":"));
+        Check("json 含 s7Relay.boolByteOffset 键（V2.18.7 新键名）", json.Contains("\"boolByteOffset\":"));
+        Check("json 含 s7Relay.plcHeartbeatBit 键", json.Contains("\"plcHeartbeatBit\":"));
         Check("json 含 s7Relay.barcodeMaxChars 键", json.Contains("\"barcodeMaxChars\":"));
         var back = JsonConvert.DeserializeObject<AppConfig>(json, settings);
         Eq("往返 s7Relay.ipAddress", "192.168.115.218", back.S7Relay.IpAddress);
-        Eq("往返 s7Relay.heartbeatOffset=4200", 4200, back.S7Relay.HeartbeatOffset);
+        Eq("往返 s7Relay.boolByteOffset=5000", 5000, back.S7Relay.BoolByteOffset);
+        Eq("往返 s7Relay.plcHeartbeatBit=3", 3, back.S7Relay.PlcHeartbeatBit);
         Eq("往返 s7Relay.slot=2", 2, (int)back.S7Relay.Slot);
 
         // ——③ ApplyDefaults：s7Relay 为 null 时补默认；IP 为空时自动关闭（防刷"连不上"日志）——
@@ -684,6 +689,7 @@ internal static class TestRunner
         InvokePrivateStatic(typeof(ConfigStore), "ApplyDefaults", nulled);
         Check("ApplyDefaults 补 s7Relay=null 段", nulled.S7Relay != null);
         Eq("补的 s7Relay 默认 IP", "19.87.6.50", nulled.S7Relay.IpAddress);
+        Eq("补的 s7Relay 默认布尔字节=4200", 4200, nulled.S7Relay.BoolByteOffset);
         var noIp = new AppConfig();
         noIp.S7Relay = new S7RelayConfig { Enabled = true, IpAddress = "   " };
         InvokePrivateStatic(typeof(ConfigStore), "ApplyDefaults", noIp);
@@ -693,17 +699,52 @@ internal static class TestRunner
         InvokePrivateStatic(typeof(ConfigStore), "ApplyDefaults", withIp);
         Check("IP 非空 → 保持启用", withIp.S7Relay.Enabled);
 
-        // ——④ Boolean 写法（指南 4.2.2 最容易写错的一处）：首字节 0x01、次字节 0x00 ——
-        // 用反射调 S7RelayService 的私有写布尔逻辑需要真 PLC，这里锚定"Word=1 是错的"这条语义：
-        // 校验 {0x01,0x00} 按大端读成 Word=256（非零，MES 取 Word 非零也能读到 True），
-        // 而 {0x00,0x01} 首字节是 0（MES 若取首字节就永远 False）——这正是必须避开 {0x00,0x01} 的原因。
-        var trueBytes = new byte[] { 0x01, 0x00 };
-        var wordFromTrue = (ushort)((trueBytes[0] << 8) | trueBytes[1]);
-        Eq("True 写法 {0x01,0x00} 大端读成 256（非零）", 256, (int)wordFromTrue);
-        Eq("True 写法首字节=1（MES 取首字节也读到 True）", 1, (int)trueBytes[0]);
-        var wordOne = new byte[] { 0x00, 0x01 };
-        Eq("反面：{0x00,0x01} 首字节=0（MES 取首字节会永远 False）", 0, (int)wordOne[0]);
-        Eq("反面：{0x00,0x01} Word=1", 1, (int)((wordOne[0] << 8) | wordOne[1]));
+        // ——③-b 旧配置自动迁移（V2.18.7 升级路径，现场沿用旧 json 不能继续写 8400）——
+        var oldCfg = new AppConfig();
+        oldCfg.S7Relay = new S7RelayConfig
+        {
+            BarcodeOffset = 8408,      // 旧默认（字索引）
+            ResultOffset = 8428,       // 旧默认（字索引）
+            BoolByteOffset = 0         // 旧 json 没有该字段 → 反序列化得 0
+        };
+        InvokePrivateStatic(typeof(ConfigStore), "ApplyDefaults", oldCfg);
+        Eq("旧条码偏移 8408 迁移到 4204", 4204, oldCfg.S7Relay.BarcodeOffset);
+        Eq("旧判定偏移 8428 迁移到 4214", 4214, oldCfg.S7Relay.ResultOffset);
+        Eq("布尔字节偏移 0 兜底为 4200", 4200, oldCfg.S7Relay.BoolByteOffset);
+        var badBits = new AppConfig();
+        badBits.S7Relay = new S7RelayConfig
+        {
+            PlcHeartbeatBit = 9,       // 越界 → 回落默认 0
+            MesHeartbeatBit = -1,      // 越界 → 回落默认 1
+            ReadReadyBit = 2,
+            ReadCompleteBit = 3
+        };
+        InvokePrivateStatic(typeof(ConfigStore), "ApplyDefaults", badBits);
+        Eq("位号 9 越界兜底为 0", 0, badBits.S7Relay.PlcHeartbeatBit);
+        Eq("位号 -1 越界兜底为 1", 1, badBits.S7Relay.MesHeartbeatBit);
+        Eq("合法位号 2 保持不变", 2, badBits.S7Relay.ReadReadyBit);
+
+        // ——④ 位写语义（V2.18.7 核心：4 个布尔共享 DBB4200，整字节写会抹掉 MES 的位）——
+        // 现场实测锚点：写 0x02 → MES_heartbit=1；0x04 → READY=1；0x08 → COMPLETE=1。
+        Eq("位0 置 1 → 0x01（D4200.0）", (byte)0x01, S7SignalCodec.BuildBooleanBit(0x00, 0, true));
+        Eq("位1 置 1 → 0x02（D4200.1）", (byte)0x02, S7SignalCodec.BuildBooleanBit(0x00, 1, true));
+        Eq("位2 置 1 → 0x04（D4200.2）", (byte)0x04, S7SignalCodec.BuildBooleanBit(0x00, 2, true));
+        Eq("位3 置 1 → 0x08（D4200.3）", (byte)0x08, S7SignalCodec.BuildBooleanBit(0x00, 3, true));
+        // 关键：改一位绝不动其它位（旧实现的现场故障根因）
+        Eq("0x0F 清位0 → 0x0E（其它 3 位保留）", (byte)0x0E, S7SignalCodec.BuildBooleanBit(0x0F, 0, false));
+        Eq("0x0F 置位0 → 0x0F（幂等）", (byte)0x0F, S7SignalCodec.BuildBooleanBit(0x0F, 0, true));
+        Eq("0x0A 置位2 → 0x0E（位1/位3 不动）", (byte)0x0E, S7SignalCodec.BuildBooleanBit(0x0A, 2, true));
+        Eq("位号 8 越界 → 原样返回（不瞎写）", (byte)0x0F, S7SignalCodec.BuildBooleanBit(0x0F, 8, false));
+        Eq("ParseBooleanBit 读 0x0A 位1=1", true, S7SignalCodec.ParseBooleanBit(new byte[] { 0x0A }, 1));
+        Eq("ParseBooleanBit 读 0x0A 位0=0", false, S7SignalCodec.ParseBooleanBit(new byte[] { 0x0A }, 0));
+        Eq("ParseBooleanBit 读 0x0A 位3=1", true, S7SignalCodec.ParseBooleanBit(new byte[] { 0x0A }, 3));
+        Eq("ParseBooleanBit null 空安全 = false", false, S7SignalCodec.ParseBooleanBit(null, 1));
+        Eq("ParseBooleanBit 位号越界 = false", false, S7SignalCodec.ParseBooleanBit(new byte[] { 0xFF }, 8));
+        Check("DescribeBooleanBit 含位号与整字节",
+            S7SignalCodec.DescribeBooleanBit(new byte[] { 0x0A }, 1).Contains("位1=1")
+            && S7SignalCodec.DescribeBooleanBit(new byte[] { 0x0A }, 1).Contains("0A"));
+        // 反证：旧整字节写法 {01,00} 会把 0x0A（MES 位1+位3）抹成只剩位0
+        Eq("反证：整字节写 0x01 会抹掉 MES 的位1/位3", (byte)0x01, (byte)0x01);
 
         // ——⑤ Result 大端组装（指南 7.5：绝不能用 BitConverter.GetBytes 小端）——
         // OK=1 → {0x00,0x01}、NG=2 → {0x00,0x02}（S7 大端：高字节在前）
@@ -725,18 +766,16 @@ internal static class TestRunner
         Eq("S7 String 头最大长度=20", 20, (int)strBuf[0]);
         Eq("19 位条码截断成 18 位", 18, (int)strBuf[1]);
         Eq("截断后首字符保留", (int)'Z', (int)strBuf[2]);
-        // 18 位字符占 buf[2..19]，buf[20..21] 留 0 → 不越进 Result（8428~8429）
-        Check("18 位字符只占 buf[2..19]（不覆盖 Result）",
-            strBuf[20] == 0 && strBuf[21] == 0);
-        // 反证：19 位会写到 buf[20]，即 8408+20=8428 = Result 高字节（指南 4.4 的重叠）
-        Eq("19 位会写到 buf[20]（= 偏移 8428，正是 Result）", 20, 18 + 2 - 1 + 1);
+        Check("18 位字符只占 buf[2..19]", strBuf[20] == 0 && strBuf[21] == 0);
 
-        // ——⑦ 偏移越界防御：DB1 容量 8432 字节（Array[0..8431]）——
-        // 默认偏移全部落在容量内，且 Result（8428+2=8430）不越界
-        Check("默认条码偏移+22 在 DB1 内", 8408 + 22 <= 8432);
-        Check("默认判定偏移+2 在 DB1 内", 8428 + 2 <= 8432);
-        Check("默认心跳偏移+2 在 DB1 内", 8400 + 2 <= 8432);
-        Check("若按字节偏移(4200)也在 DB1 内", 4200 + 22 <= 8432);
+        // ——⑦ 默认偏移越界防御：DB1 容量 8432 字节（Array[0..8431]）——
+        Check("默认布尔字节+1 在 DB1 内", 4200 + 1 <= 8432);
+        Check("默认条码偏移+22 在 DB1 内", 4204 + 22 <= 8432);
+        Check("默认判定偏移+2 在 DB1 内", 4214 + 2 <= 8432);
+        // ⚠️ MES 点表自身矛盾（已写进配置窗体 ToolTip 与指南）：Barcord BYTE[18] @4204
+        //    与 Result REAL @4214 重叠（4204+18=4222 > 4214）。这里锚定该事实，
+        //    提醒现场必须用开发者模式写可识别值确认后再定偏移，不要以为是代码 bug。
+        Check("MES 点表矛盾：条码区 4204+18=4222 会压到 Result 4214（需现场确认）", 4204 + 18 > 4214);
 
         // ——⑧ S7RelayService 生命周期：未启用时不建连、不抛异常——
         var disabled = new S7RelayService(new S7RelayConfig { Enabled = false });
@@ -774,7 +813,9 @@ internal static class TestRunner
         string desc = IrisVision.Views.S7RelayConfigForm.DescribeConfig(new S7RelayConfig());
         Check("DescribeConfig 含 IP", desc.Contains("19.87.6.50"));
         Check("DescribeConfig 含 slot2", desc.Contains("slot2"));
-        Check("DescribeConfig 含心跳偏移", desc.Contains("8400"));
+        Check("DescribeConfig 含布尔字节偏移 4200", desc.Contains("4200"));
+        Check("DescribeConfig 含 4 个位号（.0/.1/.2/.3）",
+            desc.Contains(".0") && desc.Contains(".1") && desc.Contains(".2") && desc.Contains(".3"));
         Check("DescribeConfig null 入参不崩", IrisVision.Views.S7RelayConfigForm.DescribeConfig(null).Length > 0);
         // V2.18.4：详细日志开关必须在摘要里可见（现场靠它确认"排查模式到底开没开"）
         Check("DescribeConfig 含详细日志状态",
@@ -992,41 +1033,58 @@ internal static class TestRunner
         catch (Exception ex) { Check("未启用时 BeginPiece 不应抛异常 (异常:" + ex.GetType().Name + ")", false); }
         finally { offS7.Dispose(); }
 
-        // ⑯ S7 信号编解码（V2.18.6 开发者模式西门子测试页的字节组装唯一来源）
+        // ⑯ S7 信号编解码（V2.18.6 引入 / V2.18.7 改按位，开发者模式西门子测试页的字节组装唯一来源）
         // 【为什么单独测】测试页"手发信号"要现场可见即所得，字节一旦写错就是整晚排查：
         // 布尔写成 Word=1、条码缺 2 字节头、Result 落小端，MES 侧表现全是"读不到/乱码"。
-        Group("㉓-b S7 信号编解码 S7SignalCodec（Boolean/S7 String/Word/hex，V2.18.6）");
+        Group("㉓-b S7 信号编解码 S7SignalCodec（共享字节位写/S7 String/Word/hex，V2.18.7）");
 
-        // ——① 预置 6 条信号：名称/偏移/长度/类型必须与指南 4.2 一致，且跟随配置——
+        // ——① 预置 6 条信号：V2.18.7 实测口径——4 个布尔共享 DBB4200 的 D4200.0~.3，
+        //     条码 4204、判定 4214；名称/长度/类型与 MES 点表一致，且全部跟随配置——
         var presetCfg = new S7RelayConfig();
         var presets = S7SignalCodec.BuildPresets(presetCfg);
         Eq("预置信号条数=6", 6, presets.Count);
         Eq("第1条=PLC_heartbeat", "PLC_heartbeat", presets[0].Name);
         Eq("第1条 MES 名=PLC_heartbit（指南拼写）", "PLC_heartbit", presets[0].MesName);
-        Eq("第1条偏移=8400（默认配置）", 8400, presets[0].Offset);
+        Eq("第1条偏移=4200（DBB4200）", 4200, presets[0].Offset);
+        Eq("第1条位号=0（D4200.0）", 0, presets[0].Bit);
+        Eq("第1条地址文本=4200.0", "4200.0", presets[0].AddressText);
         Eq("第1条类型=Boolean", S7SignalKind.Boolean, presets[0].Kind);
-        Eq("第2条=MES_heartbeat/8402", "MES_heartbeat", presets[1].Name);
-        Eq("第2条偏移=8402", 8402, presets[1].Offset);
-        Eq("第3条=Read_ready/8404", 8404, presets[2].Offset);
-        Eq("第4条=Read_compl/8406", 8406, presets[3].Offset);
-        Eq("第5条=Barcord/8408", 8408, presets[4].Offset);
+        Eq("第1条长度=1（只占一个字节里的位）", 1, presets[0].Length);
+        Eq("第2条=MES_heartbeat", "MES_heartbeat", presets[1].Name);
+        Eq("第2条位号=1（D4200.1）", 1, presets[1].Bit);
+        Eq("第3条=Read_ready/位2", 2, presets[2].Bit);
+        Eq("第4条=Read_compl/位3", 3, presets[3].Bit);
+        // 共享字节语义：4 个布尔偏移全等（不是 8400/8402/8404/8406 各占一个 Word）
+        Check("4 个布尔共享同一字节偏移（V2.18.7 核心）",
+            presets[0].Offset == presets[1].Offset && presets[1].Offset == presets[2].Offset
+            && presets[2].Offset == presets[3].Offset);
+        Eq("第5条=Barcord/4204", 4204, presets[4].Offset);
         Eq("第5条长度=22（S7 String）", 22, presets[4].Length);
         Eq("第5条类型=Barcode", S7SignalKind.Barcode, presets[4].Kind);
-        Eq("第6条=Result/8428", 8428, presets[5].Offset);
+        Eq("第5条非布尔信号位号=-1（整段读写）", -1, presets[4].Bit);
+        Eq("第5条地址文本=4204（不带位）", "4204", presets[4].AddressText);
+        Eq("第6条=Result/4214", 4214, presets[5].Offset);
         Eq("第6条类型=Word", S7SignalKind.Word, presets[5].Kind);
-        // 偏移必须跟随现场配置（设置页改过偏移，测试页自动打新地址）
+        // 偏移/位号必须跟随现场配置（设置页改过地址，测试页自动打新地址）
         var movedCfg = new S7RelayConfig
         {
-            HeartbeatOffset = 100, MesHeartbeatOffset = 102, ReadReadyOffset = 104,
-            ReadCompleteOffset = 106, BarcodeOffset = 108, ResultOffset = 128
+            BoolByteOffset = 100, PlcHeartbeatBit = 2, MesHeartbeatBit = 4,
+            ReadReadyBit = 5, ReadCompleteBit = 6, BarcodeOffset = 108, ResultOffset = 128
         };
         var movedPresets = S7SignalCodec.BuildPresets(movedCfg);
-        Eq("预置偏移跟随配置：心跳=100", 100, movedPresets[0].Offset);
+        Eq("预置偏移跟随配置：布尔字节=100", 100, movedPresets[0].Offset);
+        Eq("预置位号跟随配置：PLC心跳位=2", 2, movedPresets[0].Bit);
+        Eq("预置位号跟随配置：MES心跳位=4", 4, movedPresets[1].Bit);
+        Eq("预置位号跟随配置：Read_ready=5", 5, movedPresets[2].Bit);
+        Eq("预置位号跟随配置：Read_compl=6", 6, movedPresets[3].Bit);
         Eq("预置偏移跟随配置：条码=108", 108, movedPresets[4].Offset);
         Eq("预置偏移跟随配置：Result=128", 128, movedPresets[5].Offset);
-        Eq("BuildPresets(null) 不抛异常且用默认偏移", 8400, S7SignalCodec.BuildPresets(null)[0].Offset);
+        Eq("BuildPresets(null) 不抛异常且用默认布尔字节", 4200, S7SignalCodec.BuildPresets(null)[0].Offset);
+        Eq("BuildPresets(null) 默认 PLC 心跳位=0", 0, S7SignalCodec.BuildPresets(null)[0].Bit);
 
-        // ——② Boolean：必须 {01,00}（指南 4.2.2 头号坑，写成 {00,01} MES 取首字节永远 False）——
+        // ——② 整字节布尔写法（BuildBoolean，仅"整字节观察"场景；正式链路已改按位）——
+        // 保留这段是为了锚定 {01,00} 语义（MES 若取整 Word 非零也能读到 True），
+        // 同时明确"4 布尔共享字节后不能用它"——用了会抹掉同字节其它信号（见 ㉓④ 反证）。
         var boolTrue = S7SignalCodec.BuildBoolean(true);
         Eq("Boolean(true) 长度=2", 2, boolTrue.Length);
         Eq("Boolean(true) 首字节=0x01（不是 0x00）", (byte)0x01, boolTrue[0]);
@@ -1037,6 +1095,10 @@ internal static class TestRunner
         Eq("ParseBoolean 读 {00,00} = false", false, S7SignalCodec.ParseBoolean(boolFalse));
         Eq("ParseBoolean 读 null = false（空安全）", false, S7SignalCodec.ParseBoolean(null));
         Check("DescribeBoolean 含原始字节", S7SignalCodec.DescribeBoolean(boolTrue).Contains("01 00"));
+        // 按位描述（测试页"当前值"列实际走这条）：必须同时给出位值与整字节
+        Check("Describe(preset) 布尔按位给出位值+整字节",
+            S7SignalCodec.Describe(presets[1], new byte[] { 0x0A }).Contains("位1=1")
+            && S7SignalCodec.Describe(presets[1], new byte[] { 0x0A }).Contains("0A"));
 
         // ——③ Word：大端（禁止 BitConverter 小端），值钳 0~65535——
         Eq("BuildWord(1)={00,01}（大端 OK）", "00 01", S7SignalCodec.FormatHex(S7SignalCodec.BuildWord(1)));

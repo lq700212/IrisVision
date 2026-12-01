@@ -142,17 +142,23 @@
   S7-300 做协议中转：`汇川 → 上位机 → S7-300(DB1) → MES`。上位机把本件 **SN**、**判定
   （OK=1 / NG=2）**、**心跳**写进 S7-300 的 DB1，MES 只读 DB1（MES 点表不改）。
   **S7-300 不参与生产控制**，写它不影响产线运行。配置入口：系统设置→PLC 区【S7 中转配置…】按钮
-  （可改 S7 IP、Rack/Slot、DB 块号、写入周期、6 个字节偏移、结果发送粒度）。
+  （可改 S7 IP、Rack/Slot、DB 块号、写入周期、布尔字节偏移 + 4 个位号、条码/判定偏移、结果发送粒度）。
   **结果发送粒度（V2.18.1）**：一台相机有多个拍照点位，而 MES 只有一个判定地址，
   所以"一个工件往 MES 发几条"可在【S7 中转配置…】里选——
   **整件汇总（默认）**=所有点位拍完后只发一条，任一点位 NG 则整件 NG，MES 看到"一件产品一条记录"；
   **分点位**=每个点位立即发一条（MES 只能看到最后写入的那个点位，中间 NG 会被后续 OK 覆盖）。
   ⚠️ **现场必读**：① S7-300 的 **Slot 必须是 2**（填 1 会报 Configuration Error）；
   ② **条码必须 ≤18 位**（19 位起会覆盖 Result，需与 MES 方协商改地址）；
-  ③ 开工第一件事把残留的 8400=111、4200=222 **清零**（MES 正在轮询会当成真实数据）；
-  ④ MES 的 `W4200` 是"字索引"还是"字节偏移"**尚未实测**，按指南 8.2 用"持续翻转法"确认后
-  改【S7 中转配置】里的偏移即可（默认按字索引 8400）；⑤ **V2.18.2 起底层改用 HSL `SiemensS7Net`**，
+  ③ 开工第一件事把 DB1 里残留的旧值 **清零**（MES 正在轮询会当成真实数据）；
+  ④ **地址语义已实测（V2.18.7）**：MES 点表的 `D4200` 就是 `DB1.DBB4200`（**字节偏移**，
+  不是字索引 8400），4 个布尔共享同一字节的 4 个位（`D4200.0~.3`），条码 `D4204`、判定 `D4214`；
+  上位机**按位写**自己那两位，绝不整字节覆盖 MES 的位。实测锚点是写 `02`→MES_heartbit、
+   `04`→READY、`08`→COMPLETE，**bit0（PLC_heartbeat）由点表顺序推断（唯一剩余位），10 秒可复核**（指南 8.2.2）。
+   旧配置里 ≥8000 的偏移加载时自动拉回新默认；
+  ⑤ **V2.18.2 起底层改用 HSL `SiemensS7Net`**，
   连接超时取 `timeoutMs`（真实生效），授权文件 `hsl.dat` 放 exe 同目录（不入库，发布脚本自动带）。
+  ⑥ **MES 点表待确认项**：Barcord 标成 `BYTE[18]`、Result 标成 `REAL`，且 `4204+18=4222` 会压到
+  `4214`——请用开发者模式【西门子 PLC】页写可识别值，与 MES 方核对类型与重叠后再定稿。
   完整步骤见 `docs/S7-300_MES中转_上位机二次开发指南.md`。
 - **本地数据报表（V2.18.2，V2.18.3 窗口改版）**：主界面【选项】→【数据报表…】打开。窗口为
   **无边框 + 自定义蓝色菜单栏**（左上图标/标题，右上角最小化/最大化/关闭，按住菜单栏可拖动、
@@ -431,14 +437,15 @@
   绝不另建 `SiemensS7Net` 直连——
   - **连接状态**：状态灯（1 秒轮询 `IsConnected`，只读内存无 IO）+ 配置摘要（IP / Rack/Slot / DB /
     写入周期 / 结果模式 / 待发送件数 / 最近错误）；【立即连接/重连】跳过退避立即试一次。
-  - **预置信号表**：指南 4.2 的 6 个信号（`PLC_heartbeat` 8400 / `MES_heartbeat` 8402 /
-    `Read_ready` 8404 / `Read_compl` 8406 / `Barcord` 8408 / `Result` 8428，**偏移取自当前配置**，
-    设置页改过自动跟随）。每行【读取】【发送】，或【读取全部信号】；**发送后自动读回**并显示
-    "MES 应该看到的字节"。写入值规则：布尔 `1`/`0`、Result `1`=OK/`2`=NG、Barcord 填条码文本（≤18 字符）。
-  - **心跳测试**：【开始心跳翻转】每秒翻转 `PLC_heartbeat`（持续翻转法，指南 8.2.3），
+  - **预置信号表**：指南 4.2 的 6 个信号（`PLC_heartbeat` / `MES_heartbeat` / `Read_ready` /
+    `Read_compl` 四个布尔**共享 `DBB4200` 的位 0~3**，`Barcord` `4204`、`Result` `4214`；
+    **偏移/位号取自当前配置**，设置页改过自动跟随）。每行【读取】【发送】，或【读取全部信号】；
+    **布尔按位写**（只改自己那一位，不动 MES 的位），**发送后自动读回**并显示"位值 + 整字节"。
+    写入值规则：布尔 `1`/`0`、Result `1`=OK/`2`=NG、Barcord 填条码文本（≤18 字符）。
+  - **心跳测试**：【开始心跳翻转】每秒翻转 `PLC_heartbeat`（`DB1.DBX4200.0`，持续翻转法，指南 8.2.3），
     开始时自动勾选"暂停后台自动写入"，停止时清零；写失败自动停止并提示。
   - **手动地址**：任意 DBB 偏移 + 十六进制字节（`01 00` / `0100` / `0x01,0x02`，支持逗号/分号/换行），
-    写入/读取——用于验证"MES 的 `W4200` 是字索引（→8400）还是字节偏移（→4200）"或自定义点。
+    默认偏移 **4200**；写入/读取——用于验证地址语义或自定义点（如写 `02 00` 看 MES 的 `MES_heartbit` 是否置位）。
   - **暂停后台自动写入**：勾选后正式写线程不再写心跳/READY/条码/判定（只保连接），手发信号不会被
     下一周期覆盖；SN/判定仍进缓存与待发送队列**不丢件**；**关闭窗体自动恢复**。
   - **只读点提醒**：`MES_heartbeat` / `Read_compl` 由 MES 侧写，测试页默认只读取观察；
@@ -1069,10 +1076,16 @@ jpeg 先到 iv4p 迟到（或未推/被误删）时返回 `iv4p=null` 记 WARN�
 > （是数据上报、不参与控制）。报文格式当前为通用占位，客户 MES 协议定稿后由开发者按
 > `docs/MES对接说明.md` §5 适配。
 >
-> **S7-300 中转（V2.18.0；V2.18.2 底层由 S7.Net 换 HSL）**：`s7Relay` 段配置 S7 IP / Rack(0) / Slot(**2**) / DB(1) / 写入周期 /
-> 心跳周期 / 6 个字节偏移（默认按字索引 8400/8402/8404/8406/8408/8428）。上位机写 **SN（截断 18 位）**
-> 与 **判定（OK=1 / NG=2）** 进 DB1，Boolean 统一按"首字节 `0x01` + 次字节 `0x00`"写，
-> `READY` 走三拍握手。**通讯底层用 HSL `HslCommunication.Profinet.Siemens.SiemensS7Net`**
+> **S7-300 中转（V2.18.0；V2.18.2 底层由 S7.Net 换 HSL；V2.18.7 地址按实测校正）**：`s7Relay` 段配置 S7 IP /
+> Rack(0) / Slot(**2**) / DB(1) / 写入周期 / 心跳周期 / **布尔字节偏移 4200 + 4 个位号(0~3)** /
+> 条码偏移 4204 / 判定偏移 4214。**实测结论：MES 的 `D4200` = `DB1.DBB4200`（字节偏移，不是字索引 8400），
+> 4 个布尔共享同一字节的 4 个位（`D4200.0~.3`）**——上位机按位写自己那两位（心跳 `.0`、READY `.2`），
+> **绝不整字节覆盖**（否则每次心跳都会抹掉 MES 写的 `MES_heartbit`/`COMPLETE`）；CPU 不支持位写时
+> 自动降级为"读 1 字节 → 改位 → 写回"（只告警一次）。上位机写 **SN（截断 18 位）**
+> 与 **判定（OK=1 / NG=2）** 进 DB1，`READY` 走三拍握手。旧配置里 ≥8000 的偏移加载时自动拉回 4204/4214。
+> ⚠️ MES 点表把 Barcord 标成 `BYTE[18]`、Result 标成 `REAL`，且 `4204+18=4222` 会压到 `4214`——
+> 请用开发者模式写可识别值与 MES 方核对后再定稿。**通讯底层用 HSL
+> `HslCommunication.Profinet.Siemens.SiemensS7Net`**
 > （`SiemensPLCS.S300`，连接/读写超时取 `timeoutMs`，真实 TCP 连接超时；授权文件 `hsl.dat`
 > 放 exe 同目录）。**传值日志可追溯（V2.18.4）**：常态每件至少留三条——收到本件 SN、
 > 已写 DB1 并置 Read_ready（带 SN/判定/三个偏移地址）、MES 回 COMPLETE（带 SN/判定）；
@@ -1869,14 +1882,15 @@ SubDirs 为空时用模型默认含 `{相机}` 的四层 `{年月日}/{SN}/{相�
     "timeoutMs": 3000,
     "writeIntervalMs": 200,      // 后台写周期（指南建议 200~500）
     "heartbeatIntervalMs": 1000, // PLC_heartbeat 翻转周期（指南建议 1 秒）
-    // ↓ 6 个字节偏移：默认按"字索引"（W4200→8400）。若现场实测为"字节偏移"，
-    //   全部改成 4200/4201/4202/4203/4204/4214 即可（指南 8.2/8.2.5）
-    "heartbeatOffset": 8400,     // PLC_heartbit  (W4200)
-    "mesHeartbeatOffset": 8402,  // MES_heartbit  (W4201) —— 只读，MES 写
-    "readReadyOffset": 8404,     // READY         (W4202)
-    "readCompleteOffset": 8406,  // COMPLETE      (W4203) —— 只读，MES 写
-    "barcodeOffset": 8408,       // BARCODE       (S7STRING4204,20，占 22 字节)
-    "resultOffset": 8428,        // RESULT        (W4214，OK=1 / NG=2)
+    // ↓ V2.18.7 现场实测：MES 的 D 号就是 DB1 的字节偏移（D4200 = DBB4200，不是字索引 8400），
+    //   且 4 个布尔共享同一字节的 4 个位（D4200.0~.3）。上位机只写自己那两位，绝不整字节覆盖。
+    "boolByteOffset": 4200,      // 4 个布尔共享的字节（D4200）
+    "plcHeartbeatBit": 0,        // PLC_heartbit  D4200.0（上位机写）
+    "mesHeartbeatBit": 1,        // MES_heartbit  D4200.1（只读，MES 写）
+    "readReadyBit": 2,           // READY         D4200.2（上位机写）
+    "readCompleteBit": 3,        // COMPLETE      D4200.3（只读，MES 写）
+    "barcodeOffset": 4204,       // BARCODE       D4204（S7 String 22 字节）
+    "resultOffset": 4214,        // RESULT        D4214（OK=1 / NG=2）
     "barcodeMaxChars": 18,       // ⚠️ 19 位起会覆盖 Result（指南 4.4）
     // ↓ 结果发送粒度（V2.18.1）：一台相机有多个点位、而 MES 只有一个 Result 地址，
     //   "一个工件发几条"必须由现场按 MES 统计口径选。
@@ -1919,6 +1933,31 @@ SubDirs 为空时用模型默认含 `{相机}` 的四层 `{年月日}/{SN}/{相�
 
 > 本部分保留原 `通讯接入.md` 的版本演进记录，最新在前。
 
+- V2.18.7（2026-12-01，S7 中转地址按现场实测校正：D4200 = DBB4200 + 4 布尔共享字节按位写）：
+  ① **地址语义实测**：现场用 OPC 客户端逐字节验证——向 `DBB4200` 写 `02 00` → MES 的
+  `MES_heartbit`=1；`04 00` → `READY`=1；`08 00` → `COMPLETE`=1；按旧默认写 8400 则 MES 无任何反应。
+  结论：**MES 的 `D4200` 就是 `DB1.DBB4200`（字节偏移），不是"字索引×2=8400"**；
+  且 4 个布尔是**同一字节的 4 个位**（`D4200.0~.3`），不是各占一个 Word。
+  ② **配置模型改造**（`S7RelayConfig`）：删 `heartbeatOffset`/`mesHeartbeatOffset`/`readReadyOffset`/
+  `readCompleteOffset`，改 `boolByteOffset`(4200) + `plcHeartbeatBit`(0)/`mesHeartbeatBit`(1)/
+  `readReadyBit`(2)/`readCompleteBit`(3)；`barcodeOffset` 8408→**4204**、`resultOffset` 8428→**4214**。
+  ③ **写入改按位**（`S7RelayService`）：新增 `WriteBit`/`WriteBitNoLock`/`ReadBit`/`ReadByteNoLock`/
+  `DbBitAddress`/`TestWriteBit`，写 `DB1.<offset>.<bit>` 位地址；**位写失败自动降级"读 1 字节→改位→写回"**
+  （`_bitWriteUnsupported` 只告警一次）；`WriteCycle`/`FullRewriteNoLock`/Read_ready 握手/MES_heartbeat 读取
+  全部按位；删除整字节 `WriteBool`/`WriteBoolNoLock`。**根因**：整字节写会每秒抹掉 MES 写的
+  `MES_heartbit`/`COMPLETE`（现场表现为"上位机心跳一跳，MES 的位就没了"）。
+  ④ **编解码**（`S7SignalCodec`）：`S7SignalPreset` 加 `Bit`/`AddressText`；`BuildPresets` 改为共享字节；
+  新增 `BuildBooleanBit`/`ParseBooleanBit`/`DescribeBooleanBit`/`Describe(preset,data)`；
+  `BuildBoolean`/`ParseBoolean` 保留但仅供整字节观察。
+  ⑤ **配置界面**（`S7RelayConfigForm`）：偏移区改"布尔字节偏移 + 4 个位号 + 条码 + 判定"，
+  **新增"4 个位号必须互不相同"硬校验**（重复会互相覆盖）。
+  ⑥ **开发者模式 S7 页**：预置表布尔改走 `TestWriteBit`、读回显示"位值 + 整字节"；心跳翻转改按位；
+  手动偏移默认 8400→4200；帮助区改为实测结论 + 点表重叠提醒。
+  ⑦ **旧配置自动迁移**（`ConfigStore.ApplyDefaults`）：条码/判定偏移 0、负数或 ≥8000 → 4204/4214；
+  `boolByteOffset` 非法 → 4200；4 个位号经 `NormalizeBit` 归一到 0~7。
+  ⑧ **测试沉淀**：`TestRunner` ㉓/㉓-b 组改实测口径（位运算"改一位不动其它位"、旧配置迁移、位号越界兜底、
+  点表重叠事实锚定），`UiProbe` ⑤ 组改断言弹窗预载 4200 + 4 位号；当前 **912 通过 + 133 UI 交互 + 两轮冒烟**全绿。
+  ⑨ **待现场确认**：MES 点表把 Barcord 标成 `BYTE[18]`、Result 标成 `REAL`，且 `4204+18=4222` 会压到 `4214`。
 - V2.18.6（2026-12-01，开发者模式改分页 + 新增"西门子 PLC（MES 中转）"测试页）：
   ① **界面分页**：`DeveloperModeForm` 从"五区纵向一屏"改为 `TabControl` 两页——页 1【汇川 PLC / 设备】
   保留账号管理 / 相机 / 扫码枪 / 汇川 PLC（坐标与操作不变、`AutoScroll`），页 2【西门子 PLC（MES 中转）】；

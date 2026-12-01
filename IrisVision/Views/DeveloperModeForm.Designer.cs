@@ -1222,7 +1222,7 @@ namespace IrisVision.Views
             this.txtS7ManualOffset.Name = "txtS7ManualOffset";
             this.txtS7ManualOffset.Size = new System.Drawing.Size(80, 25);
             this.txtS7ManualOffset.TabIndex = 1;
-            this.txtS7ManualOffset.Text = "8400";
+            this.txtS7ManualOffset.Text = "4200";
             // 
             // lblS7ManualHex
             // 
@@ -1304,7 +1304,7 @@ namespace IrisVision.Views
             this.lblS7Help.Name = "lblS7Help";
             this.lblS7Help.Size = new System.Drawing.Size(736, 96);
             this.lblS7Help.TabIndex = 0;
-            this.lblS7Help.Text = "• 布尔信号按\"首字节 0x01 + 次字节 0x00\"写（指南 4.2.2）：写成 Word=1（00 01）MES 取首字节会永远读到 False。\r\n• Barcord 按 S7 String 22 字节写：头[最大长度]=20、头[实际长度]、字符区 ASCII；超 18 字符会覆盖 Result（指南 4.4）。\r\n• Result 大端 Word：OK=1（00 01）、NG=2（00 02）；MES 点位地址按字索引(W4200→8400)还是字节偏移未实测，用本页翻转法确认。\r\n• MES_heartbeat / Read_compl 是 MES 写的点，只读取观察；本页写它们只用于验证地址语义，验证完请清零。";
+            this.lblS7Help.Text = "• 4 个布尔共享 DBB4200 的 D4200.0~.3：本页按位写（只改自己那一位），不会覆盖 MES 的位。\r\n• Barcord 按 S7 String 22 字节写：头[最大长度]=20、头[实际长度]、字符区 ASCII；超 18 字符会覆盖 Result（指南 4.4）。\r\n• Result 大端 Word：OK=1（00 01）、NG=2（00 02）。地址已实测为字节偏移（D4200 = DBB4200），不是字索引 8400。\r\n• MES 点表把 Barcord 标成 BYTE[18]、Result 标成 REAL，且 4204+18 会压到 4214——这两段请用本页写可识别值确认。\r\n• MES_heartbeat / Read_compl 是 MES 写的位，只读取观察；本页写它们只用于验证地址语义，验证完请清零。";
             // 
             // DeveloperModeForm
             // 

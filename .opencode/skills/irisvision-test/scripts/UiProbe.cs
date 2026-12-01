@@ -194,10 +194,19 @@ internal static class UiProbe
                 {
                     var txtIp = dlg.Controls.Find("txtIp", true).FirstOrDefault() as TextBox;
                     var nudSlot = dlg.Controls.Find("nudSlot", true).FirstOrDefault() as NumericUpDown;
-                    var nudHb = dlg.Controls.Find("nudHbOffset", true).FirstOrDefault() as NumericUpDown;
+                    var nudBoolByte = dlg.Controls.Find("nudBoolByteOffset", true).FirstOrDefault() as NumericUpDown;
+                    var nudHbBit = dlg.Controls.Find("nudHbBit", true).FirstOrDefault() as NumericUpDown;
+                    var nudMesHbBit = dlg.Controls.Find("nudMesHbBit", true).FirstOrDefault() as NumericUpDown;
+                    var nudReadyBit = dlg.Controls.Find("nudReadyBit", true).FirstOrDefault() as NumericUpDown;
+                    var nudCompleteBit = dlg.Controls.Find("nudCompleteBit", true).FirstOrDefault() as NumericUpDown;
                     Check("S7 弹窗预载 IP=19.87.6.50", txtIp != null && txtIp.Text == "19.87.6.50");
                     Eq("S7 弹窗预载 Slot=2", 2, nudSlot == null ? -1 : (int)nudSlot.Value);
-                    Eq("S7 弹窗预载心跳偏移=8400", 8400, nudHb == null ? -1 : (int)nudHb.Value);
+                    // V2.18.7：布尔改"共享字节 + 4 个位号"（实测 MES 的 D4200 = DBB4200）
+                    Eq("S7 弹窗预载布尔字节偏移=4200", 4200, nudBoolByte == null ? -1 : (int)nudBoolByte.Value);
+                    Eq("S7 弹窗预载 PLC 心跳位=0", 0, nudHbBit == null ? -1 : (int)nudHbBit.Value);
+                    Eq("S7 弹窗预载 MES 心跳位=1", 1, nudMesHbBit == null ? -1 : (int)nudMesHbBit.Value);
+                    Eq("S7 弹窗预载 Read_ready 位=2", 2, nudReadyBit == null ? -1 : (int)nudReadyBit.Value);
+                    Eq("S7 弹窗预载 Read_compl 位=3", 3, nudCompleteBit == null ? -1 : (int)nudCompleteBit.Value);
 
                     // V2.18.1 结果发送粒度：默认必须选中"整件汇总"（索引 0），
                     // 且下拉必须有 2 项——否则 OnOk 的索引映射会错位成 PerStation。

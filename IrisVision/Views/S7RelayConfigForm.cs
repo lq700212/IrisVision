@@ -22,9 +22,11 @@ namespace IrisVision.Views
     ///   （OnSave → ConfigStore.Save → appconfig.json 的 s7Relay 段），
     ///   保存后 MainForm.ApplyRuntimeConfig 热重建 S7 中转服务，无需重启。
     ///
-    /// 【为什么偏移都可配（而不是写死 8400 等）】指南 4.2/8.2 明确说"MES 的 W4200 究竟是
-    ///   字索引（→8400）还是字节偏移（→4200）尚未实测"，现场按 8.2 的持续翻转法判定后
-    ///   改这里的偏移即可，不用改代码重发版本。默认值按最可能的"字索引"填写。
+    /// 【地址语义（V2.18.7 现场实测确认）】MES 的 `D4200` 就是 `DB1.DBB4200`（字节偏移），
+    ///   不是"字索引 ×2 = 8400"——实测写 DBB4200=0x02 → MES_heartbit=1、0x04 → READY=1、
+    ///   0x08 → COMPLETE=1；写 8400 则 MES 完全无反应。
+    ///   且 4 个布尔是**同一个字节的 4 个位**（D4200.0~.3），故本窗体提供"布尔字节偏移 + 4 个位号"，
+    ///   而不是旧的"每个布尔一个字节偏移"。条码/判定偏移仍可配（MES 点表类型/长度与实际有出入，见 ToolTip）。
     /// 本窗体不做任何通讯 IO，只在 UI 主线程使用。
     /// </summary>
     public partial class S7RelayConfigForm : Form
@@ -55,10 +57,11 @@ namespace IrisVision.Views
                 TimeoutMs = _target.TimeoutMs,
                 WriteIntervalMs = _target.WriteIntervalMs,
                 HeartbeatIntervalMs = _target.HeartbeatIntervalMs,
-                HeartbeatOffset = _target.HeartbeatOffset,
-                MesHeartbeatOffset = _target.MesHeartbeatOffset,
-                ReadReadyOffset = _target.ReadReadyOffset,
-                ReadCompleteOffset = _target.ReadCompleteOffset,
+                BoolByteOffset = _target.BoolByteOffset,
+                PlcHeartbeatBit = _target.PlcHeartbeatBit,
+                MesHeartbeatBit = _target.MesHeartbeatBit,
+                ReadReadyBit = _target.ReadReadyBit,
+                ReadCompleteBit = _target.ReadCompleteBit,
                 BarcodeOffset = _target.BarcodeOffset,
                 ResultOffset = _target.ResultOffset,
                 BarcodeMaxChars = _target.BarcodeMaxChars,
@@ -109,10 +112,11 @@ namespace IrisVision.Views
             nudWriteInterval.Value = Clamp(_edits.WriteIntervalMs, nudWriteInterval);
             nudHeartbeat.Value = Clamp(_edits.HeartbeatIntervalMs, nudHeartbeat);
             nudBarcodeLen.Value = Clamp(_edits.BarcodeMaxChars, nudBarcodeLen);
-            nudHbOffset.Value = Clamp(_edits.HeartbeatOffset, nudHbOffset);
-            nudMesHbOffset.Value = Clamp(_edits.MesHeartbeatOffset, nudMesHbOffset);
-            nudReadyOffset.Value = Clamp(_edits.ReadReadyOffset, nudReadyOffset);
-            nudCompleteOffset.Value = Clamp(_edits.ReadCompleteOffset, nudCompleteOffset);
+            nudBoolByteOffset.Value = Clamp(_edits.BoolByteOffset, nudBoolByteOffset);
+            nudHbBit.Value = Clamp(_edits.PlcHeartbeatBit, nudHbBit);
+            nudMesHbBit.Value = Clamp(_edits.MesHeartbeatBit, nudMesHbBit);
+            nudReadyBit.Value = Clamp(_edits.ReadReadyBit, nudReadyBit);
+            nudCompleteBit.Value = Clamp(_edits.ReadCompleteBit, nudCompleteBit);
             nudBarcodeOffset.Value = Clamp(_edits.BarcodeOffset, nudBarcodeOffset);
             nudResultOffset.Value = Clamp(_edits.ResultOffset, nudResultOffset);
             nudAggregateIdle.Value = Clamp(_edits.AggregateIdleMs, nudAggregateIdle);
@@ -151,8 +155,9 @@ namespace IrisVision.Views
         /// 点【确定】：把控件值收集回副本并做基本校验，合法才写回目标对象。
         /// 校验项（避免把明显错的配置写盘，导致现场连不上还找不到原因）：
         ///   - 启用时 IP 不能为空；
-        ///   - 条码最大长度必须 ≤18（S7 String 与 Result 重叠 2 字节，19 位起会覆盖 Result，指南 4.4）。
-        /// 偏移合法性交给 NumericUpDown 的区间限制（已限制 ≤8400，防写出 DB1 边界）。
+        ///   - 条码最大长度必须 ≤18（S7 String 与 Result 重叠 2 字节，19 位起会覆盖 Result，指南 4.4）；
+        ///   - 4 个布尔位号必须互不相同（V2.18.7：共享同一字节，重复会互相覆盖）。
+        /// 偏移合法性交给 NumericUpDown 的区间限制（已限制 ≤8431，防写出 DB1 边界）。
         /// </summary>
         private void OnOk()
         {
@@ -178,6 +183,34 @@ namespace IrisVision.Views
                 return;
             }
 
+            // V2.18.7：4 个布尔共享同一个字节，位号必须互不相同——
+            // 若两个信号位号相同，上位机写自己的位就会覆盖 MES 的位（或两个信号互相打架），
+            // 现象是"MES 心跳/COMPLETE 时有时无"，极难排查，故在这里硬拦。
+            var bitOwners = new System.Collections.Generic.Dictionary<int, string>();
+            var bitChecks = new[]
+            {
+                new { Bit = (int)nudHbBit.Value, Name = "PLC_heartbeat" },
+                new { Bit = (int)nudMesHbBit.Value, Name = "MES_heartbeat" },
+                new { Bit = (int)nudReadyBit.Value, Name = "Read_ready" },
+                new { Bit = (int)nudCompleteBit.Value, Name = "Read_compl(COMPLETE)" }
+            };
+            foreach (var item in bitChecks)
+            {
+                if (bitOwners.ContainsKey(item.Bit))
+                {
+                    MessageBox.Show(I18n.T(
+                        "4 个布尔信号必须使用不同的位号（0~7），当前 " + bitOwners[item.Bit] + " 与 "
+                        + item.Name + " 都填了位 " + item.Bit + "。\r\n"
+                        + "位号重复会导致两个信号互相覆盖（MES 心跳/COMPLETE 时有时无），请改成不同位。",
+                        "The four boolean signals must use different bit numbers (0-7). "
+                        + bitOwners[item.Bit] + " and " + item.Name + " both use bit " + item.Bit
+                        + ". Duplicate bits make the signals overwrite each other; please use different bits."),
+                        I18n.T("提示", "Notice"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+                bitOwners[item.Bit] = item.Name;
+            }
+
             // 收集回副本
             _edits.Enabled = chkEnabled.Checked;
             _edits.IpAddress = ip;
@@ -189,10 +222,11 @@ namespace IrisVision.Views
             _edits.WriteIntervalMs = (int)nudWriteInterval.Value;
             _edits.HeartbeatIntervalMs = (int)nudHeartbeat.Value;
             _edits.BarcodeMaxChars = barcodeLen;
-            _edits.HeartbeatOffset = (int)nudHbOffset.Value;
-            _edits.MesHeartbeatOffset = (int)nudMesHbOffset.Value;
-            _edits.ReadReadyOffset = (int)nudReadyOffset.Value;
-            _edits.ReadCompleteOffset = (int)nudCompleteOffset.Value;
+            _edits.BoolByteOffset = (int)nudBoolByteOffset.Value;
+            _edits.PlcHeartbeatBit = (int)nudHbBit.Value;
+            _edits.MesHeartbeatBit = (int)nudMesHbBit.Value;
+            _edits.ReadReadyBit = (int)nudReadyBit.Value;
+            _edits.ReadCompleteBit = (int)nudCompleteBit.Value;
             _edits.BarcodeOffset = (int)nudBarcodeOffset.Value;
             _edits.ResultOffset = (int)nudResultOffset.Value;
             _edits.ResultMode = cmbResultMode.SelectedIndex == 1 ? S7ResultModes.PerStation : S7ResultModes.Aggregate;
@@ -210,10 +244,11 @@ namespace IrisVision.Views
             _target.WriteIntervalMs = _edits.WriteIntervalMs;
             _target.HeartbeatIntervalMs = _edits.HeartbeatIntervalMs;
             _target.BarcodeMaxChars = _edits.BarcodeMaxChars;
-            _target.HeartbeatOffset = _edits.HeartbeatOffset;
-            _target.MesHeartbeatOffset = _edits.MesHeartbeatOffset;
-            _target.ReadReadyOffset = _edits.ReadReadyOffset;
-            _target.ReadCompleteOffset = _edits.ReadCompleteOffset;
+            _target.BoolByteOffset = _edits.BoolByteOffset;
+            _target.PlcHeartbeatBit = _edits.PlcHeartbeatBit;
+            _target.MesHeartbeatBit = _edits.MesHeartbeatBit;
+            _target.ReadReadyBit = _edits.ReadReadyBit;
+            _target.ReadCompleteBit = _edits.ReadCompleteBit;
             _target.BarcodeOffset = _edits.BarcodeOffset;
             _target.ResultOffset = _edits.ResultOffset;
             _target.ResultMode = _edits.ResultMode;
@@ -249,12 +284,13 @@ namespace IrisVision.Views
             lblWriteInterval.Text = I18n.T("写入周期(ms):", "Write (ms):");
             lblHeartbeat.Text = I18n.T("心跳周期(ms):", "Heartbeat (ms):");
             lblBarcodeLen.Text = I18n.T("条码最大长度:", "Max barcode:");
-            lblOffsetsTitle.Text = I18n.T("DB1 字节偏移（默认按\"字索引\"，待现场实测确认）",
-                "DB1 byte offsets (word-index by default; confirm on site)");
-            lblHbOffset.Text = I18n.T("PLC心跳:", "PLC hb:");
-            lblMesHbOffset.Text = I18n.T("MES心跳:", "MES hb:");
-            lblReadyOffset.Text = I18n.T("Read_ready:", "Read_ready:");
-            lblCompleteOffset.Text = I18n.T("COMPLETE:", "COMPLETE:");
+            lblOffsetsTitle.Text = I18n.T("DB1 地址（已实测：D4200 = DBB4200，不是字索引 8400）",
+                "DB1 addresses (measured: D4200 = DBB4200, not word index 8400)");
+            lblBoolByteOffset.Text = I18n.T("布尔字节偏移:", "Bool byte off:");
+            lblHbBit.Text = I18n.T("PLC心跳位:", "PLC hb bit:");
+            lblMesHbBit.Text = I18n.T("MES心跳位:", "MES hb bit:");
+            lblReadyBit.Text = I18n.T("Read_ready位:", "Ready bit:");
+            lblCompleteBit.Text = I18n.T("COMPLETE位:", "Complete bit:");
             lblBarcodeOffset.Text = I18n.T("条码偏移:", "Barcode off:");
             lblResultOffset.Text = I18n.T("判定偏移:", "Result off:");
             lblResultMode.Text = I18n.T("结果发送:", "Result mode:");
@@ -271,9 +307,9 @@ namespace IrisVision.Views
             cmbResultMode.SelectedIndex = modeIdx >= 0 && modeIdx < cmbResultMode.Items.Count ? modeIdx : 0;
             lblHint.Text = I18n.T(
                 "数据口径：SN = 本件扫码值（超 18 位截断）；判定 Result = OK(1) / NG(2)，与汇川结果寄存器编码一致。\r\n" +
-                "布尔信号按\"首字节 0x01 + 次字节 0x00\"写（指南 4.2.2），保证 MES 取首字节或取整个 Word 非零都能读到 True。",
+                "布尔信号 4 个共享 DBB4200 的 D4200.0~.3，上位机按位写（DB1.DBX4200.n）——只改自己那一位，不会覆盖 MES 的 MES_heartbeat/COMPLETE。",
                 "Data: SN = scanned code (truncated to 18); Result = OK(1) / NG(2), same coding as the Inovance result registers.\r\n" +
-                "Boolean flags are written as first byte 0x01 + second byte 0x00 so MES reads True either way.");
+                "The four boolean flags share DBB4200 (D4200.0~.3). Bits are written individually (DB1.DBX4200.n), so the MES heartbeat/COMPLETE bits are never overwritten.");
             btnOk.Text = I18n.T("确  定", "OK");
             btnCancel.Text = I18n.T("取  消", "Cancel");
         }
@@ -290,14 +326,16 @@ namespace IrisVision.Views
 
         /// <summary>
         /// 生成一段可读的配置摘要（日志用，便于现场排查"到底连的是哪个地址/偏移"）。
-        /// 例：Enabled=True, 19.87.6.50 rack0/slot2, DB1, 偏移 心跳8400/ready8404/barcode8408/result8428
+        /// 例：Enabled=True, 19.87.6.50 rack0/slot2, DB1, 布尔 DBB4200(.0/.1/.2/.3),
+        ///     barcode4204/result4214
         /// </summary>
         public static string DescribeConfig(S7RelayConfig c)
         {
             if (c == null) return "(空配置)";
             return $"Enabled={c.Enabled}，{c.IpAddress} rack{c.Rack}/slot{c.Slot}，DB{c.DataBlock}，"
-                + $"偏移 心跳{c.HeartbeatOffset}/MES心跳{c.MesHeartbeatOffset}/ready{c.ReadReadyOffset}/"
-                + $"complete{c.ReadCompleteOffset}/barcode{c.BarcodeOffset}/result{c.ResultOffset}，"
+                + $"布尔 DBB{c.BoolByteOffset}（PLC心跳.{c.PlcHeartbeatBit}/MES心跳.{c.MesHeartbeatBit}/"
+                + $"ready.{c.ReadReadyBit}/complete.{c.ReadCompleteBit}），"
+                + $"barcode{c.BarcodeOffset}/result{c.ResultOffset}，"
                 + $"周期 写{c.WriteIntervalMs}ms/心跳{c.HeartbeatIntervalMs}ms，条码≤{c.BarcodeMaxChars}字符，"
                 + $"结果发送={c.ResultMode}(超长兜底{c.AggregateIdleMs}ms)，详细日志={c.VerboseLog}";
         }

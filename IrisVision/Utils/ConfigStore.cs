@@ -132,6 +132,25 @@ namespace IrisVision.Utils
             // 旧值/脏值统一提升到新默认 300000ms（5 分钟）——升级即自动修正，不用现场手改 json。
             if (cfg.S7Relay.AggregateIdleMs <= 3000) cfg.S7Relay.AggregateIdleMs = 300000;
 
+            // V2.18.7：S7 地址语义已现场实测——MES 的 D4200 = DB1.DBB4200（字节偏移，不是字索引 8400），
+            // 且 4 个布尔是同一字节的 4 个位（D4200.0~.3）。旧配置（V2.18.6 及以前）存的是
+            // "每个布尔一个字节偏移 + 8400/8402/8404/8406/8408/8428"，升级后必须自动迁移，否则
+            // 现场沿用旧 json 会继续写 8400（MES 读不到），或条码/判定写到 8408/8428（越界语义错）。
+            // 迁移判据：条码/判定偏移 ≥8000 基本只可能是旧的"字索引×2"值（DB1 只有 8432 字节，
+            // 新语义下现场填的 D 号都在 4000~4300 一带），故统一拉回新默认 4204/4214。
+            if (cfg.S7Relay.BarcodeOffset <= 0 || cfg.S7Relay.BarcodeOffset >= 8000)
+                cfg.S7Relay.BarcodeOffset = 4204;
+            if (cfg.S7Relay.ResultOffset <= 0 || cfg.S7Relay.ResultOffset >= 8000)
+                cfg.S7Relay.ResultOffset = 4214;
+            // 布尔字节偏移与 4 个位号的脏值兜底（手改 json 写错时防越界/位号冲突把 DB1 改乱）。
+            // 位号必须 0~7；重复值这里不强行改（现场可能有特殊约定），由配置窗体的保存校验拦截。
+            if (cfg.S7Relay.BoolByteOffset <= 0 || cfg.S7Relay.BoolByteOffset >= 8431)
+                cfg.S7Relay.BoolByteOffset = 4200;
+            cfg.S7Relay.PlcHeartbeatBit = NormalizeBit(cfg.S7Relay.PlcHeartbeatBit, 0);
+            cfg.S7Relay.MesHeartbeatBit = NormalizeBit(cfg.S7Relay.MesHeartbeatBit, 1);
+            cfg.S7Relay.ReadReadyBit = NormalizeBit(cfg.S7Relay.ReadReadyBit, 2);
+            cfg.S7Relay.ReadCompleteBit = NormalizeBit(cfg.S7Relay.ReadCompleteBit, 3);
+
             // V2.18.2：本地数据报表配置兜底——report 段缺失 / 手改成 null 时 new 默认实例；
             // 库路径空白回落默认（相对 exe 目录），保留天数负数归 0（0=永不清理）。
             // V2.18.4：显示上限 maxRows 归一化——0/负数回默认 5000、超硬顶钳 50000，
@@ -162,6 +181,16 @@ namespace IrisVision.Utils
             // \{OKNG}），EnsureCameraSubDir 会误判"已含"而不补，必须归一化在前、补层在后。
             NormalizeSubDirs(cfg);
             EnsureCameraSubDir(cfg);
+        }
+
+        /// <summary>
+        /// V2.18.7：把 S7 布尔位号归一化到 0~7（脏值回落 <paramref name="fallback"/>）。
+        /// 【为什么需要】4 个布尔共享 DBB4200 的 4 个位，位号写错（负数/8 以上）在 S7 侧是非法地址，
+        /// 会每 200ms 刷一条读写失败；这里加载时就修正，现场不用手改 json。
+        /// </summary>
+        private static int NormalizeBit(int bit, int fallback)
+        {
+            return (bit < 0 || bit > 7) ? fallback : bit;
         }
 
         /// <summary>
