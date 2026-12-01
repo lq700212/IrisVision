@@ -176,6 +176,7 @@
     </Compile>
     <!-- SimpleXlsxWriter：零依赖极简 XLSX 生成器（V2.18.3，报表导出 Excel 用） -->
     <Compile Include="Utils\SimpleXlsxWriter.cs" />
+    <Compile Include="Utils\S7SignalCodec.cs" />
     <Compile Include="Controls\CameraDisplayControl.cs">
       <SubType>UserControl</SubType>
     </Compile>

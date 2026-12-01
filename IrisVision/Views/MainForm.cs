@@ -2226,7 +2226,7 @@ namespace IrisVision.Views
                     if (login.Role == LoginRole.Developer)
                     {
                         using (var test = new DeveloperModeForm(_plc, _cameras, _scanners, _config.Scanners,
-                            _imageStore, _config.Cameras, _coordinator?.LatestSerialNumber ?? "", _config))
+                            _imageStore, _config.Cameras, _coordinator?.LatestSerialNumber ?? "", _config, _s7Relay))
                             test.ShowDialog(this);
                         return; // 开发者模式窗体关闭后不触发保存/热更（除账号管理区外不产生配置改动）
                     }

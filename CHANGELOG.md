@@ -1,5 +1,80 @@
 # 版本改动记录
 
+## V2.18.6（2026-12-01）开发者模式改分页 + 新增"西门子 PLC（MES 中转）"测试页
+
+> 现场联调 S7-300/MES 时，判断"是上位机没写、还是 MES 地址读错"只能靠翻日志猜。
+> 本版把开发者模式窗体改成**两个 Tab**：原汇川/相机/扫码枪/账号管理全部保留在【汇川 PLC / 设备】页，
+> 新增【西门子 PLC（MES 中转）】页——**预置指南 4.2 全部 6 个信号**（布尔/条码/Word 已按正确字节规则封装），
+> 任一点位都能**单点发送 + 立即读回**，配合持续翻转法可直接确认 MES 点位地址对不对；
+> 还支持**任意 DBB 偏移写十六进制字节**，验证自定义点/字索引换算。
+> 测试页读写**复用主窗体同一个 `S7RelayService` 实例**（同一连接、同一把锁、同一"失败即断连+退避重连"链路），
+> **不新写直连**——否则测的是"另一条连接"，与正式链路不一致，测了也白测。
+
+### 改动范围
+
+- **`Utils/S7SignalCodec.cs`（新增，纯逻辑）**：
+  - `S7SignalKind`（Boolean / Barcode / Word）、`S7SignalPreset`（信号名、MES 名、偏移、长度、类型）。
+  - `BuildPresets(S7RelayConfig)`：按**当前现场配置**生成 6 条预置信号
+    （PLC_heartbeat / MES_heartbeat / Read_ready / Read_compl / Barcord / Result），
+    偏移全部取自 `s7Relay` 配置——设置页改过偏移测试页自动跟随，绝不写死一套假地址。
+  - `BuildBoolean`（True→`{0x01,0x00}`，指南 4.2.2 头号坑）、`BuildS7String`（22 字节 S7 String，
+    头 `[20][实际长度]` + ASCII，默认硬截断 18 位防覆盖 Result）、`BuildWord`（大端，禁用 `BitConverter`）。
+  - `TryParseHexBytes`（支持 `01 00` / `0100` / `0x01,0x02` / 分号制表换行分隔）、`FormatHex`、
+    `Describe`（Boolean/Word/Barcode 读回文案）、`TryParseBoolean`（1/0/true/false/on/off/空）。
+  - **这些规则与 `S7RelayService` 的 WriteBoolNoLock / WriteBarcodeNoLock / WriteResultNoLock 完全一致**，
+    窗体只调这里，禁止各处各写一套字节操作。
+- **`Services/S7RelayService.cs`（新增测试接口，不暴露裸连接）**：
+  - `Config`（只读配置，测试页显示"打的是不是正式那台 PLC"）。
+  - `SuspendBackgroundWrite`：**暂停后台自动写入**（只保连接，不写心跳/Read_ready/Barcode/Result），
+    防止测试手发信号被正式写线程下一周期覆盖；暂停期间 SN/判定**仍进缓存与待发送队列，不丢件**，
+    窗体关闭必须复位（`OnFormClosed` 已复位）。
+  - `EnsureConnectedForTest(out error)`：复用 `EnsureConnected()`，但**跳过指数退避**（手动点就立刻试一次）。
+  - `TestRead(offset,length,out data,out error)` / `TestWrite(offset,data,out error)`：
+    全部走同一把 `_lock`、同一 `_s7` 连接；越界先 `CheckRange` 拦截（防 S7 报 Address out of range），
+    HSL 的 `OperateResult` **必须转异常**后走既有 catch（记录 → `MarkDisconnected` → 退避重连），
+    **绝不吞错让界面误以为成功**。
+  - `WriteCycle` / `FullRewriteNoLock` 开头加暂停早退（连接判断之后、写点位之前）。
+- **`Views/DeveloperModeForm.cs` + `DeveloperModeForm.Designer.cs`（改版）**：
+  - 新增 `tabMain`（`tabHmi` / `tabS7`），原五个 GroupBox 挂到页 1（`AutoScroll`，坐标保持原习惯）；
+    `grpLog` **固定在窗体底部、两页共享**（Bottom|Left|Right 锚定），切页不消失；窗体 ClientSize 820×1000。
+  - S7 页五个区：`grpS7Status`（**连接状态放 GroupBox 标题行右侧**、下方一行【立即连接/重连】+暂停复选、
+    配置摘要一行；避免长状态文本压住按钮）、`grpS7Signals`
+    （6 行表格：信号/MES 名称/DBB 偏移/长度/类型/当前值/写入值/读取/发送 + 读取全部；列宽按内容分配，
+    **不出现横向滚动条**）、
+    `grpS7Heartbeat`（持续翻转法：每秒翻转 PLC_heartbeat，开始自动勾选暂停）、
+    `grpS7Manual`（任意偏移 + hex 字节读写）、`grpS7Help`（4.2.2/4.4/7.5/只读点四条现场要点）。
+  - **所有 S7 IO 走 `Task.Run` + `SafeInvoke` 回 UI**（UI 线程禁网络 IO 红线）；
+    `SetBusy` 覆盖新增按钮，但心跳按钮**不禁用**（运行中要能随时停止）；
+    状态灯用 `Forms.Timer` 1 秒轮询 `IsConnected`（只读内存，无 IO）——否则后台自动重连成功后界面还显示"断连"。
+  - 心跳翻转用 `System.Threading.Timer` + `Interlocked` 重入令牌（网络慢时跳过本轮，不堆积）；
+    写失败自动停止并提示（防刷屏）。
+  - 写预置信号后**立即读回一次**，日志与"当前值"列直接显示 MES 应该看到的字节。
+- **`Views/MainForm.cs`**：`OpenSettings` 构造 `DeveloperModeForm` 时多传 `_s7Relay`（允许 null：
+  S7 未启用时页面只显示配置、读写会提示"服务未创建"）。
+- **`IrisVision.csproj`**：显式注册 `Utils\S7SignalCodec.cs`。
+- **回归用例**：`TestRunner` 新增 `㉓-b S7 信号编解码`（预置 6 信号偏移跟随配置、Boolean `{01,00}`、
+  Word 大端与钳制、S7 String 头/截断/越界防御、hex 多格式解析、Describe、布尔文本）；
+  当前 **879 通过 / 0 失败 + 129 UI 交互 + 两轮冒烟**全绿。
+
+### 为什么这么改
+
+- 现场联调最怕"两边各说各话"：MES 说没数据，上位机日志说已写。把**正确的字节规则**做成测试页的
+  "单点发送"，现场用一个按钮就能确认"这个地址 MES 到底读不读得到"，不用改代码、不用等节拍。
+- **布尔写 `{0x01,0x00}` 而不是 Word=1**（`{0x00,0x01}`）是指南唯一标注"最容易写错"的点：
+  MES 若取首字节会**永远读到 False**，现象像网络问题，极难排查。测试页把它固化在 `S7SignalCodec`。
+- **必须复用同一个 `S7RelayService` 实例**：另建 `SiemensS7Net` 直连会绕过"失败→断连→退避"链，
+  且两条连接同时写 DB1 会互相覆盖，测出的现象与正式生产不一致。
+- **必须能暂停后台写入**：正式写线程每 200ms 重写心跳/队列，手发信号下一周期就被覆盖，
+  现场会误判"我发了但 MES 没变"。
+
+### 优化点
+
+- 原来开发者模式一屏五区纵向排布，屏小要滚动找 PLC 区；分页后每页职责清楚，
+  日志固定底部随时可见，切页不丢日志。
+- 6 个信号"打开就能点"（写入值预填 1 / 1 / 测试条码），零输入负担。
+- 偏移跟配置走：设置页把默认 8400 改成 8401（字索引/字节偏移实测后），测试页**不用改代码自动跟随**。
+- 心跳翻转失败自动停 + 收尾清零，避免测试完把 PLC_heartbeat 停在 1。
+
 ## V2.18.5（2026-12-01）S7/MES 整件判定改"应检点位集合"结算 + 待发送队列 + 手动结算
 
 > 本次解决一个现场真问题：**MES 到底什么时候该收到本件的最终判定**。

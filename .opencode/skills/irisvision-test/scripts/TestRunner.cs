@@ -991,6 +991,110 @@ internal static class TestRunner
         }
         catch (Exception ex) { Check("未启用时 BeginPiece 不应抛异常 (异常:" + ex.GetType().Name + ")", false); }
         finally { offS7.Dispose(); }
+
+        // ⑯ S7 信号编解码（V2.18.6 开发者模式西门子测试页的字节组装唯一来源）
+        // 【为什么单独测】测试页"手发信号"要现场可见即所得，字节一旦写错就是整晚排查：
+        // 布尔写成 Word=1、条码缺 2 字节头、Result 落小端，MES 侧表现全是"读不到/乱码"。
+        Group("㉓-b S7 信号编解码 S7SignalCodec（Boolean/S7 String/Word/hex，V2.18.6）");
+
+        // ——① 预置 6 条信号：名称/偏移/长度/类型必须与指南 4.2 一致，且跟随配置——
+        var presetCfg = new S7RelayConfig();
+        var presets = S7SignalCodec.BuildPresets(presetCfg);
+        Eq("预置信号条数=6", 6, presets.Count);
+        Eq("第1条=PLC_heartbeat", "PLC_heartbeat", presets[0].Name);
+        Eq("第1条 MES 名=PLC_heartbit（指南拼写）", "PLC_heartbit", presets[0].MesName);
+        Eq("第1条偏移=8400（默认配置）", 8400, presets[0].Offset);
+        Eq("第1条类型=Boolean", S7SignalKind.Boolean, presets[0].Kind);
+        Eq("第2条=MES_heartbeat/8402", "MES_heartbeat", presets[1].Name);
+        Eq("第2条偏移=8402", 8402, presets[1].Offset);
+        Eq("第3条=Read_ready/8404", 8404, presets[2].Offset);
+        Eq("第4条=Read_compl/8406", 8406, presets[3].Offset);
+        Eq("第5条=Barcord/8408", 8408, presets[4].Offset);
+        Eq("第5条长度=22（S7 String）", 22, presets[4].Length);
+        Eq("第5条类型=Barcode", S7SignalKind.Barcode, presets[4].Kind);
+        Eq("第6条=Result/8428", 8428, presets[5].Offset);
+        Eq("第6条类型=Word", S7SignalKind.Word, presets[5].Kind);
+        // 偏移必须跟随现场配置（设置页改过偏移，测试页自动打新地址）
+        var movedCfg = new S7RelayConfig
+        {
+            HeartbeatOffset = 100, MesHeartbeatOffset = 102, ReadReadyOffset = 104,
+            ReadCompleteOffset = 106, BarcodeOffset = 108, ResultOffset = 128
+        };
+        var movedPresets = S7SignalCodec.BuildPresets(movedCfg);
+        Eq("预置偏移跟随配置：心跳=100", 100, movedPresets[0].Offset);
+        Eq("预置偏移跟随配置：条码=108", 108, movedPresets[4].Offset);
+        Eq("预置偏移跟随配置：Result=128", 128, movedPresets[5].Offset);
+        Eq("BuildPresets(null) 不抛异常且用默认偏移", 8400, S7SignalCodec.BuildPresets(null)[0].Offset);
+
+        // ——② Boolean：必须 {01,00}（指南 4.2.2 头号坑，写成 {00,01} MES 取首字节永远 False）——
+        var boolTrue = S7SignalCodec.BuildBoolean(true);
+        Eq("Boolean(true) 长度=2", 2, boolTrue.Length);
+        Eq("Boolean(true) 首字节=0x01（不是 0x00）", (byte)0x01, boolTrue[0]);
+        Eq("Boolean(true) 次字节=0x00", (byte)0x00, boolTrue[1]);
+        var boolFalse = S7SignalCodec.BuildBoolean(false);
+        Eq("Boolean(false)={00,00}", "00 00", S7SignalCodec.FormatHex(boolFalse));
+        Eq("ParseBoolean 读 {01,00} = true", true, S7SignalCodec.ParseBoolean(boolTrue));
+        Eq("ParseBoolean 读 {00,00} = false", false, S7SignalCodec.ParseBoolean(boolFalse));
+        Eq("ParseBoolean 读 null = false（空安全）", false, S7SignalCodec.ParseBoolean(null));
+        Check("DescribeBoolean 含原始字节", S7SignalCodec.DescribeBoolean(boolTrue).Contains("01 00"));
+
+        // ——③ Word：大端（禁止 BitConverter 小端），值钳 0~65535——
+        Eq("BuildWord(1)={00,01}（大端 OK）", "00 01", S7SignalCodec.FormatHex(S7SignalCodec.BuildWord(1)));
+        Eq("BuildWord(2)={00,02}（大端 NG）", "00 02", S7SignalCodec.FormatHex(S7SignalCodec.BuildWord(2)));
+        Eq("BuildWord(256)={01,00}（高字节在前）", "01 00", S7SignalCodec.FormatHex(S7SignalCodec.BuildWord(256)));
+        Eq("BuildWord(70000) 钳到 65535", "FF FF", S7SignalCodec.FormatHex(S7SignalCodec.BuildWord(70000)));
+        Eq("BuildWord(-5) 钳到 0", "00 00", S7SignalCodec.FormatHex(S7SignalCodec.BuildWord(-5)));
+        Eq("ParseWord 读 00 01 = 1", 1, S7SignalCodec.ParseWord(new byte[] { 0x00, 0x01 }));
+        Eq("ParseWord 读 01 00 = 256（验证大端）", 256, S7SignalCodec.ParseWord(new byte[] { 0x01, 0x00 }));
+        Eq("ParseWord 数据不足 2 字节 = 0", 0, S7SignalCodec.ParseWord(new byte[] { 0x01 }));
+
+        // ——④ S7 String：头 [0]=20 / [1]=实际长度 / [2..] ASCII，默认硬截断 18——
+        var bc = S7SignalCodec.BuildS7String("ABC123");
+        Eq("S7 String 总长=22", 22, bc.Length);
+        Eq("头[0]=20（最大长度，MES S7STRING4204,20）", (byte)20, bc[0]);
+        Eq("头[1]=6（实际长度）", (byte)6, bc[1]);
+        Eq("字符区=A(0x41)", (byte)0x41, bc[2]);
+        int bcLen;
+        Eq("ParseS7String 往返=A", "ABC123", S7SignalCodec.ParseS7String(bc, out bcLen));
+        // 超长截断：19 位起会覆盖 Result（指南 4.4），默认只写前 18 位
+        var longBc = S7SignalCodec.BuildS7String("123456789012345678901234", 18);
+        Eq("超长条码截断到 18 字符", 18, (int)longBc[1]);
+        Eq("截断后内容=前 18 位", "123456789012345678", S7SignalCodec.ParseS7String(longBc));
+        var shortLimit = S7SignalCodec.BuildS7String("123456789012345678901234", 5);
+        Eq("maxChars=5 时截断到 5", "12345", S7SignalCodec.ParseS7String(shortLimit));
+        Eq("空条码=头 {14,00}", "14 00",
+            S7SignalCodec.FormatHex(new byte[] { S7SignalCodec.BuildS7String("")[0], S7SignalCodec.BuildS7String("")[1] }));
+        // 脏数据防御：实际长度声称 200 时按可用长度截断，不抛异常
+        var dirtyBc = new byte[] { 20, 200, (byte)'A', (byte)'B' };
+        Check("ParseS7String 长度越界不抛异常", S7SignalCodec.ParseS7String(dirtyBc).Length <= 2);
+
+        // ——⑤ 十六进制解析（手动地址写入）——
+        byte[] hex; string hexErr;
+        Check("hex \"01 00\" 解析成功", S7SignalCodec.TryParseHexBytes("01 00", out hex, out hexErr));
+        Eq("hex \"01 00\" = 2 字节", 2, hex.Length);
+        Eq("hex \"0100\" 无分隔也成功", "01 00", S7SignalCodec.TryParseHexBytes("0100", out hex, out hexErr) ? S7SignalCodec.FormatHex(hex) : "FAIL");
+        Eq("hex \"0x01,0x02\" 去前缀成功", "01 02", S7SignalCodec.TryParseHexBytes("0x01,0x02", out hex, out hexErr) ? S7SignalCodec.FormatHex(hex) : "FAIL");
+        Eq("hex 小写 0aff 成功", "0A FF", S7SignalCodec.TryParseHexBytes("0aff", out hex, out hexErr) ? S7SignalCodec.FormatHex(hex) : "FAIL");
+        Check("hex 空串失败", !S7SignalCodec.TryParseHexBytes("   ", out hex, out hexErr));
+        Check("hex 奇数位 \"ABC\" 失败", !S7SignalCodec.TryParseHexBytes("ABC", out hex, out hexErr));
+        Check("hex 非法字符 \"ZZ\" 失败", !S7SignalCodec.TryParseHexBytes("ZZ", out hex, out hexErr));
+        Check("hex 失败时给中文原因", S7SignalCodec.TryParseHexBytes("ABC", out hex, out hexErr) == false && hexErr.Length > 0);
+
+        // ——⑥ Describe 三类型（表格"当前值"列文案）——
+        Check("Describe Boolean 含 True", S7SignalCodec.Describe(S7SignalKind.Boolean, boolTrue).Contains("True"));
+        Eq("Describe Word(1) 标 OK", true, S7SignalCodec.Describe(S7SignalKind.Word, S7SignalCodec.BuildWord(1)).Contains("OK"));
+        Eq("Describe Word(2) 标 NG", true, S7SignalCodec.Describe(S7SignalKind.Word, S7SignalCodec.BuildWord(2)).Contains("NG"));
+        Check("Describe Barcode 含条码文本", S7SignalCodec.Describe(S7SignalKind.Barcode, bc).Contains("ABC123"));
+        Eq("Describe(null) 给占位文案", "（未读到）", S7SignalCodec.Describe(S7SignalKind.Word, null));
+
+        // ——⑦ 布尔文本解析（界面"写入值"填 1/0/true/空）——
+        bool bv; string bvErr;
+        Check("布尔文本 \"1\" = true", S7SignalCodec.TryParseBoolean("1", out bv, out bvErr) && bv);
+        Check("布尔文本 \"0\" = false", S7SignalCodec.TryParseBoolean("0", out bv, out bvErr) && !bv);
+        Check("布尔文本 \"true\" = true（大小写不敏感）", S7SignalCodec.TryParseBoolean("TRUE", out bv, out bvErr) && bv);
+        Check("布尔文本空串 = false（清零习惯）", S7SignalCodec.TryParseBoolean("", out bv, out bvErr) && !bv);
+        Check("布尔文本 \"乱写\" 失败并给原因",
+            !S7SignalCodec.TryParseBoolean("乱写", out bv, out bvErr) && bvErr.Length > 0);
     }
 
     /// <summary>反射读 S7RelayService 的私有 bool 字段（测试专用，不连真 PLC 也能验语义）。</summary>

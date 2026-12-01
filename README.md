@@ -6,7 +6,7 @@
 它派两台基恩士相机切程序开拍，每张图一个 OK/NG 徽标落进大屏窗口矩阵，
 判定立刻写回 PLC 放行，图片按 SN 全量归档。**
 
-![version](https://img.shields.io/badge/version-V2.18.5-blue)
+![version](https://img.shields.io/badge/version-V2.18.6-blue)
 ![framework](https://img.shields.io/badge/-.NET%20Framework%204.7.2%20WinForms-5C2D91?logo=dotnet)
 ![language](https://img.shields.io/badge/language-C%23%207.3-239120?logo=csharp)
 ![platform](https://img.shields.io/badge/platform-Windows-0078D6?logo=windows)
@@ -359,6 +359,26 @@ modelStationPrograms:
   `Config\appconfig.json` 里**显式写着 `"target": "Plc"`**（V2.17.3 期间保存过的），
   升级后仍会继续写汇川 SN 区——需在【系统设置】→"SN 传往"选【不写汇川（走 S7 中转）】保存，
   或把 `sn.target` 改成 `"Off"`（或删掉整个 `sn` 段）后重启。
+
+### 现场联调：开发者模式【西门子 PLC（MES 中转）】页（V2.18.6）
+
+不用改代码、不用等节拍，**单点发信号**确认 MES 侧能否读到。入口：主界面【选项】→ 登录开发者账号
+（默认 `dev`/`dev123`）→ 开发者模式窗体顶部 Tab 切到【西门子 PLC（MES 中转）】。
+
+| 区域 | 能做什么 |
+| --- | --- |
+| 连接状态 | 状态灯 + 配置摘要（IP / Rack/Slot / DB / 周期 / 结果模式 / 待发送件数 / 最近错误）；【立即连接/重连】立即试一次（跳过退避） |
+| 预置信号 | 指南 4.2 的 6 个信号（PLC_heartbeat / MES_heartbeat / Read_ready / Read_compl / Barcord / Result），每行可【读取】【发送】，或一次【读取全部信号】。**发送后自动读回**，直接显示 MES 应看到的字节 |
+| 心跳测试 | 【开始心跳翻转】每秒翻转 `PLC_heartbeat`（持续翻转法，指南 8.2.3）；开始自动暂停后台写入，停止时清零 |
+| 手动地址 | 任意 DBB 偏移 + 十六进制字节（`01 00` / `0100` / `0x01,0x02`），写入/读取，用于验证"字索引 vs 字节偏移"或自定义点 |
+| 暂停后台写入 | 勾选后正式写线程不再写心跳/READY/条码/判定，手发信号不会被下一周期覆盖；SN/判定仍进队列不丢件；**关闭窗体自动恢复** |
+
+- **写入值规则**：布尔填 `1`/`0`（True 写 `{01,00}`，不是 Word=1）；Result 填 `1`=OK、`2`=NG；
+  Barcord 填条码文本（≤18 字符，超出会覆盖 Result）。
+- **为什么先暂停后台写入**：正式写线程每 200ms 重写心跳与队列，不暂停的话手发值立刻被覆盖。
+- **MES_heartbeat / Read_compl 是 MES 写的点**：测试页只读观察；写它们只用于验证地址语义，验证完请清零。
+- 测试页读写走**同一个 `S7RelayService` 实例**（同一连接/同一把锁/同一失败退避链），不新建连接，
+  所以看到的现象就是正式生产会发生的现象。
 
 ### 本地数据报表（report{}，V2.18.2）
 

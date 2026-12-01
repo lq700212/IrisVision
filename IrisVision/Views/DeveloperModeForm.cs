@@ -21,50 +21,53 @@ namespace IrisVision.Views
     /// "相机↔上位机""PLC↔上位机""扫码枪↔上位机"几条链路是否通。此窗体只做
     /// 【手动触发/读写/看收码】，不涉及业务编排，专供现场联调与排障。
     ///
-    /// 【界面布局】
+    /// 【界面布局（V2.18.6 起分页，日志固定在窗底、切页不消失）】
     /// ┌────────────────────────────────────────────────────────────────┐
     /// │ ▓ 开发者模式                                                     │
     /// ├────────────────────────────────────────────────────────────────┤
-    /// │【账号管理】[dgvAccounts 表格]：账号 | 角色 | 启用 | 密码(掩码)    │
-    /// │   选中账号:[lblAccAccount] 新密码:[txtNewPwd] 确认:[txtNewPwd2]  │
-    /// │   [btnChangePwd 修改密码]（重置该账号密码并写盘；防管理员忘密码  │
-    /// │   锁死——开发者可进本页帮现场用户重设新密码，详见"账号管理"说明） │
+    /// │ [汇川 PLC / 设备] [西门子 PLC（MES 中转）] ← TabControl 切页      │
     /// ├────────────────────────────────────────────────────────────────┤
-    /// │【相机】 相机:[cmbCamera▾] 状态:[lblCamState]  [picTestShot 预览]│
+    /// │ 页1（原有功能，坐标不变）                                        │
+    /// │ 【账号管理】[dgvAccounts 表格]：账号 | 角色 | 启用 | 密码(掩码)    │
+    /// │   选中账号:[lblAccAccount] 新密码:[txtNewPwd] 确认:[txtNewPwd2]  │
+    /// │   [btnChangePwd 修改密码]（重置该账号密码并写盘）                 │
+    /// │ 【相机】 相机:[cmbCamera▾] 状态:[lblCamState]  [picTestShot 预览]│
     /// │   [btnTrigger 仅触发T1] [btnTriggerRead 触发+判定T2(取图存图)] │
     /// │   结果:[lblCamResult]（OK=绿 / NG=红 / 失败=灰）              │
     /// │   [btnReadProgramNo 读当前程序号][lblCurrentProgram]          │
     /// │   [btnSwProg1 切换程序→P001] [btnSwProg2 切换程序→P002]       │
-    /// │   右侧:[lblTestImagePath 最近存图路径]（T2 后自动取图闪图存图）│
-    /// ├────────────────────────────────────────────────────────────────┤
-    /// │【扫码枪】扫码枪:[cmbScanner▾] 状态:[lblScannerState]            │
+    /// │ 【扫码枪】扫码枪:[cmbScanner▾] 状态:[lblScannerState]            │
     /// │   [btnScannerTrigger 发送触发指令][btnShowScannerFail 显示异常弹窗]│
     /// │   最近读到条码:[lblScannerCode 大字]                            │
-    /// │   提示:把条码放到扫码枪下读取，读到会实时显示（与主窗体共用连接）  │
+    /// │ 【PLC】  状态:[lblPlcState]                                      │
+    /// │  偏移:[txtOffset]读:[txtReadAddr][btnReadReg]→[txtReadVal]      │
+    /// │  写:[txtWriteAddr][txtWriteVal][btnWriteReg]                    │
+    /// │  请求:[btnReadScanReq][btnReadCamReq] 值:[lblMoveVal]           │
+    /// │  型号:[btnWriteModel][txtModel] 结果:0/1/2 + 相机 0/1/2 按钮    │
     /// ├────────────────────────────────────────────────────────────────┤
-    /// │【PLC】  状态:[lblPlcState]                                      │
-    /// │  偏移:[txtOffset]提示:实际D地址=输入地址+偏移量(默认0按D地址)   │
-    /// │  读地址测试:[txtReadAddr] [btnReadReg 读] →读到的值[txtReadVal] │
-    /// │  写地址测试:[txtWriteAddr] [txtWriteVal] [btnWriteReg 写]       │
-    /// │  （V2.12.3 默认地址=DataStore 索引：读=2 第1台相机/3 第2台相机请求、写=5/6 结果；      │
-    /// │   PLC 协议号=索引+40000，填 2 就是 D2，零换算；第3台起每台相机地址在相机表填）  │
-    /// │  请求:[btnReadScanReq 读扫码请求] [btnReadCamReq 读相机请求]    │
-    /// │        值:[lblMoveVal]                                          │
-    /// │  型号:[btnWriteModel 写产品型号] [txtModel] (→40007=序号+40008~40012=型号) │
-    /// │  结果:[btnResScan0 复位0] [btnResScan1 OK1] [btnResScan2 NG2]   │
-    /// │  相机:[btnResCamUp 相机OK1] [btnResCamDown 相机NG2]            │
-    /// │       [btnResCamReset 相机复位0]（写全部相机通道）               │
+    /// │ 页2（V2.18.6 新增：西门子 S7-300 / MES 中转测试）                │
+    /// │ 【S7-300 连接】状态:[lblS7State] [btnS7Connect 立即连接/重连]    │
+    /// │   ☐[chkS7Suspend 暂停后台自动写入]  配置摘要:[lblS7Config]      │
+    /// │ 【预置信号】6 行表格：信号 | MES 名称 | DBB偏移 | 长度 | 类型 |  │
+    /// │   当前值(读回) | 写入值 | [读取][发送]；[btnS7ReadAll 读全部]   │
+    /// │ 【心跳测试】[btnS7Heartbeat 开始/停止翻转] 状态:[lblS7HeartbeatState]│
+    /// │ 【手动地址】偏移:[txtS7ManualOffset] 字节hex:[txtS7ManualHex]   │
+    /// │   [btnS7ManualWrite 写][btnS7ManualRead 读] 结果:[lblS7ManualResult]│
+    /// │ 【联调要点】布尔写法/条码 22 字节/Result 大端/只读点提醒（文字） │
     /// ├────────────────────────────────────────────────────────────────┤
-    /// │【日志】 [txtLog 多行只读滚动]                                    │
+    /// │【日志】 [txtLog 多行只读滚动]（两页共享）                        │
     /// └────────────────────────────────────────────────────────────────┘
     ///
     /// 【连接复用（关键）】本窗体【不新建任何 TcpClient/连接/串口】，
-    /// 直接使用 MainForm 传入的 _plc / _cameras / _scanners 服务实例：
+    /// 直接使用 MainForm 传入的 _plc / _cameras / _scanners / _s7Relay 服务实例：
     ///   - 它们内部 EnsureConnected()/后台重连会缓存、复用主窗体同一连接；
     ///   - 扫码枪为"设备主动推码"模式：主窗体已 Open 并持续监听，此处只订阅
     ///     SerialNumberScanned 事件展示收到的条码，不重复 Open/不新建连接；
+    ///   - S7-300（V2.18.6）：测试页的读写全部走 S7RelayService 的 TestRead/TestWrite，
+    ///     与正式生产同一连接、同一把锁、同一"失败即断连+退避重连"链路；绝不 new SiemensS7Net；
     ///   - 连接健康监控（ConnectionMonitor）仍由主窗体统一管，本窗体只读写不接管；
-    ///   - 关窗体时也不 Dispose 这些服务（它们属于主窗体，由主窗体统一释放）。
+    ///   - 关窗体时也不 Dispose 这些服务（它们属于主窗体，由主窗体统一释放）；
+    ///     但必须复位测试页的副作用：暂停标记归 false、停心跳翻转定时器。
     ///
     /// 【线程（红线）】所有网络 IO（触发/读写寄存器）一律丢后台线程（Task.Run），
     /// 完成后用 SafeInvoke 回到 UI 线程更新控件，绝不在 UI 线程同步读写。
@@ -92,7 +95,17 @@ namespace IrisVision.Views
         private readonly List<CameraConfig> _cameraConfigs;  // 相机配置列表（取每台 FTP 取图目录用，与 _cameras 下标对应）
         private readonly string _serialSnapshot;             // 打开测试窗体时的当前产品序列号快照（存图 {SN} 目录用）
         private readonly AppConfig _config;                  // 整个配置引用（V2.15.10 账号管理：改密码改 SecurityConfig 哈希并 ConfigStore.Save 写盘）
+        private readonly S7RelayService _s7Relay;            // V2.18.6 主窗体传入的 S7-300 中转服务（测试页复用同一连接，不新建）
         private volatile bool _busy;                         // 防止连点/并发触发（跨线程读）
+
+        // ── S7 测试页状态（V2.18.6）──
+        // 心跳翻转用后台定时器（System.Threading.Timer）：S7 写是网络 IO，绝不能放 UI 线程/Forms.Timer。
+        // （本文件同时 using System.Threading 与 System.Windows.Forms，两个 Timer 同名，必须写全名。）
+        private System.Threading.Timer _s7HeartbeatTimer;    // 心跳翻转定时器（1 秒周期，只在后台写）
+        private volatile bool _s7HeartbeatOn;                // 翻转是否运行中（按钮文案/关闭复位用）
+        private volatile bool _s7HeartbeatValue;             // 当前翻转电平（true=写 01 00）
+        private int _s7HeartbeatWriting;                     // 重入令牌：上一轮写没回来就跳过本轮（网络慢不堆积）
+        private System.Windows.Forms.Timer _s7StateTimer;    // 状态灯刷新（1 秒，只读 IsConnected，无 IO）
 
         // T2 触发后等待相机 FTP 推图的最长等待时间（V1.12.27）：
         // 相机拍完照到把 jpeg/iv4p 推到 FTP 取图目录有网络/存储延迟，触发成功返回时图未必已到。
@@ -106,7 +119,7 @@ namespace IrisVision.Views
         public DeveloperModeForm(PlcService plc, List<KeyenceIV4Camera> cameras,
             List<IScanner> scanners, List<ScanConfig> scannerConfigs,
             ImageStore imageStore, List<CameraConfig> cameraConfigs, string serialSnapshot,
-            AppConfig config)
+            AppConfig config, S7RelayService s7Relay)
         {
             _plc = plc;
             _cameras = cameras ?? new List<KeyenceIV4Camera>();
@@ -116,6 +129,7 @@ namespace IrisVision.Views
             _cameraConfigs = cameraConfigs ?? new List<CameraConfig>();
             _serialSnapshot = serialSnapshot ?? "";
             _config = config;
+            _s7Relay = s7Relay;   // V2.18.6：允许为 null（S7 未启用/测试环境），测试页会显示"无 S7 服务"
             InitializeComponent();
             // V2.16.5 品牌图标：标题栏/任务栏用 exe 内嵌主图标（光阑视界 IrisVision，
             // 与桌面快捷方式/资源管理器图标同一来源，见 Utils\AppIcon 类注释）。
@@ -149,8 +163,14 @@ namespace IrisVision.Views
             RefreshStates(); // 初始刷新 PLC/相机/扫码枪连接状态
             WireEvents();    // 订阅连接状态变化事件 + 扫码枪收码事件，实时刷新
             LoadAccounts();  // V2.15.10 账号管理：把 SecurityConfig 里的账号填入表格（含掩码密码）
+            InitS7TestPage(); // V2.18.6 西门子 PLC 测试页：预置信号表 + 状态灯定时刷新
+            // harness/异常路径可能直接 Dispose（不触发 FormClosed），这里兜住定时器与暂停标记
+            this.Disposed += (s, e) => CleanupS7Test();
             AppendLog("开发者模式窗体已打开，复用主窗体已有连接。");
             AppendLog($"PLC={_plc?.IpLabel ?? "null"}，相机数={_cameras.Count}，扫码枪数={_scanners.Count}");
+            AppendLog(_s7Relay != null
+                ? $"S7-300 中转服务已接入测试页：{_s7Relay.Config.IpAddress}，DB{_s7Relay.Config.DataBlock}"
+                : "S7-300 中转服务未接入（s7Relay 未启用或未创建），西门子测试页只显示配置、无法读写");
             ApplyLanguage(); // V2.15.0 国际化：按当前语言初始化全部界面文本
             ApplyTheme();    // V2.16.2 深色模式：打开瞬间按当前主题上色（模态期间主题不变，无需订阅事件）
         }
@@ -442,6 +462,11 @@ namespace IrisVision.Views
             btnReadReg.Enabled = !busy;
             btnWriteReg.Enabled = !busy;
             btnScannerTrigger.Enabled = !busy;
+            // V2.18.6 西门子测试页：心跳按钮不禁用（运行中要能随时停止），其余读写按钮跟忙碌走
+            btnS7Connect.Enabled = !busy;
+            btnS7ReadAll.Enabled = !busy;
+            btnS7ManualWrite.Enabled = !busy;
+            btnS7ManualRead.Enabled = !busy;
         }
 
         /// <summary>刷新 PLC/相机/扫码枪连接状态标签（绿=已连接/已打开，红=断连）。
@@ -474,6 +499,8 @@ namespace IrisVision.Views
                 ? (scanner.IsOpen ? I18n.T("● 已连接", "● Connected") : I18n.T("○ 断连", "○ Disconnected"))
                 : I18n.T("无扫码枪", "No scanner");
             lblScannerState.ForeColor = scanner != null && scanner.IsOpen ? Color.Green : Color.Red;
+
+            RefreshS7State();   // V2.18.6：S7 状态灯/配置摘要（纯内存读，无 IO）
         }
 
         /// <summary>当前下拉框选中的相机实例；无选中/列表为空返回 null。</summary>
@@ -497,6 +524,524 @@ namespace IrisVision.Views
         {
             RefreshStates();
             SetBusy(false);
+        }
+
+        // ────────────── 西门子 PLC 测试页（V2.18.6，S7-300 / MES 中转）──────────────
+
+        /// <summary>
+        /// 初始化西门子 PLC 测试页：填预置信号表、刷新状态、启动 1 秒状态灯刷新。
+        ///
+        /// 【为什么状态灯用 Forms.Timer】它只读 S7RelayService.IsConnected（内存 bool），
+        /// 不产生任何网络 IO，放 UI 线程完全安全；真正的 S7 读写全部走后台线程 + SafeInvoke。
+        /// 【为什么状态灯需要轮询】S7RelayService 的后台写线程会在断线后自动退避重连，
+        /// 但服务没有对外连接事件；不轮询的话，重连成功界面上仍显示"断连"，误导现场。
+        /// </summary>
+        private void InitS7TestPage()
+        {
+            BuildS7PresetRows();
+            RefreshS7State();
+
+            _s7StateTimer = new System.Windows.Forms.Timer();
+            _s7StateTimer.Interval = 1000;   // 1 秒：状态灯够实时，开销可忽略
+            _s7StateTimer.Tick += (s, e) => RefreshS7State();
+            _s7StateTimer.Start();
+        }
+
+        /// <summary>
+        /// 填充预置信号表（6 行，偏移全部取自当前 s7Relay 配置，指南 4.2）。
+        /// 行 Tag 存 <see cref="S7SignalPreset"/>，读写按钮据此拿到 偏移/长度/类型。
+        /// 写入值默认：布尔=1、Result=1（OK）、Barcord=测试条码——打开就能点【发送】。
+        /// </summary>
+        private void BuildS7PresetRows()
+        {
+            dgvS7Signals.Rows.Clear();
+            S7RelayConfig cfg = CurrentS7Config();
+            foreach (S7SignalPreset p in S7SignalCodec.BuildPresets(cfg))
+            {
+                int index = dgvS7Signals.Rows.Add(
+                    p.Name, p.MesName, p.Offset.ToString(), p.Length.ToString(),
+                    p.KindText, I18n.T("（未读取）", "(not read)"), DefaultS7Input(p), null, null);
+                dgvS7Signals.Rows[index].Tag = p;
+            }
+        }
+
+        /// <summary>当前应使用的 S7 配置：优先服务实例内部配置（现场真实生效值），否则窗体配置，最后默认值。</summary>
+        private S7RelayConfig CurrentS7Config()
+        {
+            if (_s7Relay != null) return _s7Relay.Config;
+            if (_config != null && _config.S7Relay != null) return _config.S7Relay;
+            return new S7RelayConfig();
+        }
+
+        /// <summary>预置信号的默认"写入值"：布尔 1、Word 1(OK)、Barcord 12 位测试码。</summary>
+        private static string DefaultS7Input(S7SignalPreset p)
+        {
+            switch (p.Kind)
+            {
+                case S7SignalKind.Boolean: return "1";
+                case S7SignalKind.Word: return "1";
+                case S7SignalKind.Barcode: return "TEST12345678";
+                default: return "1";
+            }
+        }
+
+        /// <summary>取某行对应的预置信号（行 Tag）；非法行/空 Tag 返回 null。</summary>
+        private S7SignalPreset S7PresetOfRow(int rowIndex)
+        {
+            if (rowIndex < 0 || rowIndex >= dgvS7Signals.Rows.Count) return null;
+            return dgvS7Signals.Rows[rowIndex].Tag as S7SignalPreset;
+        }
+
+        /// <summary>
+        /// 刷新 S7 状态灯 + 配置摘要（UI 线程，只读内存状态，无 IO）。
+        /// 配置摘要打出 IP/CPU/Rack/Slot/DB/写入周期/结果模式/队列/最近错误，
+        /// 让现场一眼确认"测试打的是不是正式配置的那台 PLC"。
+        /// </summary>
+        private void RefreshS7State()
+        {
+            if (lblS7State == null || lblS7State.IsDisposed) return;
+
+            if (_s7Relay == null)
+            {
+                lblS7State.Text = I18n.T("○ 无 S7 服务", "○ No S7 service");
+                lblS7State.ForeColor = Color.Gray;
+                lblS7Config.Text = I18n.T(
+                    "配置：S7 中转服务未创建（s7Relay.enabled=false 或尚未启动），本页只能查看、不能读写",
+                    "Config: S7 relay service not created (s7Relay.enabled=false or not started)");
+                return;
+            }
+
+            lblS7State.Text = _s7Relay.IsConnected
+                ? I18n.T("● 已连接", "● Connected")
+                : I18n.T("○ 断连（后台自动重连中）", "○ Disconnected (auto-reconnecting)");
+            lblS7State.ForeColor = _s7Relay.IsConnected ? Color.Green : Color.Red;
+
+            S7RelayConfig cfg = _s7Relay.Config;
+            string mode = S7ResultModes.Normalize(cfg.ResultMode);
+            string text = I18n.T(
+                $"配置：{cfg.IpAddress}  Rack/Slot={cfg.Rack}/{cfg.Slot}  DB{cfg.DataBlock}  写入周期={cfg.WriteIntervalMs}ms  心跳={cfg.HeartbeatIntervalMs}ms  结果模式={mode}  待发送={_s7Relay.PendingCount} 件",
+                $"Config: {cfg.IpAddress}  Rack/Slot={cfg.Rack}/{cfg.Slot}  DB{cfg.DataBlock}  cycle={cfg.WriteIntervalMs}ms  heartbeat={cfg.HeartbeatIntervalMs}ms  result={mode}  pending={_s7Relay.PendingCount}");
+            if (!string.IsNullOrEmpty(_s7Relay.LastError))
+                text += I18n.T($"  最近错误：{_s7Relay.LastError}", $"  Last error: {_s7Relay.LastError}");
+            if (_s7Relay.SuspendBackgroundWrite)
+                text += I18n.T("  【已暂停后台写入】", "  [Background write paused]");
+            lblS7Config.Text = text;
+        }
+
+        /// <summary>【立即连接/重连】：走服务同一建连链路（跳过退避），后台执行。</summary>
+        private void BtnS7Connect_Click(object sender, EventArgs e)
+        {
+            if (_s7Relay == null)
+            {
+                MessageBox.Show(this, I18n.T("S7 中转服务未创建，无法连接。", "S7 relay service is not available."),
+                    Title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            if (_busy) return;
+            SetBusy(true);
+            Task.Run(() =>
+            {
+                string error;
+                bool ok = _s7Relay.EnsureConnectedForTest(out error);
+                SafeInvoke(() =>
+                {
+                    AppendLog(ok
+                        ? $"S7 手动连接成功：{_s7Relay.Config.IpAddress} DB{_s7Relay.Config.DataBlock}"
+                        : $"S7 手动连接失败：{error}");
+                    if (!ok)
+                        MessageBox.Show(this, error, Title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    FinishOp();
+                });
+            });
+        }
+
+        /// <summary>
+        /// 暂停/恢复后台自动写入（测试期间防止正式写线程覆盖手发信号）。
+        /// 暂停只影响"写业务点位"，协调器送来的 SN/判定照常进缓存与队列，恢复后补发，不丢件。
+        /// </summary>
+        private void ChkS7Suspend_CheckedChanged(object sender, EventArgs e)
+        {
+            if (_s7Relay == null) return;
+            _s7Relay.SuspendBackgroundWrite = chkS7Suspend.Checked;
+            AppendLog(chkS7Suspend.Checked
+                ? "S7 测试：已暂停后台自动写入，DB1 业务点位保持当前值（手发信号不会被覆盖）。"
+                : "S7 测试：已恢复后台自动写入，下一周期按缓存/待发送队列继续写 DB1。");
+            RefreshS7State();
+        }
+
+        /// <summary>预置信号表的【读取】【发送】按钮列点击分发。</summary>
+        private void DgvS7Signals_CellContentClick(object sender, DataGridViewCellEventArgs e)
+        {
+            if (e.RowIndex < 0) return;
+            // 结束编辑态，保证拿到用户在"写入值"单元格里刚输入的内容（否则 Value 仍是旧值）
+            dgvS7Signals.EndEdit();
+            S7SignalPreset preset = S7PresetOfRow(e.RowIndex);
+            if (preset == null) return;
+
+            if (e.ColumnIndex == colS7ReadBtn.Index) { ReadS7PresetRow(e.RowIndex, preset); return; }
+            if (e.ColumnIndex == colS7WriteBtn.Index) { WriteS7PresetRow(e.RowIndex, preset); return; }
+        }
+
+        /// <summary>【读取全部信号】：一个后台任务逐行读，读完一次性回 UI 更新（IO 绝不进 UI 线程）。</summary>
+        private void BtnS7ReadAll_Click(object sender, EventArgs e)
+        {
+            if (_s7Relay == null)
+            {
+                MessageBox.Show(this, I18n.T("S7 中转服务未创建，无法读取。", "S7 relay service is not available."),
+                    Title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            if (_busy) return;
+
+            var presets = new List<S7SignalPreset>();
+            for (int i = 0; i < dgvS7Signals.Rows.Count; i++)
+            {
+                S7SignalPreset p = S7PresetOfRow(i);
+                if (p != null) presets.Add(p);
+            }
+            SetBusy(true);
+            Task.Run(() =>
+            {
+                var texts = new List<string>();
+                foreach (S7SignalPreset p in presets)
+                {
+                    byte[] data; string error;
+                    texts.Add(_s7Relay.TestRead(p.Offset, p.Length, out data, out error)
+                        ? S7SignalCodec.Describe(p.Kind, data)
+                        : I18n.T($"读取失败：{error}", $"Read failed: {error}"));
+                }
+                SafeInvoke(() =>
+                {
+                    for (int i = 0; i < texts.Count && i < dgvS7Signals.Rows.Count; i++)
+                        dgvS7Signals.Rows[i].Cells[colS7Value.Index].Value = texts[i];
+                    AppendLog($"S7 读取全部信号完成（{texts.Count} 项，DB{CurrentS7Config().DataBlock}）。");
+                    FinishOp();
+                });
+            });
+        }
+
+        /// <summary>读一个预置信号：TestRead → 按类型解释 → 回填"当前值"列。</summary>
+        private void ReadS7PresetRow(int rowIndex, S7SignalPreset preset)
+        {
+            if (_busy) return;
+            SetBusy(true);
+            Task.Run(() =>
+            {
+                byte[] data; string error;
+                string text = _s7Relay.TestRead(preset.Offset, preset.Length, out data, out error)
+                    ? S7SignalCodec.Describe(preset.Kind, data)
+                    : I18n.T($"读取失败：{error}", $"Read failed: {error}");
+                SafeInvoke(() =>
+                {
+                    dgvS7Signals.Rows[rowIndex].Cells[colS7Value.Index].Value = text;
+                    AppendLog($"S7 读取 {preset.Name}（DBB{preset.Offset}，{preset.Length} 字节）：{text}");
+                    FinishOp();
+                });
+            });
+        }
+
+        /// <summary>
+        /// 写一个预置信号：按类型把界面输入组装成字节（S7SignalCodec，与正式链路同一套规则）
+        /// → TestWrite → 成功后立即读回一次 → 日志 + 表格"当前值"更新。
+        /// 写后读回很关键：现场能直接看到"MES 应该看到的字节"，不用再点一次读取。
+        /// </summary>
+        private void WriteS7PresetRow(int rowIndex, S7SignalPreset preset)
+        {
+            if (_busy) return;
+            string input = Convert.ToString(dgvS7Signals.Rows[rowIndex].Cells[colS7Input.Index].Value) ?? "";
+            byte[] bytes; string buildError;
+            if (!TryBuildS7SignalBytes(preset, input, out bytes, out buildError))
+            {
+                MessageBox.Show(this, buildError, Title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            SetBusy(true);
+            Task.Run(() =>
+            {
+                string writeError;
+                bool ok = _s7Relay.TestWrite(preset.Offset, bytes, out writeError);
+                string readText = "";
+                if (ok)
+                {
+                    byte[] data; string readError;
+                    readText = _s7Relay.TestRead(preset.Offset, preset.Length, out data, out readError)
+                        ? S7SignalCodec.Describe(preset.Kind, data)
+                        : I18n.T($"（读回失败：{readError}）", $"(read-back failed: {readError})");
+                }
+                SafeInvoke(() =>
+                {
+                    if (ok)
+                    {
+                        if (readText.Length > 0)
+                            dgvS7Signals.Rows[rowIndex].Cells[colS7Value.Index].Value = readText;
+                        AppendLog($"S7 写入 {preset.Name} → DBB{preset.Offset}：{S7SignalCodec.FormatHex(bytes)}；"
+                            + $"读回 {readText}（MES 名称 {preset.MesName}）");
+                    }
+                    else
+                    {
+                        AppendLog($"S7 写入 {preset.Name} 失败：{writeError}");
+                        MessageBox.Show(this, writeError, Title, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    }
+                    FinishOp();
+                });
+            });
+        }
+
+        /// <summary>
+        /// 把界面"写入值"按信号类型组装成要写进 DB1 的字节：
+        ///   Boolean → TryParseBoolean → {01,00}/{00,00}（指南 4.2.2）
+        ///   Word    → 数字 → 大端 2 字节（指南 7.5）
+        ///   Barcode → S7 String 22 字节，按配置 BarcodeMaxChars 截断（指南 4.3/4.4）
+        /// 组装规则全部来自 S7SignalCodec，窗体里不再各写一套字节操作。
+        /// </summary>
+        private bool TryBuildS7SignalBytes(S7SignalPreset preset, string input, out byte[] bytes, out string error)
+        {
+            bytes = null;
+            error = "";
+            switch (preset.Kind)
+            {
+                case S7SignalKind.Boolean:
+                    bool flag;
+                    if (!S7SignalCodec.TryParseBoolean(input, out flag, out error)) return false;
+                    bytes = S7SignalCodec.BuildBoolean(flag);
+                    return true;
+
+                case S7SignalKind.Word:
+                    int value;
+                    if (!int.TryParse((input ?? "").Trim(), out value))
+                    {
+                        error = I18n.T("Result 请填数字：1=OK、2=NG、0=未出", "Result must be a number: 1=OK, 2=NG, 0=none");
+                        return false;
+                    }
+                    bytes = S7SignalCodec.BuildWord(value);
+                    return true;
+
+                case S7SignalKind.Barcode:
+                    string code = (input ?? "").Trim();
+                    if (code.Length == 0)
+                    {
+                        error = I18n.T("条码不能为空（要清空请写 0 个字符的 S7 String）", "Barcode cannot be empty");
+                        return false;
+                    }
+                    int maxChars = Math.Max(1, Math.Min(20, CurrentS7Config().BarcodeMaxChars));
+                    bytes = S7SignalCodec.BuildS7String(code, maxChars);
+                    return true;
+
+                default:
+                    error = I18n.T("未知信号类型", "Unknown signal type");
+                    return false;
+            }
+        }
+
+        /// <summary>
+        /// 【心跳测试】开始/停止持续翻转 PLC_heartbeat（指南 8.2.3 持续翻转法）。
+        /// 开始前自动勾选"暂停后台自动写入"，否则正式写线程也在翻转同一偏移，两边打架看不出效果。
+        /// </summary>
+        private void BtnS7Heartbeat_Click(object sender, EventArgs e)
+        {
+            if (_s7Relay == null)
+            {
+                MessageBox.Show(this, I18n.T("S7 中转服务未创建，无法做心跳测试。", "S7 relay service is not available."),
+                    Title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            if (_s7HeartbeatOn) { StopS7Heartbeat(true); return; }
+            StartS7Heartbeat();
+        }
+
+        private void StartS7Heartbeat()
+        {
+            if (_s7Relay == null) return;
+            // 与正式写线程抢同一偏移没有意义：测试翻转期间必须暂停后台业务写入
+            if (!chkS7Suspend.Checked) chkS7Suspend.Checked = true;
+
+            S7RelayConfig cfg = _s7Relay.Config;
+            _s7HeartbeatOn = true;
+            _s7HeartbeatValue = false;
+            _s7HeartbeatTimer = new System.Threading.Timer(S7HeartbeatTick, null, 0, 1000);
+
+            btnS7Heartbeat.Text = I18n.T("停止心跳翻转", "Stop heartbeat toggle");
+            lblS7HeartbeatState.Text = I18n.T("当前：运行中（0）", "Current: running (0)");
+            AppendLog($"S7 心跳翻转已开始：每秒翻转 DB{cfg.DataBlock}.DBB{cfg.HeartbeatOffset}（01 00 / 00 00 交替），"
+                + "请让 MES 侧观察该点是否同步变化（持续翻转法，指南 8.2.3）。");
+        }
+
+        /// <summary>停止心跳翻转；writeZero=true 时在后台把该点清 0（方便现场收尾）。</summary>
+        private void StopS7Heartbeat(bool writeZero)
+        {
+            _s7HeartbeatOn = false;
+            try { _s7HeartbeatTimer?.Dispose(); } catch { }
+            _s7HeartbeatTimer = null;
+
+            btnS7Heartbeat.Text = I18n.T("开始心跳翻转（1 秒）", "Start heartbeat toggle (1s)");
+            lblS7HeartbeatState.Text = I18n.T("当前：已停止（0）", "Current: stopped (0)");
+            AppendLog("S7 心跳翻转已停止。");
+
+            if (!writeZero || _s7Relay == null) return;
+            S7RelayConfig cfg = _s7Relay.Config;
+            Task.Run(() =>
+            {
+                string error;
+                bool ok = _s7Relay.TestWrite(cfg.HeartbeatOffset, S7SignalCodec.BuildBoolean(false), out error);
+                SafeInvoke(() => AppendLog(ok
+                    ? $"S7 心跳翻转收尾：DBB{cfg.HeartbeatOffset} 已清 0。"
+                    : $"S7 心跳翻转收尾失败（不影响其它测试）：{error}"));
+            });
+        }
+
+        /// <summary>心跳翻转定时器回调（后台线程）：翻转电平 → 写 PLC_heartbeat；失败自动停止防刷屏。</summary>
+        private void S7HeartbeatTick(object state)
+        {
+            if (!_s7HeartbeatOn || _s7Relay == null) return;
+            // 重入互斥：网络慢时上一轮还没回来就跳过本轮，绝不堆积写请求
+            if (Interlocked.CompareExchange(ref _s7HeartbeatWriting, 1, 0) != 0) return;
+            try
+            {
+                bool value = !_s7HeartbeatValue;
+                _s7HeartbeatValue = value;
+                string error;
+                bool ok = _s7Relay.TestWrite(_s7Relay.Config.HeartbeatOffset,
+                    S7SignalCodec.BuildBoolean(value), out error);
+                if (!ok)
+                {
+                    SafeInvoke(() =>
+                    {
+                        StopS7Heartbeat(false);
+                        lblS7HeartbeatState.Text = I18n.T("当前：已停止（写入失败）", "Current: stopped (write failed)");
+                        AppendLog($"S7 心跳翻转写入失败，已自动停止：{error}");
+                    });
+                    return;
+                }
+                SafeInvoke(() => lblS7HeartbeatState.Text = value
+                    ? I18n.T("当前：运行中（1）", "Current: running (1)")
+                    : I18n.T("当前：运行中（0）", "Current: running (0)"));
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _s7HeartbeatWriting, 0);
+            }
+        }
+
+        /// <summary>手动写任意偏移：偏移 + 十六进制字节 → TestWrite（越界由服务统一拦截）。</summary>
+        private void BtnS7ManualWrite_Click(object sender, EventArgs e)
+        {
+            if (_s7Relay == null)
+            {
+                MessageBox.Show(this, I18n.T("S7 中转服务未创建，无法写入。", "S7 relay service is not available."),
+                    Title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            if (_busy) return;
+
+            int offset;
+            if (!int.TryParse((txtS7ManualOffset.Text ?? "").Trim(), out offset) || offset < 0)
+            {
+                MessageBox.Show(this, I18n.T("偏移必须是不小于 0 的整数（十进制，如 8400）。", "Offset must be an integer >= 0."),
+                    Title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            byte[] bytes; string parseError;
+            if (!S7SignalCodec.TryParseHexBytes(txtS7ManualHex.Text, out bytes, out parseError))
+            {
+                MessageBox.Show(this, parseError, Title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            SetBusy(true);
+            Task.Run(() =>
+            {
+                string writeError;
+                bool ok = _s7Relay.TestWrite(offset, bytes, out writeError);
+                string readText = "";
+                if (ok)
+                {
+                    byte[] data; string readError;
+                    readText = _s7Relay.TestRead(offset, bytes.Length, out data, out readError)
+                        ? S7SignalCodec.FormatHex(data)
+                        : I18n.T($"读回失败：{readError}", $"read-back failed: {readError}");
+                }
+                SafeInvoke(() =>
+                {
+                    lblS7ManualResult.Text = ok
+                        ? I18n.T($"写入成功：DBB{offset} = {S7SignalCodec.FormatHex(bytes)}；读回 {readText}",
+                                 $"Write OK: DBB{offset} = {S7SignalCodec.FormatHex(bytes)}; read-back {readText}")
+                        : I18n.T($"写入失败：{writeError}", $"Write failed: {writeError}");
+                    AppendLog("S7 手动写 —— " + lblS7ManualResult.Text);
+                    FinishRunAndWarning(ok ? null : writeError);
+                });
+            });
+        }
+
+        /// <summary>手动读任意偏移：长度取"字节(hex)"的字节数（空/非法时读 2 字节）。</summary>
+        private void BtnS7ManualRead_Click(object sender, EventArgs e)
+        {
+            if (_s7Relay == null)
+            {
+                MessageBox.Show(this, I18n.T("S7 中转服务未创建，无法读取。", "S7 relay service is not available."),
+                    Title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            if (_busy) return;
+
+            int offset;
+            if (!int.TryParse((txtS7ManualOffset.Text ?? "").Trim(), out offset) || offset < 0)
+            {
+                MessageBox.Show(this, I18n.T("偏移必须是不小于 0 的整数（十进制，如 8400）。", "Offset must be an integer >= 0."),
+                    Title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            byte[] probe; string ignoredError;
+            int length = S7SignalCodec.TryParseHexBytes(txtS7ManualHex.Text, out probe, out ignoredError)
+                ? probe.Length : 2;
+
+            SetBusy(true);
+            Task.Run(() =>
+            {
+                byte[] data; string readError;
+                bool ok = _s7Relay.TestRead(offset, length, out data, out readError);
+                SafeInvoke(() =>
+                {
+                    lblS7ManualResult.Text = ok
+                        ? I18n.T($"读取 DBB{offset}（{length} 字节）：{S7SignalCodec.FormatHex(data)}",
+                                 $"Read DBB{offset} ({length} bytes): {S7SignalCodec.FormatHex(data)}")
+                        : I18n.T($"读取失败：{readError}", $"Read failed: {readError}");
+                    AppendLog("S7 手动读 —— " + lblS7ManualResult.Text);
+                    FinishRunAndWarning(ok ? null : readError);
+                });
+            });
+        }
+
+        /// <summary>后台操作收尾：可选弹错误框 + 刷新状态 + 解除忙碌（都在 UI 线程）。</summary>
+        private void FinishRunAndWarning(string warning)
+        {
+            if (!string.IsNullOrEmpty(warning))
+                MessageBox.Show(this, warning, Title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            FinishOp();
+        }
+
+        /// <summary>
+        /// 窗体关闭/释放：复位测试页副作用——停两个定时器、恢复后台自动写入。
+        /// 【红线】_s7Relay 属于主窗体，本窗体只复位自己的"测试开关"，绝不 Dispose 服务。
+        /// 幂等：OnFormClosed 与 Disposed（harness 直接 Dispose 不会触发 FormClosed）都会调用。
+        /// </summary>
+        private void CleanupS7Test()
+        {
+            _s7HeartbeatOn = false;
+            try { _s7HeartbeatTimer?.Dispose(); } catch { }
+            _s7HeartbeatTimer = null;
+            try { _s7StateTimer?.Dispose(); } catch { }
+            _s7StateTimer = null;
+            if (_s7Relay != null)
+            {
+                try { _s7Relay.SuspendBackgroundWrite = false; } catch { }
+            }
+        }
+
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            CleanupS7Test();
+            base.OnFormClosed(e);
         }
 
         // ────────────── 相机操作（全部后台线程） ──────────────
@@ -1051,6 +1596,9 @@ namespace IrisVision.Views
         private void ApplyLanguage()
         {
             this.Text = I18n.T("开发者模式", "Developer Mode");
+            // ───── V2.18.6 分页标题 ─────
+            tabHmi.Text = I18n.T("汇川 PLC / 设备", "Inovance PLC / Devices");
+            tabS7.Text = I18n.T("西门子 PLC（MES 中转）", "Siemens PLC (MES Relay)");
             // ───── 账号管理区（V2.15.10）─────
             grpAccount.Text = I18n.T("账号管理", "Account Management");
             lblAccTip.Text = I18n.T("选中账号:", "Selected account:");
@@ -1098,6 +1646,61 @@ namespace IrisVision.Views
             btnResCamDown.Text = I18n.T("相机NG = 2", "Cam NG = 2");
             btnResCamReset.Text = I18n.T("相机复位 = 0", "Cam Reset = 0");
             grpLog.Text = I18n.T("操作日志", "Operation Log");
+
+            // ───── V2.18.6 西门子 PLC 测试页 ─────
+            grpS7Status.Text = I18n.T(
+                "S7-300 连接（与正式生产共用同一服务实例，不新建连接）",
+                "S7-300 Connection (shared with production, no new connection)");
+            btnS7Connect.Text = I18n.T("立即连接/重连", "Connect / Reconnect");
+            chkS7Suspend.Text = I18n.T(
+                "暂停后台自动写入（测试期间手发信号不被业务数据覆盖）",
+                "Pause background writes (keep test signals from being overwritten)");
+            grpS7Signals.Text = I18n.T(
+                "预置信号（指南 4.2 点表；写入值：布尔填 1/0，Result 填 1=OK/2=NG，Barcord 填条码文本）",
+                "Preset signals (guide 4.2; value: bool 1/0, Result 1=OK/2=NG, Barcord text)");
+            colS7Name.HeaderText = I18n.T("信号", "Signal");
+            colS7MesName.HeaderText = I18n.T("MES 名称", "MES name");
+            colS7Offset.HeaderText = I18n.T("DBB 偏移", "DBB offset");
+            colS7Length.HeaderText = I18n.T("长度", "Len");
+            colS7Kind.HeaderText = I18n.T("类型", "Type");
+            colS7Value.HeaderText = I18n.T("当前值（读回）", "Value (read back)");
+            colS7Input.HeaderText = I18n.T("写入值", "Write value");
+            colS7ReadBtn.HeaderText = I18n.T("读取", "Read");
+            colS7ReadBtn.Text = I18n.T("读取", "Read");
+            colS7WriteBtn.HeaderText = I18n.T("发送", "Send");
+            colS7WriteBtn.Text = I18n.T("发送", "Send");
+            btnS7ReadAll.Text = I18n.T("读取全部信号", "Read All");
+            lblS7SignalsTip.Text = I18n.T(
+                "提示：MES_heartbeat / Read_compl 由 MES 侧写，这里只读取观察，避免两边同时写打架",
+                "Note: MES_heartbeat / Read_compl are written by MES; read them here to avoid write conflicts");
+            grpS7Heartbeat.Text = I18n.T(
+                "心跳测试（持续翻转法：每秒翻转 PLC_heartbeat，MES 侧看是否同步变化）",
+                "Heartbeat test (toggle PLC_heartbeat every second; watch it change on MES)");
+            btnS7Heartbeat.Text = _s7HeartbeatOn
+                ? I18n.T("停止心跳翻转", "Stop heartbeat toggle")
+                : I18n.T("开始心跳翻转（1 秒）", "Start heartbeat toggle (1s)");
+            lblS7HeartbeatState.Text = _s7HeartbeatOn
+                ? I18n.T("当前：运行中", "Current: running")
+                : I18n.T("当前：未运行（0）", "Current: stopped (0)");
+            lblS7HeartbeatTip.Text = I18n.T(
+                "说明：开始后自动暂停后台写入，停止时清零；MES 点位地址不对时翻转会看不到变化",
+                "Note: background writes pause automatically; value is cleared on stop; no change means wrong MES address");
+            grpS7Manual.Text = I18n.T("手动地址（任意 DBB 偏移，字节按十六进制）", "Manual address (any DBB offset, hex bytes)");
+            lblS7ManualOffset.Text = I18n.T("偏移:", "Offset:");
+            lblS7ManualHex.Text = I18n.T("字节(hex):", "Bytes (hex):");
+            btnS7ManualWrite.Text = I18n.T("写 入", "Write");
+            btnS7ManualRead.Text = I18n.T("读 取", "Read");
+            lblS7ManualResult.Text = I18n.T("（尚未操作）", "(Not operated yet)");
+            grpS7Help.Text = I18n.T("联调要点（现场排查必读）", "Field notes");
+            lblS7Help.Text = I18n.T(
+                "• 布尔信号按\"首字节 0x01 + 次字节 0x00\"写（指南 4.2.2）：写成 Word=1（00 01）MES 取首字节会永远读到 False。\r\n"
+                + "• Barcord 按 S7 String 22 字节写：头[最大长度]=20、头[实际长度]、字符区 ASCII；超 18 字符会覆盖 Result（指南 4.4）。\r\n"
+                + "• Result 大端 Word：OK=1（00 01）、NG=2（00 02）；MES 点位地址按字索引(W4200→8400)还是字节偏移未实测，用本页翻转法确认。\r\n"
+                + "• MES_heartbeat / Read_compl 是 MES 写的点，只读取观察；本页写它们只用于验证地址语义，验证完请清零。",
+                "• Boolean = first byte 0x01 + second byte 0x00 (guide 4.2.2); Word=1 (00 01) makes MES read False.\r\n"
+                + "• Barcord = 22-byte S7 String: max len 20, actual len, ASCII; >18 chars overwrites Result (guide 4.4).\r\n"
+                + "• Result = big-endian Word: OK=1 (00 01), NG=2 (00 02); use the toggle test to confirm MES addressing.\r\n"
+                + "• MES_heartbeat / Read_compl are written by MES; only read them unless verifying address semantics, then clear.");
             RefreshStates(); // 状态标签按当前语言刷新（初始文案也随语言走）
         }
 

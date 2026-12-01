@@ -93,6 +93,36 @@ namespace IrisVision.Services
         private volatile bool _disposed;
         private int _writing;              // 重入令牌（Interlocked）：上一轮写入未完成则跳过本轮，防堆积
 
+        /// <summary>
+        /// 测试期间暂停后台业务写入（V2.18.6，开发者模式"西门子 PLC"测试页专用）。
+        ///
+        /// 【为什么需要】正式写线程每 HeartbeatIntervalMs 翻转一次 PLC_heartbeat、握手时改
+        /// Read_ready，测试页刚手动写进去的值下一轮就被覆盖（现场会误以为"发信号没生效"）。
+        /// 打开它后 WriteCycle 只保持连接、不写业务点位，测试页可稳定地逐个信号验证 MES 是否读到。
+        ///
+        /// 【安全边界】默认 false，只有开发者模式窗体在用户明确勾选后短时置 true，
+        /// 窗体关闭一定复位；暂停期间协调器送来的 SN/判定仍进缓存与待发送队列（不丢），
+        /// 恢复后下一轮照常发送。volatile：UI 线程写、后台写线程读。
+        /// </summary>
+        private volatile bool _suspendBackgroundWrite;
+
+        /// <summary>
+        /// 是否暂停后台业务写入（见 <see cref="_suspendBackgroundWrite"/>）。
+        /// 开发者模式测试页勾选"暂停后台自动写入"时置 true；窗体关闭务必复位为 false。
+        /// </summary>
+        public bool SuspendBackgroundWrite
+        {
+            get { return _suspendBackgroundWrite; }
+            set
+            {
+                if (_suspendBackgroundWrite == value) return;
+                _suspendBackgroundWrite = value;
+                LogHelper.Info(value
+                    ? "S7 中转：后台自动写入已暂停（开发者模式测试），DB1 业务点位保持当前值不动"
+                    : "S7 中转：后台自动写入已恢复，下一周期按缓存/队列继续写 DB1");
+            }
+        }
+
         // ── 业务缓存（只保留最新值，不排队——文档 6.3：缓存只保留最新值，避免延迟累积）──
         private string _serial = "";       // 本件 SN（空串 = 无有效 SN，写空 S7 String）
         private int _result;               // 本件判定：0=未出，1=OK，2=NG
@@ -164,6 +194,13 @@ namespace IrisVision.Services
 
         /// <summary>连接状态（供主界面状态灯/开发者模式窗体展示）。</summary>
         public bool IsConnected => _connected;
+
+        /// <summary>
+        /// 当前生效的 S7 中转配置（V2.18.6，开发者模式"西门子 PLC"测试页读它展示
+        /// IP/Rack/Slot/DB/心跳周期与各信号偏移——测试打的必须是现场真实配置地址）。
+        /// 返回内部引用（配置对象在服务生命周期内不替换），调用方只读、不得修改。
+        /// </summary>
+        public S7RelayConfig Config => _cfg;
 
         /// <summary>
         /// 待发送队列深度（V2.18.5，供状态灯/排查：正常情况下最多 1~2 件）。
@@ -642,6 +679,12 @@ namespace IrisVision.Services
             {
                 if (!EnsureConnected()) return;   // 建连失败：本轮什么都不写（退避时间未到也不写）
 
+                // ⓪ 测试暂停（V2.18.6）：开发者模式勾选"暂停后台自动写入"时只保持连接、
+                //    不碰任何业务点位（心跳/Read_ready/Barcode/Result 都保持测试页写进去的值），
+                //    否则测试页刚发的信号下一轮就被正式写线程覆盖，现场会误判"没发出去"。
+                //    暂停期间协调器送来的 SN/判定仍进缓存与队列，恢复后照常发送，不会丢件。
+                if (_suspendBackgroundWrite) return;
+
                 // ① 心跳：按 HeartbeatIntervalMs 翻转 PLC_heartbeat（文档 5.3 建议每秒一次）。
                 //    布尔按"首字节 0x01 + 次字节 0x00"写（文档 4.2.2：写 Word=1 会变 {0x00,0x01}，
                 //    首字节 0 会让 MES 永远读到 False）。
@@ -808,6 +851,12 @@ namespace IrisVision.Services
         {
             try
             {
+                // 测试暂停期间不写业务点位（V2.18.6）：否则建连瞬间就把测试页刚写的值覆盖掉。
+                if (_suspendBackgroundWrite)
+                {
+                    LogHelper.Info($"S7 中转：连接已建立，但后台自动写入处于暂停状态，跳过全量重写（DB{_cfg.DataBlock} 保持原值）");
+                    return;
+                }
                 // 取"当前该摆在 DB1 里的那一件"（V2.18.5，两处来源）：
                 //   - _readReady=true：上一件已写、正等 MES 取走 → 重写它（断线期间 DB1 可能丢了数据）；
                 //   - 否则取待发送队列的队首（已结算、还没发出去的那件）。
@@ -1079,6 +1128,129 @@ namespace IrisVision.Services
             try { _s7.ConnectClose(); } catch { }
             try { _s7.Dispose(); } catch { }
             _s7 = null;
+        }
+
+        // ────────────── 开发者模式"西门子 PLC"测试接口（V2.18.6）──────────────
+        // 【设计原则】测试页绝不 new SiemensS7Net 直连——那样测的是"另一条连接"，
+        // 与正式链路（同一实例、同一把锁、同一失败置断连/退避重连语义）不一致，测了也白测。
+        // 下面三个方法全部复用服务自己的连接与错误处理，只是把"任意偏移读写"暴露出来。
+
+        /// <summary>
+        /// 测试页【立即连接/重连】：复用 EnsureConnected 的建连逻辑（含 HSL 授权、Rack/Slot 钳位、
+        /// ConnectTimeOut），并跳过重连退避——用户手动点就应该立刻尝试一次，而不是等退避计时。
+        /// </summary>
+        /// <param name="error">失败原因（给界面直接展示，空串=成功）</param>
+        public bool EnsureConnectedForTest(out string error)
+        {
+            error = "";
+            if (_disposed) { error = "S7 中转服务已释放"; return false; }
+            if (!_cfg.Enabled) { error = "S7 中转未启用（s7Relay.enabled=false）"; return false; }
+            lock (_lock)
+            {
+                _nextConnectUtc = DateTime.UtcNow;   // 手动连接跳过指数退避
+                if (EnsureConnected()) return true;
+                error = string.IsNullOrEmpty(LastError) ? "连接失败（详见日志）" : LastError;
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// 测试页读任意偏移的字节（只读操作，不会覆盖 DB1）。
+        /// 【失败语义与正式链路一致】HSL 读失败不抛异常、只返回 OperateResult，这里转成
+        /// "断连标记 + 退避重连"（与 WriteCycle 的 catch 完全相同），绝不吞掉错误让界面误以为成功。
+        /// </summary>
+        /// <param name="offset">DB1 起始字节偏移（0 起）</param>
+        /// <param name="length">读取字节数（1~1024）</param>
+        /// <param name="data">读到的字节（失败时为 null）</param>
+        /// <param name="error">失败原因（空串=成功）</param>
+        public bool TestRead(int offset, int length, out byte[] data, out string error)
+        {
+            data = null;
+            error = "";
+            if (_disposed) { error = "S7 中转服务已释放"; return false; }
+            if (!_cfg.Enabled) { error = "S7 中转未启用（s7Relay.enabled=false）"; return false; }
+            if (length <= 0 || length > 1024) { error = "读取长度需在 1~1024 字节之间"; return false; }
+            if (!CheckRange(offset, length, "测试读取"))
+            {
+                error = $"偏移 {offset}+{length} 字节超出 DB{_cfg.DataBlock} 容量 {Db1Size} 字节";
+                return false;
+            }
+
+            lock (_lock)
+            {
+                if (_s7 == null || !_connected)
+                {
+                    // 没连接时先按正常流程建连（不重置退避，避免测试页频繁读把退避打穿）
+                    if (!EnsureConnected())
+                    {
+                        error = string.IsNullOrEmpty(LastError) ? "S7 未连接（等待重连）" : LastError;
+                        return false;
+                    }
+                }
+                try
+                {
+                    OperateResult<byte[]> r = _s7.Read(DbAddress(offset), (ushort)length);
+                    if (!r.IsSuccess)
+                        throw new Exception($"读取 DB{_cfg.DataBlock}.DBB{offset}（{length} 字节）失败：{r.Message}");
+                    data = r.Content ?? new byte[0];
+                    return true;
+                }
+                catch (Exception ex)
+                {
+                    // 与正式写入同一条失败链路：记录 → 断连标记 → 下一周期指数退避重连
+                    LastError = ex.Message;
+                    LogHelper.Warn($"S7 中转测试读取失败（将断线重连）：{ex.Message}");
+                    MarkDisconnected();
+                    error = ex.Message;
+                    return false;
+                }
+            }
+        }
+
+        /// <summary>
+        /// 测试页写任意偏移的字节（字节由 <see cref="Utils.S7SignalCodec"/> 按信号类型组装，
+        /// 保证与正式链路同一套布尔/条码/大端规则）。
+        /// 【为什么不做信号名/取值解释】这里是"通电试线"层：给什么字节就写什么字节，
+        /// 偏移/长度/码值由界面负责校验；这样现场也能用十六进制验证任意自定义点。
+        /// 失败同样置断连 + 退避，界面会看到明确的错误文本。
+        /// </summary>
+        /// <param name="offset">DB1 起始字节偏移（0 起）</param>
+        /// <param name="data">要写的字节（不能为空）</param>
+        /// <param name="error">失败原因（空串=成功）</param>
+        public bool TestWrite(int offset, byte[] data, out string error)
+        {
+            error = "";
+            if (_disposed) { error = "S7 中转服务已释放"; return false; }
+            if (!_cfg.Enabled) { error = "S7 中转未启用（s7Relay.enabled=false）"; return false; }
+            if (data == null || data.Length == 0) { error = "没有要写入的字节"; return false; }
+            // 越界防御：DB1 固定 Array[0..8431]，写出去只会让 S7 报 "Address out of range"
+            if (!CheckRange(offset, data.Length, "测试写入"))
+            {
+                error = $"偏移 {offset}+{data.Length} 字节超出 DB{_cfg.DataBlock} 容量 {Db1Size} 字节";
+                return false;
+            }
+
+            lock (_lock)
+            {
+                if (!EnsureConnected())
+                {
+                    error = string.IsNullOrEmpty(LastError) ? "S7 未连接（等待重连）" : LastError;
+                    return false;
+                }
+                try
+                {
+                    WriteBytesNoLock(offset, data, "测试写入");
+                    return true;
+                }
+                catch (Exception ex)
+                {
+                    LastError = ex.Message;
+                    LogHelper.Warn($"S7 中转测试写入失败（将断线重连）：{ex.Message}");
+                    MarkDisconnected();
+                    error = ex.Message;
+                    return false;
+                }
+            }
         }
 
         /// <summary>

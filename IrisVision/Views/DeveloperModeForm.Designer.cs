@@ -5,15 +5,25 @@ namespace IrisVision.Views
 {
     /// <summary>
     /// DeveloperModeForm 的 Visual Studio 窗体设计器分部文件（自动生成风格，可手动维护）。
-    /// 布局说明：五个 GroupBox 纵向排布——
-    ///   grpAccount（账号管理，V2.15.10 新增，最顶部）/ grpCamera（相机测试区）/
-    ///   grpScanner（扫码枪测试区）/ grpPlc（PLC 测试区）/ grpLog（日志区）。
+    ///
+    /// 布局说明（V2.18.6 起改为 TabControl 分页，日志区固定在窗底、两页共享）：
+    ///   ┌ 顶部 TabControl ─────────────────────────────────────────┐
+    ///   │ [汇川 PLC / 设备] │ [西门子 PLC（MES 中转）]              │
+    ///   ├──────────────────────────────────────────────────────────┤
+    ///   │ 页1：grpAccount（账号管理）/ grpCamera / grpScanner / grpPlc │
+    ///   │ 页2：grpS7Status / grpS7Signals / grpS7Heartbeat /          │
+    ///   │      grpS7Manual / grpS7Help                                │
+    ///   └──────────────────────────────────────────────────────────┘
+    ///   ┌ grpLog（操作日志，固定在窗底，切页不消失）────────────────┐
+    ///   └──────────────────────────────────────────────────────────┘
     /// 详细 ASCII 布局图见 DeveloperModeForm.cs 类注释，本文件负责控件外观与坐标。
     /// 控件命名遵循匈牙利前缀：cmb=ComboBox / lbl=Label / btn=Button / txt=TextBox。
     ///
     /// 【垂直居中对齐约定】PLC 区每行由按钮（高34）、文本框（高25）、标签（高19）混排，
     /// 均按"行中心线"对齐：btn 直接定位在行顶，txt 顶=行顶+4，lbl 顶=行顶+7（差值
     /// (34-25)/2≈4、(34-19)/2≈7），保证一行内各控件上下视觉居中。
+    /// 【页1 为什么 AutoScroll】保留原有五区坐标不变（老用户习惯），页高略小于内容总高时
+    /// 自然出竖向滚动条，而不是压缩控件/裁掉 PLC 区底部按钮。
     /// </summary>
     partial class DeveloperModeForm
     {
@@ -94,6 +104,42 @@ namespace IrisVision.Views
             this.lblPlcState = new System.Windows.Forms.Label();
             this.grpLog = new System.Windows.Forms.GroupBox();
             this.txtLog = new System.Windows.Forms.TextBox();
+            // ── V2.18.6 分页容器与"西门子 PLC（MES 中转）"测试页控件 ──
+            this.tabMain = new System.Windows.Forms.TabControl();
+            this.tabHmi = new System.Windows.Forms.TabPage();
+            this.tabS7 = new System.Windows.Forms.TabPage();
+            this.grpS7Status = new System.Windows.Forms.GroupBox();
+            this.lblS7State = new System.Windows.Forms.Label();
+            this.btnS7Connect = new System.Windows.Forms.Button();
+            this.chkS7Suspend = new System.Windows.Forms.CheckBox();
+            this.lblS7Config = new System.Windows.Forms.Label();
+            this.grpS7Signals = new System.Windows.Forms.GroupBox();
+            this.dgvS7Signals = new System.Windows.Forms.DataGridView();
+            this.colS7Name = new System.Windows.Forms.DataGridViewTextBoxColumn();
+            this.colS7MesName = new System.Windows.Forms.DataGridViewTextBoxColumn();
+            this.colS7Offset = new System.Windows.Forms.DataGridViewTextBoxColumn();
+            this.colS7Length = new System.Windows.Forms.DataGridViewTextBoxColumn();
+            this.colS7Kind = new System.Windows.Forms.DataGridViewTextBoxColumn();
+            this.colS7Value = new System.Windows.Forms.DataGridViewTextBoxColumn();
+            this.colS7Input = new System.Windows.Forms.DataGridViewTextBoxColumn();
+            this.colS7ReadBtn = new System.Windows.Forms.DataGridViewButtonColumn();
+            this.colS7WriteBtn = new System.Windows.Forms.DataGridViewButtonColumn();
+            this.btnS7ReadAll = new System.Windows.Forms.Button();
+            this.lblS7SignalsTip = new System.Windows.Forms.Label();
+            this.grpS7Heartbeat = new System.Windows.Forms.GroupBox();
+            this.btnS7Heartbeat = new System.Windows.Forms.Button();
+            this.lblS7HeartbeatState = new System.Windows.Forms.Label();
+            this.lblS7HeartbeatTip = new System.Windows.Forms.Label();
+            this.grpS7Manual = new System.Windows.Forms.GroupBox();
+            this.lblS7ManualOffset = new System.Windows.Forms.Label();
+            this.txtS7ManualOffset = new System.Windows.Forms.TextBox();
+            this.lblS7ManualHex = new System.Windows.Forms.Label();
+            this.txtS7ManualHex = new System.Windows.Forms.TextBox();
+            this.btnS7ManualWrite = new System.Windows.Forms.Button();
+            this.btnS7ManualRead = new System.Windows.Forms.Button();
+            this.lblS7ManualResult = new System.Windows.Forms.Label();
+            this.grpS7Help = new System.Windows.Forms.GroupBox();
+            this.lblS7Help = new System.Windows.Forms.Label();
             this.grpAccount.SuspendLayout();
             ((System.ComponentModel.ISupportInitialize)(this.dgvAccounts)).BeginInit();
             this.grpCamera.SuspendLayout();
@@ -101,6 +147,15 @@ namespace IrisVision.Views
             this.grpScanner.SuspendLayout();
             this.grpPlc.SuspendLayout();
             this.grpLog.SuspendLayout();
+            this.tabMain.SuspendLayout();
+            this.tabHmi.SuspendLayout();
+            this.tabS7.SuspendLayout();
+            this.grpS7Status.SuspendLayout();
+            this.grpS7Signals.SuspendLayout();
+            ((System.ComponentModel.ISupportInitialize)(this.dgvS7Signals)).BeginInit();
+            this.grpS7Heartbeat.SuspendLayout();
+            this.grpS7Manual.SuspendLayout();
+            this.grpS7Help.SuspendLayout();
             this.SuspendLayout();
             // 
             // grpAccount
@@ -115,7 +170,7 @@ namespace IrisVision.Views
             this.grpAccount.Controls.Add(this.dgvAccounts);
             this.grpAccount.Font = new System.Drawing.Font("微软雅黑", 10F, System.Drawing.FontStyle.Bold);
             this.grpAccount.ForeColor = System.Drawing.Color.FromArgb(((int)(((byte)(52)))), ((int)(((byte)(73)))), ((int)(((byte)(94)))));
-            this.grpAccount.Location = new System.Drawing.Point(16, 12);
+            this.grpAccount.Location = new System.Drawing.Point(8, 12);
             this.grpAccount.Name = "grpAccount";
             this.grpAccount.Size = new System.Drawing.Size(768, 156);
             this.grpAccount.TabIndex = 10;
@@ -263,7 +318,7 @@ namespace IrisVision.Views
             this.grpCamera.Controls.Add(this.lblTestImagePath);
             this.grpCamera.Font = new System.Drawing.Font("微软雅黑", 10F, System.Drawing.FontStyle.Bold);
             this.grpCamera.ForeColor = System.Drawing.Color.FromArgb(((int)(((byte)(52)))), ((int)(((byte)(73)))), ((int)(((byte)(94)))));
-            this.grpCamera.Location = new System.Drawing.Point(16, 170);
+            this.grpCamera.Location = new System.Drawing.Point(8, 170);
             this.grpCamera.Name = "grpCamera";
             this.grpCamera.Size = new System.Drawing.Size(768, 212);
             this.grpCamera.TabIndex = 0;
@@ -419,7 +474,7 @@ namespace IrisVision.Views
             this.grpScanner.Controls.Add(this.cmbScanner);
             this.grpScanner.Font = new System.Drawing.Font("微软雅黑", 10F, System.Drawing.FontStyle.Bold);
             this.grpScanner.ForeColor = System.Drawing.Color.FromArgb(((int)(((byte)(52)))), ((int)(((byte)(73)))), ((int)(((byte)(94)))));
-            this.grpScanner.Location = new System.Drawing.Point(16, 383);
+            this.grpScanner.Location = new System.Drawing.Point(8, 383);
             this.grpScanner.Name = "grpScanner";
             this.grpScanner.Size = new System.Drawing.Size(768, 128);
             this.grpScanner.TabIndex = 2;
@@ -518,7 +573,7 @@ namespace IrisVision.Views
             this.grpPlc.Controls.Add(this.lblPlcState);
             this.grpPlc.Font = new System.Drawing.Font("微软雅黑", 10F, System.Drawing.FontStyle.Bold);
             this.grpPlc.ForeColor = System.Drawing.Color.FromArgb(((int)(((byte)(52)))), ((int)(((byte)(73)))), ((int)(((byte)(94)))));
-            this.grpPlc.Location = new System.Drawing.Point(16, 512);
+            this.grpPlc.Location = new System.Drawing.Point(8, 512);
             this.grpPlc.Name = "grpPlc";
             this.grpPlc.Size = new System.Drawing.Size(768, 320);
             this.grpPlc.TabIndex = 1;
@@ -823,9 +878,11 @@ namespace IrisVision.Views
             this.grpLog.Controls.Add(this.txtLog);
             this.grpLog.Font = new System.Drawing.Font("微软雅黑", 10F, System.Drawing.FontStyle.Bold);
             this.grpLog.ForeColor = System.Drawing.Color.FromArgb(((int)(((byte)(52)))), ((int)(((byte)(73)))), ((int)(((byte)(94)))));
-            this.grpLog.Location = new System.Drawing.Point(16, 832);
+            this.grpLog.Anchor = ((System.Windows.Forms.AnchorStyles)(((System.Windows.Forms.AnchorStyles.Bottom | System.Windows.Forms.AnchorStyles.Left)
+            | System.Windows.Forms.AnchorStyles.Right)));
+            this.grpLog.Location = new System.Drawing.Point(16, 846);
             this.grpLog.Name = "grpLog";
-            this.grpLog.Size = new System.Drawing.Size(768, 160);
+            this.grpLog.Size = new System.Drawing.Size(788, 144);
             this.grpLog.TabIndex = 2;
             this.grpLog.TabStop = false;
             this.grpLog.Text = "操作日志";
@@ -839,19 +896,423 @@ namespace IrisVision.Views
             this.txtLog.Name = "txtLog";
             this.txtLog.ReadOnly = true;
             this.txtLog.ScrollBars = System.Windows.Forms.ScrollBars.Vertical;
-            this.txtLog.Size = new System.Drawing.Size(736, 116);
+            this.txtLog.Size = new System.Drawing.Size(756, 100);
             this.txtLog.TabIndex = 0;
+            // 
+            // tabMain
+            // 
+            this.tabMain.Controls.Add(this.tabHmi);
+            this.tabMain.Controls.Add(this.tabS7);
+            this.tabMain.Font = new System.Drawing.Font("微软雅黑", 10F);
+            this.tabMain.Location = new System.Drawing.Point(12, 10);
+            this.tabMain.Name = "tabMain";
+            this.tabMain.SelectedIndex = 0;
+            this.tabMain.Size = new System.Drawing.Size(796, 828);
+            this.tabMain.TabIndex = 0;
+            // 
+            // tabHmi（页1：原有的账号/相机/扫码枪/汇川 PLC 测试，坐标保持原值）
+            // 
+            this.tabHmi.AutoScroll = true;
+            this.tabHmi.Controls.Add(this.grpAccount);
+            this.tabHmi.Controls.Add(this.grpCamera);
+            this.tabHmi.Controls.Add(this.grpScanner);
+            this.tabHmi.Controls.Add(this.grpPlc);
+            this.tabHmi.Location = new System.Drawing.Point(4, 30);
+            this.tabHmi.Name = "tabHmi";
+            this.tabHmi.Padding = new System.Windows.Forms.Padding(3);
+            this.tabHmi.Size = new System.Drawing.Size(788, 794);
+            this.tabHmi.TabIndex = 0;
+            this.tabHmi.Text = "汇川 PLC / 设备";
+            this.tabHmi.UseVisualStyleBackColor = true;
+            // 
+            // tabS7（页2：西门子 S7-300 / MES 中转测试，V2.18.6）
+            // 
+            this.tabS7.Controls.Add(this.grpS7Status);
+            this.tabS7.Controls.Add(this.grpS7Signals);
+            this.tabS7.Controls.Add(this.grpS7Heartbeat);
+            this.tabS7.Controls.Add(this.grpS7Manual);
+            this.tabS7.Controls.Add(this.grpS7Help);
+            this.tabS7.Location = new System.Drawing.Point(4, 30);
+            this.tabS7.Name = "tabS7";
+            this.tabS7.Padding = new System.Windows.Forms.Padding(3);
+            this.tabS7.Size = new System.Drawing.Size(788, 794);
+            this.tabS7.TabIndex = 1;
+            this.tabS7.Text = "西门子 PLC（MES 中转）";
+            this.tabS7.UseVisualStyleBackColor = true;
+            // 
+            // grpS7Status（连接状态 + 配置摘要 + 暂停开关）
+            // 
+            this.grpS7Status.Controls.Add(this.lblS7State);
+            this.grpS7Status.Controls.Add(this.btnS7Connect);
+            this.grpS7Status.Controls.Add(this.chkS7Suspend);
+            this.grpS7Status.Controls.Add(this.lblS7Config);
+            this.grpS7Status.Font = new System.Drawing.Font("微软雅黑", 10F, System.Drawing.FontStyle.Bold);
+            this.grpS7Status.ForeColor = System.Drawing.Color.FromArgb(((int)(((byte)(52)))), ((int)(((byte)(73)))), ((int)(((byte)(94)))));
+            this.grpS7Status.Location = new System.Drawing.Point(8, 10);
+            this.grpS7Status.Name = "grpS7Status";
+            this.grpS7Status.Size = new System.Drawing.Size(768, 96);
+            this.grpS7Status.TabIndex = 0;
+            this.grpS7Status.TabStop = false;
+            this.grpS7Status.Text = "S7-300 连接（与正式生产共用同一服务实例，不新建连接）";
+            // 
+            // lblS7State（V2.18.6 修订：放在 GroupBox 标题行右侧，避免与下方按钮重叠）
+            // 
+            this.lblS7State.AutoSize = true;
+            this.lblS7State.Font = new System.Drawing.Font("微软雅黑", 9.5F);
+            this.lblS7State.ForeColor = System.Drawing.Color.Red;
+            this.lblS7State.Location = new System.Drawing.Point(430, 4);
+            this.lblS7State.Name = "lblS7State";
+            this.lblS7State.Size = new System.Drawing.Size(49, 19);
+            this.lblS7State.TabIndex = 0;
+            this.lblS7State.Text = "○ 断连";
+            // 
+            // btnS7Connect
+            // 
+            this.btnS7Connect.FlatAppearance.BorderSize = 0;
+            this.btnS7Connect.FlatStyle = System.Windows.Forms.FlatStyle.Flat;
+            this.btnS7Connect.Font = new System.Drawing.Font("微软雅黑", 10F);
+            this.btnS7Connect.ForeColor = System.Drawing.Color.FromArgb(((int)(((byte)(52)))), ((int)(((byte)(152)))), ((int)(((byte)(219)))));
+            this.btnS7Connect.Location = new System.Drawing.Point(16, 28);
+            this.btnS7Connect.Name = "btnS7Connect";
+            this.btnS7Connect.Size = new System.Drawing.Size(130, 34);
+            this.btnS7Connect.TabIndex = 1;
+            this.btnS7Connect.Text = "立即连接/重连";
+            this.btnS7Connect.UseVisualStyleBackColor = true;
+            this.btnS7Connect.Click += new System.EventHandler(this.BtnS7Connect_Click);
+            // 
+            // chkS7Suspend
+            // 
+            this.chkS7Suspend.Font = new System.Drawing.Font("微软雅黑", 9.5F);
+            this.chkS7Suspend.ForeColor = System.Drawing.Color.FromArgb(((int)(((byte)(52)))), ((int)(((byte)(73)))), ((int)(((byte)(94)))));
+            this.chkS7Suspend.Location = new System.Drawing.Point(170, 33);
+            this.chkS7Suspend.Name = "chkS7Suspend";
+            this.chkS7Suspend.Size = new System.Drawing.Size(450, 26);
+            this.chkS7Suspend.TabIndex = 2;
+            this.chkS7Suspend.Text = "暂停后台自动写入（测试期间手发信号不被业务数据覆盖）";
+            this.chkS7Suspend.UseVisualStyleBackColor = true;
+            this.chkS7Suspend.CheckedChanged += new System.EventHandler(this.ChkS7Suspend_CheckedChanged);
+            // 
+            // lblS7Config
+            // 
+            this.lblS7Config.AutoEllipsis = true;
+            this.lblS7Config.Font = new System.Drawing.Font("微软雅黑", 9F);
+            this.lblS7Config.ForeColor = System.Drawing.Color.FromArgb(((int)(((byte)(120)))), ((int)(((byte)(120)))), ((int)(((byte)(120)))));
+            this.lblS7Config.Location = new System.Drawing.Point(16, 66);
+            this.lblS7Config.Name = "lblS7Config";
+            this.lblS7Config.Size = new System.Drawing.Size(736, 20);
+            this.lblS7Config.TabIndex = 3;
+            this.lblS7Config.Text = "（配置读取中…）";
+            // 
+            // grpS7Signals（预置信号表：6 个信号 + 任意信号读写）
+            // 
+            this.grpS7Signals.Controls.Add(this.dgvS7Signals);
+            this.grpS7Signals.Controls.Add(this.btnS7ReadAll);
+            this.grpS7Signals.Controls.Add(this.lblS7SignalsTip);
+            this.grpS7Signals.Font = new System.Drawing.Font("微软雅黑", 10F, System.Drawing.FontStyle.Bold);
+            this.grpS7Signals.ForeColor = System.Drawing.Color.FromArgb(((int)(((byte)(52)))), ((int)(((byte)(73)))), ((int)(((byte)(94)))));
+            this.grpS7Signals.Location = new System.Drawing.Point(8, 112);
+            this.grpS7Signals.Name = "grpS7Signals";
+            this.grpS7Signals.Size = new System.Drawing.Size(768, 296);
+            this.grpS7Signals.TabIndex = 1;
+            this.grpS7Signals.TabStop = false;
+            this.grpS7Signals.Text = "预置信号（指南 4.2 点表；写入值：布尔填 1/0，Result 填 1=OK/2=NG，Barcord 填条码文本）";
+            // 
+            // dgvS7Signals
+            // 
+            this.dgvS7Signals.AllowUserToAddRows = false;
+            this.dgvS7Signals.AllowUserToDeleteRows = false;
+            this.dgvS7Signals.AllowUserToResizeRows = false;
+            this.dgvS7Signals.BackgroundColor = System.Drawing.Color.White;
+            this.dgvS7Signals.CellBorderStyle = System.Windows.Forms.DataGridViewCellBorderStyle.SingleHorizontal;
+            this.dgvS7Signals.ColumnHeadersHeightSizeMode = System.Windows.Forms.DataGridViewColumnHeadersHeightSizeMode.AutoSize;
+            this.dgvS7Signals.Columns.AddRange(new System.Windows.Forms.DataGridViewColumn[] {
+            this.colS7Name,
+            this.colS7MesName,
+            this.colS7Offset,
+            this.colS7Length,
+            this.colS7Kind,
+            this.colS7Value,
+            this.colS7Input,
+            this.colS7ReadBtn,
+            this.colS7WriteBtn});
+            this.dgvS7Signals.GridColor = System.Drawing.Color.FromArgb(((int)(((byte)(200)))), ((int)(((byte)(210)))), ((int)(((byte)(225)))));
+            this.dgvS7Signals.Location = new System.Drawing.Point(16, 28);
+            this.dgvS7Signals.MultiSelect = false;
+            this.dgvS7Signals.Name = "dgvS7Signals";
+            this.dgvS7Signals.RowHeadersVisible = false;
+            this.dgvS7Signals.RowTemplate.Height = 26;
+            this.dgvS7Signals.SelectionMode = System.Windows.Forms.DataGridViewSelectionMode.FullRowSelect;
+            this.dgvS7Signals.Size = new System.Drawing.Size(736, 222);
+            this.dgvS7Signals.TabIndex = 0;
+            this.dgvS7Signals.CellContentClick += new System.Windows.Forms.DataGridViewCellEventHandler(this.DgvS7Signals_CellContentClick);
+            // 
+            // colS7Name
+            // 
+            this.colS7Name.HeaderText = "信号";
+            this.colS7Name.Name = "colS7Name";
+            this.colS7Name.ReadOnly = true;
+            this.colS7Name.Width = 110;
+            // 
+            // colS7MesName
+            // 
+            this.colS7MesName.HeaderText = "MES 名称";
+            this.colS7MesName.Name = "colS7MesName";
+            this.colS7MesName.ReadOnly = true;
+            this.colS7MesName.Width = 91;
+            // 
+            // colS7Offset
+            // 
+            this.colS7Offset.HeaderText = "DBB 偏移";
+            this.colS7Offset.Name = "colS7Offset";
+            this.colS7Offset.ReadOnly = true;
+            this.colS7Offset.Width = 66;
+            // 
+            // colS7Length
+            // 
+            this.colS7Length.HeaderText = "长度";
+            this.colS7Length.Name = "colS7Length";
+            this.colS7Length.ReadOnly = true;
+            this.colS7Length.Width = 42;
+            // 
+            // colS7Kind
+            // 
+            this.colS7Kind.HeaderText = "类型";
+            this.colS7Kind.Name = "colS7Kind";
+            this.colS7Kind.ReadOnly = true;
+            this.colS7Kind.Width = 76;
+            // 
+            // colS7Value
+            // 
+            this.colS7Value.HeaderText = "当前值（读回）";
+            this.colS7Value.Name = "colS7Value";
+            this.colS7Value.ReadOnly = true;
+            this.colS7Value.Width = 165;
+            // 
+            // colS7Input
+            // 
+            this.colS7Input.HeaderText = "写入值";
+            this.colS7Input.Name = "colS7Input";
+            this.colS7Input.Width = 90;
+            // 
+            // colS7ReadBtn
+            // 
+            this.colS7ReadBtn.HeaderText = "读取";
+            this.colS7ReadBtn.Name = "colS7ReadBtn";
+            this.colS7ReadBtn.Text = "读取";
+            this.colS7ReadBtn.UseColumnTextForButtonValue = true;
+            this.colS7ReadBtn.Width = 46;
+            // 
+            // colS7WriteBtn
+            // 
+            this.colS7WriteBtn.HeaderText = "发送";
+            this.colS7WriteBtn.Name = "colS7WriteBtn";
+            this.colS7WriteBtn.Text = "发送";
+            this.colS7WriteBtn.UseColumnTextForButtonValue = true;
+            this.colS7WriteBtn.Width = 44;
+            // 
+            // btnS7ReadAll
+            // 
+            this.btnS7ReadAll.FlatAppearance.BorderSize = 0;
+            this.btnS7ReadAll.FlatStyle = System.Windows.Forms.FlatStyle.Flat;
+            this.btnS7ReadAll.Font = new System.Drawing.Font("微软雅黑", 10F);
+            this.btnS7ReadAll.ForeColor = System.Drawing.Color.FromArgb(((int)(((byte)(52)))), ((int)(((byte)(152)))), ((int)(((byte)(219)))));
+            this.btnS7ReadAll.Location = new System.Drawing.Point(16, 256);
+            this.btnS7ReadAll.Name = "btnS7ReadAll";
+            this.btnS7ReadAll.Size = new System.Drawing.Size(130, 30);
+            this.btnS7ReadAll.TabIndex = 1;
+            this.btnS7ReadAll.Text = "读取全部信号";
+            this.btnS7ReadAll.UseVisualStyleBackColor = true;
+            this.btnS7ReadAll.Click += new System.EventHandler(this.BtnS7ReadAll_Click);
+            // 
+            // lblS7SignalsTip
+            // 
+            this.lblS7SignalsTip.AutoSize = true;
+            this.lblS7SignalsTip.Font = new System.Drawing.Font("微软雅黑", 9F);
+            this.lblS7SignalsTip.ForeColor = System.Drawing.Color.FromArgb(((int)(((byte)(150)))), ((int)(((byte)(150)))), ((int)(((byte)(150)))));
+            this.lblS7SignalsTip.Location = new System.Drawing.Point(156, 263);
+            this.lblS7SignalsTip.Name = "lblS7SignalsTip";
+            this.lblS7SignalsTip.Size = new System.Drawing.Size(560, 17);
+            this.lblS7SignalsTip.TabIndex = 2;
+            this.lblS7SignalsTip.Text = "提示：MES_heartbeat / Read_compl 由 MES 侧写，这里只读取观察，避免两边同时写打架";
+            // 
+            // grpS7Heartbeat（持续翻转法，指南 8.2.3）
+            // 
+            this.grpS7Heartbeat.Controls.Add(this.btnS7Heartbeat);
+            this.grpS7Heartbeat.Controls.Add(this.lblS7HeartbeatState);
+            this.grpS7Heartbeat.Controls.Add(this.lblS7HeartbeatTip);
+            this.grpS7Heartbeat.Font = new System.Drawing.Font("微软雅黑", 10F, System.Drawing.FontStyle.Bold);
+            this.grpS7Heartbeat.ForeColor = System.Drawing.Color.FromArgb(((int)(((byte)(52)))), ((int)(((byte)(73)))), ((int)(((byte)(94)))));
+            this.grpS7Heartbeat.Location = new System.Drawing.Point(8, 414);
+            this.grpS7Heartbeat.Name = "grpS7Heartbeat";
+            this.grpS7Heartbeat.Size = new System.Drawing.Size(768, 84);
+            this.grpS7Heartbeat.TabIndex = 2;
+            this.grpS7Heartbeat.TabStop = false;
+            this.grpS7Heartbeat.Text = "心跳测试（持续翻转法：每秒翻转 PLC_heartbeat，MES 侧看是否同步变化）";
+            // 
+            // btnS7Heartbeat
+            // 
+            this.btnS7Heartbeat.BackColor = System.Drawing.Color.FromArgb(((int)(((byte)(52)))), ((int)(((byte)(152)))), ((int)(((byte)(219)))));
+            this.btnS7Heartbeat.FlatAppearance.BorderSize = 0;
+            this.btnS7Heartbeat.FlatStyle = System.Windows.Forms.FlatStyle.Flat;
+            this.btnS7Heartbeat.Font = new System.Drawing.Font("微软雅黑", 10F);
+            this.btnS7Heartbeat.ForeColor = System.Drawing.Color.White;
+            this.btnS7Heartbeat.Location = new System.Drawing.Point(16, 28);
+            this.btnS7Heartbeat.Name = "btnS7Heartbeat";
+            this.btnS7Heartbeat.Size = new System.Drawing.Size(220, 34);
+            this.btnS7Heartbeat.TabIndex = 0;
+            this.btnS7Heartbeat.Text = "开始心跳翻转（1 秒）";
+            this.btnS7Heartbeat.UseVisualStyleBackColor = false;
+            this.btnS7Heartbeat.Click += new System.EventHandler(this.BtnS7Heartbeat_Click);
+            // 
+            // lblS7HeartbeatState
+            // 
+            this.lblS7HeartbeatState.AutoSize = true;
+            this.lblS7HeartbeatState.Font = new System.Drawing.Font("微软雅黑", 10F);
+            this.lblS7HeartbeatState.ForeColor = System.Drawing.Color.Gray;
+            this.lblS7HeartbeatState.Location = new System.Drawing.Point(252, 36);
+            this.lblS7HeartbeatState.Name = "lblS7HeartbeatState";
+            this.lblS7HeartbeatState.Size = new System.Drawing.Size(121, 20);
+            this.lblS7HeartbeatState.TabIndex = 1;
+            this.lblS7HeartbeatState.Text = "当前：未运行（0）";
+            // 
+            // lblS7HeartbeatTip
+            // 
+            this.lblS7HeartbeatTip.AutoSize = true;
+            this.lblS7HeartbeatTip.Font = new System.Drawing.Font("微软雅黑", 9F);
+            this.lblS7HeartbeatTip.ForeColor = System.Drawing.Color.FromArgb(((int)(((byte)(150)))), ((int)(((byte)(150)))), ((int)(((byte)(150)))));
+            this.lblS7HeartbeatTip.Location = new System.Drawing.Point(252, 60);
+            this.lblS7HeartbeatTip.Name = "lblS7HeartbeatTip";
+            this.lblS7HeartbeatTip.Size = new System.Drawing.Size(460, 17);
+            this.lblS7HeartbeatTip.TabIndex = 2;
+            this.lblS7HeartbeatTip.Text = "说明：开始后自动暂停后台写入，停止时清零；MES 点位地址不对时翻转会看不到变化";
+            // 
+            // grpS7Manual（任意偏移写任意字节：验证地址语义/自定义点）
+            // 
+            this.grpS7Manual.Controls.Add(this.lblS7ManualOffset);
+            this.grpS7Manual.Controls.Add(this.txtS7ManualOffset);
+            this.grpS7Manual.Controls.Add(this.lblS7ManualHex);
+            this.grpS7Manual.Controls.Add(this.txtS7ManualHex);
+            this.grpS7Manual.Controls.Add(this.btnS7ManualWrite);
+            this.grpS7Manual.Controls.Add(this.btnS7ManualRead);
+            this.grpS7Manual.Controls.Add(this.lblS7ManualResult);
+            this.grpS7Manual.Font = new System.Drawing.Font("微软雅黑", 10F, System.Drawing.FontStyle.Bold);
+            this.grpS7Manual.ForeColor = System.Drawing.Color.FromArgb(((int)(((byte)(52)))), ((int)(((byte)(73)))), ((int)(((byte)(94)))));
+            this.grpS7Manual.Location = new System.Drawing.Point(8, 504);
+            this.grpS7Manual.Name = "grpS7Manual";
+            this.grpS7Manual.Size = new System.Drawing.Size(768, 116);
+            this.grpS7Manual.TabIndex = 3;
+            this.grpS7Manual.TabStop = false;
+            this.grpS7Manual.Text = "手动地址（任意 DBB 偏移，字节按十六进制）";
+            // 
+            // lblS7ManualOffset
+            // 
+            this.lblS7ManualOffset.AutoSize = true;
+            this.lblS7ManualOffset.Font = new System.Drawing.Font("微软雅黑", 10F);
+            this.lblS7ManualOffset.ForeColor = System.Drawing.Color.FromArgb(((int)(((byte)(52)))), ((int)(((byte)(73)))), ((int)(((byte)(94)))));
+            this.lblS7ManualOffset.Location = new System.Drawing.Point(16, 34);
+            this.lblS7ManualOffset.Name = "lblS7ManualOffset";
+            this.lblS7ManualOffset.Size = new System.Drawing.Size(40, 20);
+            this.lblS7ManualOffset.TabIndex = 0;
+            this.lblS7ManualOffset.Text = "偏移:";
+            // 
+            // txtS7ManualOffset
+            // 
+            this.txtS7ManualOffset.Font = new System.Drawing.Font("微软雅黑", 10F);
+            this.txtS7ManualOffset.Location = new System.Drawing.Point(62, 31);
+            this.txtS7ManualOffset.Name = "txtS7ManualOffset";
+            this.txtS7ManualOffset.Size = new System.Drawing.Size(80, 25);
+            this.txtS7ManualOffset.TabIndex = 1;
+            this.txtS7ManualOffset.Text = "8400";
+            // 
+            // lblS7ManualHex
+            // 
+            this.lblS7ManualHex.AutoSize = true;
+            this.lblS7ManualHex.Font = new System.Drawing.Font("微软雅黑", 10F);
+            this.lblS7ManualHex.ForeColor = System.Drawing.Color.FromArgb(((int)(((byte)(52)))), ((int)(((byte)(73)))), ((int)(((byte)(94)))));
+            this.lblS7ManualHex.Location = new System.Drawing.Point(156, 34);
+            this.lblS7ManualHex.Name = "lblS7ManualHex";
+            this.lblS7ManualHex.Size = new System.Drawing.Size(75, 20);
+            this.lblS7ManualHex.TabIndex = 2;
+            this.lblS7ManualHex.Text = "字节(hex):";
+            // 
+            // txtS7ManualHex
+            // 
+            this.txtS7ManualHex.Font = new System.Drawing.Font("微软雅黑", 10F);
+            this.txtS7ManualHex.Location = new System.Drawing.Point(238, 31);
+            this.txtS7ManualHex.Name = "txtS7ManualHex";
+            this.txtS7ManualHex.Size = new System.Drawing.Size(240, 25);
+            this.txtS7ManualHex.TabIndex = 3;
+            this.txtS7ManualHex.Text = "01 00";
+            // 
+            // btnS7ManualWrite
+            // 
+            this.btnS7ManualWrite.BackColor = System.Drawing.Color.FromArgb(((int)(((byte)(52)))), ((int)(((byte)(152)))), ((int)(((byte)(219)))));
+            this.btnS7ManualWrite.FlatAppearance.BorderSize = 0;
+            this.btnS7ManualWrite.FlatStyle = System.Windows.Forms.FlatStyle.Flat;
+            this.btnS7ManualWrite.Font = new System.Drawing.Font("微软雅黑", 10F);
+            this.btnS7ManualWrite.ForeColor = System.Drawing.Color.White;
+            this.btnS7ManualWrite.Location = new System.Drawing.Point(494, 26);
+            this.btnS7ManualWrite.Name = "btnS7ManualWrite";
+            this.btnS7ManualWrite.Size = new System.Drawing.Size(84, 34);
+            this.btnS7ManualWrite.TabIndex = 4;
+            this.btnS7ManualWrite.Text = "写 入";
+            this.btnS7ManualWrite.UseVisualStyleBackColor = false;
+            this.btnS7ManualWrite.Click += new System.EventHandler(this.BtnS7ManualWrite_Click);
+            // 
+            // btnS7ManualRead
+            // 
+            this.btnS7ManualRead.FlatAppearance.BorderSize = 0;
+            this.btnS7ManualRead.FlatStyle = System.Windows.Forms.FlatStyle.Flat;
+            this.btnS7ManualRead.Font = new System.Drawing.Font("微软雅黑", 10F);
+            this.btnS7ManualRead.ForeColor = System.Drawing.Color.FromArgb(((int)(((byte)(52)))), ((int)(((byte)(152)))), ((int)(((byte)(219)))));
+            this.btnS7ManualRead.Location = new System.Drawing.Point(586, 26);
+            this.btnS7ManualRead.Name = "btnS7ManualRead";
+            this.btnS7ManualRead.Size = new System.Drawing.Size(84, 34);
+            this.btnS7ManualRead.TabIndex = 5;
+            this.btnS7ManualRead.Text = "读 取";
+            this.btnS7ManualRead.UseVisualStyleBackColor = true;
+            this.btnS7ManualRead.Click += new System.EventHandler(this.BtnS7ManualRead_Click);
+            // 
+            // lblS7ManualResult
+            // 
+            this.lblS7ManualResult.AutoEllipsis = true;
+            this.lblS7ManualResult.Font = new System.Drawing.Font("微软雅黑", 9F);
+            this.lblS7ManualResult.ForeColor = System.Drawing.Color.Gray;
+            this.lblS7ManualResult.Location = new System.Drawing.Point(16, 72);
+            this.lblS7ManualResult.Name = "lblS7ManualResult";
+            this.lblS7ManualResult.Size = new System.Drawing.Size(736, 32);
+            this.lblS7ManualResult.TabIndex = 6;
+            this.lblS7ManualResult.Text = "（尚未操作）";
+            // 
+            // grpS7Help（联调说明：把现场最容易踩的规则写在界面上）
+            // 
+            this.grpS7Help.Controls.Add(this.lblS7Help);
+            this.grpS7Help.Font = new System.Drawing.Font("微软雅黑", 10F, System.Drawing.FontStyle.Bold);
+            this.grpS7Help.ForeColor = System.Drawing.Color.FromArgb(((int)(((byte)(52)))), ((int)(((byte)(73)))), ((int)(((byte)(94)))));
+            this.grpS7Help.Location = new System.Drawing.Point(8, 626);
+            this.grpS7Help.Name = "grpS7Help";
+            this.grpS7Help.Size = new System.Drawing.Size(768, 130);
+            this.grpS7Help.TabIndex = 4;
+            this.grpS7Help.TabStop = false;
+            this.grpS7Help.Text = "联调要点（现场排查必读）";
+            // 
+            // lblS7Help
+            // 
+            this.lblS7Help.Font = new System.Drawing.Font("微软雅黑", 9F);
+            this.lblS7Help.ForeColor = System.Drawing.Color.FromArgb(((int)(((byte)(100)))), ((int)(((byte)(100)))), ((int)(((byte)(100)))));
+            this.lblS7Help.Location = new System.Drawing.Point(16, 26);
+            this.lblS7Help.Name = "lblS7Help";
+            this.lblS7Help.Size = new System.Drawing.Size(736, 96);
+            this.lblS7Help.TabIndex = 0;
+            this.lblS7Help.Text = "• 布尔信号按\"首字节 0x01 + 次字节 0x00\"写（指南 4.2.2）：写成 Word=1（00 01）MES 取首字节会永远读到 False。\r\n• Barcord 按 S7 String 22 字节写：头[最大长度]=20、头[实际长度]、字符区 ASCII；超 18 字符会覆盖 Result（指南 4.4）。\r\n• Result 大端 Word：OK=1（00 01）、NG=2（00 02）；MES 点位地址按字索引(W4200→8400)还是字节偏移未实测，用本页翻转法确认。\r\n• MES_heartbeat / Read_compl 是 MES 写的点，只读取观察；本页写它们只用于验证地址语义，验证完请清零。";
             // 
             // DeveloperModeForm
             // 
             this.AutoScaleDimensions = new System.Drawing.SizeF(8F, 19F);
             this.AutoScaleMode = System.Windows.Forms.AutoScaleMode.Font;
-            this.ClientSize = new System.Drawing.Size(800, 990);
-            this.Controls.Add(this.grpAccount);
+            this.ClientSize = new System.Drawing.Size(820, 1000);
+            this.Controls.Add(this.tabMain);
             this.Controls.Add(this.grpLog);
-            this.Controls.Add(this.grpPlc);
-            this.Controls.Add(this.grpScanner);
-            this.Controls.Add(this.grpCamera);
             this.Font = new System.Drawing.Font("微软雅黑", 10F);
             this.FormBorderStyle = System.Windows.Forms.FormBorderStyle.FixedDialog;
             this.MaximizeBox = false;
@@ -871,6 +1332,19 @@ namespace IrisVision.Views
             this.grpPlc.PerformLayout();
             this.grpLog.ResumeLayout(false);
             this.grpLog.PerformLayout();
+            this.tabS7.ResumeLayout(false);
+            this.grpS7Status.ResumeLayout(false);
+            this.grpS7Status.PerformLayout();
+            this.grpS7Signals.ResumeLayout(false);
+            this.grpS7Signals.PerformLayout();
+            ((System.ComponentModel.ISupportInitialize)(this.dgvS7Signals)).EndInit();
+            this.grpS7Heartbeat.ResumeLayout(false);
+            this.grpS7Heartbeat.PerformLayout();
+            this.grpS7Manual.ResumeLayout(false);
+            this.grpS7Manual.PerformLayout();
+            this.grpS7Help.ResumeLayout(false);
+            this.tabHmi.ResumeLayout(false);
+            this.tabMain.ResumeLayout(false);
             this.ResumeLayout(false);
 
         }
@@ -937,5 +1411,42 @@ namespace IrisVision.Views
         private TextBox txtLog;
         private PictureBox picTestShot;
         private Label lblTestImagePath;
+
+        // ── V2.18.6 分页 + 西门子 PLC（S7-300 / MES 中转）测试页 ──
+        private TabControl tabMain;
+        private TabPage tabHmi;
+        private TabPage tabS7;
+        private GroupBox grpS7Status;
+        private Label lblS7State;
+        private Button btnS7Connect;
+        private CheckBox chkS7Suspend;
+        private Label lblS7Config;
+        private GroupBox grpS7Signals;
+        private DataGridView dgvS7Signals;
+        private DataGridViewTextBoxColumn colS7Name;
+        private DataGridViewTextBoxColumn colS7MesName;
+        private DataGridViewTextBoxColumn colS7Offset;
+        private DataGridViewTextBoxColumn colS7Length;
+        private DataGridViewTextBoxColumn colS7Kind;
+        private DataGridViewTextBoxColumn colS7Value;
+        private DataGridViewTextBoxColumn colS7Input;
+        private DataGridViewButtonColumn colS7ReadBtn;
+        private DataGridViewButtonColumn colS7WriteBtn;
+        private Button btnS7ReadAll;
+        private Label lblS7SignalsTip;
+        private GroupBox grpS7Heartbeat;
+        private Button btnS7Heartbeat;
+        private Label lblS7HeartbeatState;
+        private Label lblS7HeartbeatTip;
+        private GroupBox grpS7Manual;
+        private Label lblS7ManualOffset;
+        private TextBox txtS7ManualOffset;
+        private Label lblS7ManualHex;
+        private TextBox txtS7ManualHex;
+        private Button btnS7ManualWrite;
+        private Button btnS7ManualRead;
+        private Label lblS7ManualResult;
+        private GroupBox grpS7Help;
+        private Label lblS7Help;
     }
 }
