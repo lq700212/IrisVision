@@ -6,11 +6,11 @@
 它派两台基恩士相机切程序开拍，每张图一个 OK/NG 徽标落进大屏窗口矩阵，
 判定立刻写回 PLC 放行，图片按 SN 全量归档。**
 
-![version](https://img.shields.io/badge/version-V2.18.8-blue)
+![version](https://img.shields.io/badge/version-V2.18.9-blue)
 ![framework](https://img.shields.io/badge/-.NET%20Framework%204.7.2%20WinForms-5C2D91?logo=dotnet)
 ![language](https://img.shields.io/badge/language-C%23%207.3-239120?logo=csharp)
 ![platform](https://img.shields.io/badge/platform-Windows-0078D6?logo=windows)
-![tests](https://img.shields.io/badge/tests-816%20regression%20%2B%20129%20UI-passing)
+![tests](https://img.shields.io/badge/tests-948%20regression%20%2B%20133%20UI-passing)
 
 软件中文名**光阑视界**、英文名 **IrisVision**（V2.16.9 起工程名 / exe 文件名 /
 命名空间统一为 IrisVision；此前叫 CommandCenter，项目未上线不兼容旧名）。
@@ -323,15 +323,16 @@ modelStationPrograms:
 | `mesHeartbeatBit` | 1 | MES_heartbit（MES `D4200.1`）——**只读**，MES 写 |
 | `readReadyBit` | 2 | READY（MES `D4200.2`） |
 | `readCompleteBit` | 3 | COMPLETE（MES `D4200.3`）——**只读**，MES 写 |
-| `barcodeOffset` | 4204 | BARCODE（`D4204`，**BYTE[18] 纯 ASCII、无 S7 String 头**，占 `DBB4204~4221`） |
+| `barcodeOffset` | 4204 | BARCODE（`D4204`，**S7 `String[18]`**，**2 字节头 + 18 字符 = 20 字节**，占 `DBB4204~4223`） |
 | `resultOffset` | 4224 | RESULT（**V2.18.8 客户确认后移到 `D4224`**，REAL 4 字节大端：OK=1.0 / NG=2.0 / 未出=0.0；原 4214 与条码区重叠） |
-| `barcodeMaxChars` | 18 | 条码写入字节数 = MES 点表 `BYTE[18]`（纯 ASCII 一字符一字节）；定长写、不足补 0、超长截断并记 WARN。`barcodeOffset + barcodeMaxChars` 必须 ≤ `resultOffset`（配置窗有重叠校验） |
+| `barcodeMaxChars` | 18 | 条码**字符容量** = MES 点表 `String[18]` 的 N（纯 ASCII 一字符一字节）；实际写入 = `2 + N = 20` 字节，`[0]=maxLen(N)`、`[1]=actLen(实际长度)`、`[2..]` 字符不足补 0、超长截断并记 WARN。`barcodeOffset + 2 + barcodeMaxChars` 必须 ≤ `resultOffset`（配置窗有重叠校验） |
 | `resultMode` | `Aggregate` | **结果发送粒度（V2.18.1）**：`Aggregate`=整件汇总（所有点位拍完只发一条，任一点位 NG 则整件 NG，**NG 优先**）；`PerStation`=分点位（每个点位立即发一条，同 SN 多条、后写覆盖前写）。非法值归一成 `Aggregate` |
 | `aggregateIdleMs` | 300000 | **超长兜底（V2.18.1 引入；V2.18.5 默认 3000→300000=5 分钟）**，仅 `Aggregate` 生效。正常结算靠"应检点位集合全部到齐"，本值只是最后一道自愈（这一件彻底没人管了也保证 MES 能收到）。**不要调小**：现场暂停时 PLC 不发点位，短超时会把"只拍了前几个点位"的结果提前发出去 |
 | `verboseLog` | false | **逐信号详细写入日志（V2.18.4）**：勾选后每次心跳/Read_ready/条码/判定写入都记日志（含原始字节，约 1 条/秒）。默认关闭避免刷屏，只在现场排查"MES 收不到 SN/判定"时短时打开 |
 
-- **数据口径（V2.18.8 点表定稿）**：Barcord = 本件扫码 SN，按 `BYTE[18]` **纯 ASCII** 写
-  （`DBB4204~4221`，第 1 字节就是首字符、无 2 字节头、不足补 `0x00`、超 18 位截断）；
+- **数据口径（V2.18.9 点表定稿）**：Barcord = 本件扫码 SN，按 **S7 `String[18]`** 写
+  （`DBB4204~4223`，**带 2 字节头**：`[0]=maxLen=18`、`[1]=actLen=实际字符数`、`[2..]` ASCII，
+  不足补 `0x00`、超 18 位截断）；
   Result = 判定码按 `REAL` 写（`DBB4224~4227`，大端 4 字节浮点）：
   **OK=1.0 → `3F 80 00 00`、NG=2.0 → `40 00 00 00`、未出=0.0 → `00 00 00 00`**
   （语义与汇川结果寄存器 40004/40005/40006 的 1=OK / 2=NG 一致，只是 S7 侧用浮点表示）。
@@ -353,9 +354,9 @@ modelStationPrograms:
   把 MES 写的 `MES_heartbit`/`COMPLETE` 抹掉。写位走 S7 位地址 `DB1.4200.n`；
   CPU 不支持位写时自动降级为"读 1 字节 → 改位 → 写回"（只告警一次）。
 - **地址语义已实测（V2.18.7）**：MES 点表的 `D4200` 就是 `DB1.DBB4200`（**字节偏移**，不是字索引 8400）；
-  `D4204` = 条码、`D4224` = 判定（V2.18.8 定稿）。旧配置里 ≥8000 的偏移（字索引时代的值）加载时自动拉回 4204/4224；
+  `D4204` = 条码、`D4224` = 判定（V2.18.8 定址、V2.18.9 条码类型定稿）。旧配置里 ≥8000 的偏移（字索引时代的值）加载时自动拉回 4204/4224；
   `resultOffset` 若落在条码区内（如旧默认 4214）也会自动后移到 4224。
-  ✅ Barcord（`4204+18=4222`）与 Result（`4224~4227`）**零重叠**，客户已确认该地址分配。
+  ✅ Barcord（`String[18]` 占 `4204~4223`，含 2 字节头）与 Result（`4224~4227`）**零重叠**，客户已确认该地址分配。
 - **握手**：新数据先落 DB1 → 置 `READY=1` → MES 读完后写 `COMPLETE=1` → 上位机清 `READY`；
   另有 15 秒超时兜底（MES 停机时强制清，防后续件全卡住）。
 - **日志可追溯（V2.18.4）**：常态每件至少留三条——`收到本件 SN=…`、`已写 DB1 并置 Read_ready`
@@ -382,7 +383,8 @@ modelStationPrograms:
 | 暂停后台写入 | 勾选后正式写线程不再写心跳/READY/条码/判定，手发信号不会被下一周期覆盖；SN/判定仍进队列不丢件；**关闭窗体自动恢复** |
 
 - **写入值规则**：布尔填 `1`/`0`（**只改自己那一位**，不会动同字节里 MES 的位）；Result 填 `1`=OK、`2`=NG；
-  Barcord 填条码文本（按 `BYTE[18]` 纯 ASCII 写：≤18 字节，超出截断并记 WARN，不会压到 Result）。
+  Barcord 填条码文本（按 **S7 `String[18]`** 写：自动带 `maxLen/actLen` 2 字节头，共 20 字节；
+  超过 18 字符截断并记 WARN，不会压到 Result）。
 - **为什么先暂停后台写入**：正式写线程每 200ms 重写心跳与队列，不暂停的话手发值立刻被覆盖。
 - **MES_heartbeat / Read_compl 是 MES 写的点**：测试页只读观察；写它们只用于验证地址语义，验证完请清零。
 - 测试页读写走**同一个 `S7RelayService` 实例**（同一连接/同一把锁/同一失败退避链），不新建连接，

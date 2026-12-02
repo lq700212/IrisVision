@@ -857,9 +857,9 @@ namespace IrisVision.Views
                         error = I18n.T("条码不能为空（要清空请手动按地址写全 0 字节）", "Barcode cannot be empty");
                         return false;
                     }
-                    // 纯 ASCII 定长写：与正式链路同一规则（不足补 0、超长截断）
-                    int maxBytes = S7SignalCodec.NormalizeBarcodeBytes(CurrentS7Config().BarcodeMaxChars);
-                    bytes = S7SignalCodec.BuildBarcodeBytes(code, maxBytes);
+                    // S7 String 定长写：与正式链路同一规则（2 字节头 + 不足补 0、超长截断）
+                    int charCapacity = S7SignalCodec.NormalizeBarcodeChars(CurrentS7Config().BarcodeMaxChars);
+                    bytes = S7SignalCodec.BuildBarcodeBytes(code, charCapacity);
                     return true;
 
                 default:

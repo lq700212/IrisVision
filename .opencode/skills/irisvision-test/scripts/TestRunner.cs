@@ -658,7 +658,7 @@ internal static class TestRunner
         Eq("默认 COMPLETE 位=3（D4200.3）", 3, c.ReadCompleteBit);
         Eq("默认条码偏移=4204（D4204）", 4204, c.BarcodeOffset);
         Eq("默认判定偏移=4224（V2.18.8 客户确认后移，原 4214 与条码重叠）", 4224, c.ResultOffset);
-        Eq("默认条码字节数=18（BYTE[18] 纯 ASCII）", 18, c.BarcodeMaxChars);
+        Eq("默认条码字符容量=18（String[18]，实际占 20 字节）", 18, c.BarcodeMaxChars);
 
         // ——② AppConfig 默认带 s7Relay 段，且键名是小驼峰（混淆豁免红线的根基）——
         var app = new AppConfig();
@@ -712,22 +712,23 @@ internal static class TestRunner
         Eq("旧判定偏移 8428 迁移到 4224", 4224, oldCfg.S7Relay.ResultOffset);
         Eq("布尔字节偏移 0 兜底为 4200", 4200, oldCfg.S7Relay.BoolByteOffset);
 
-        // V2.18.8 迁移：Result 落在 Barcord 区内（旧默认 4214 就是这种情况）必须后移到 4224，
+        // V2.18.9 迁移：Result 落在 Barcord 区内（旧默认 4214 就是这种情况）必须后移到 4224，
         // 否则 17 位 SN 会压到 Result（现场"Barcord 与 Result 重叠"的根因）。
+        // Barcord 区按 String[18] = 2 头 + 18 字符 = 20 字节，故 4204~4223 都算条码区。
         var overlapCfg = new AppConfig();
         overlapCfg.S7Relay = new S7RelayConfig { BarcodeOffset = 4204, BarcodeMaxChars = 18, ResultOffset = 4214 };
         InvokePrivateStatic(typeof(ConfigStore), "ApplyDefaults", overlapCfg);
-        Eq("V2.18.8 迁移：Result=4214 落在条码区(4204~4221) → 后移到 4224", 4224, overlapCfg.S7Relay.ResultOffset);
+        Eq("V2.18.9 迁移：Result=4214 落在条码区(4204~4223) → 后移到 4224", 4224, overlapCfg.S7Relay.ResultOffset);
         // 已经正确的现场配置不得被迁移改掉（幂等）
         var goodCfg = new AppConfig();
         goodCfg.S7Relay = new S7RelayConfig { BarcodeOffset = 4204, BarcodeMaxChars = 18, ResultOffset = 4224 };
         InvokePrivateStatic(typeof(ConfigStore), "ApplyDefaults", goodCfg);
         Eq("已正确的 4204/4224 保持不变（迁移幂等）", 4224, goodCfg.S7Relay.ResultOffset);
-        // 条码字节数脏值兜底：0/负数/超上限一律 18（防写穿 Result 区）
+        // 条码字符容量脏值兜底：0/负数/超上限一律 18（防写穿 Result 区）
         var dirtyLen = new AppConfig();
         dirtyLen.S7Relay = new S7RelayConfig { BarcodeMaxChars = 200, ResultOffset = 4224 };
         InvokePrivateStatic(typeof(ConfigStore), "ApplyDefaults", dirtyLen);
-        Eq("条码字节数 200 越界兜底为 18", 18, dirtyLen.S7Relay.BarcodeMaxChars);
+        Eq("条码字符容量 200 越界兜底为 18", 18, dirtyLen.S7Relay.BarcodeMaxChars);
         var badBits = new AppConfig();
         badBits.S7Relay = new S7RelayConfig
         {
@@ -784,36 +785,46 @@ internal static class TestRunner
         Check("反证：BitConverter(1.0f) 首字节 0x00（小端），故禁止直接写入",
             BitConverter.IsLittleEndian ? leBytes[0] == 0x00 && leBytes[3] == 0x3F : true);
 
-        // ——⑥ 条码写入（V2.18.8：MES 点表 Barcord = BYTE[18] 纯 ASCII，无 S7 String 头）——
+        // ——⑥ 条码写入（V2.18.9：MES 点表 Barcord = String[18]，标准 S7 String 带 2 字节头）——
         var bc18 = S7SignalCodec.BuildBarcodeBytes("ABC123");
-        Eq("条码定长=18 字节（BYTE[18]）", 18, bc18.Length);
-        Eq("无头：首字节就是 'A'(0x41)", (byte)0x41, bc18[0]);
-        Eq("不足补 0x00：第 7 字节=0", (byte)0x00, bc18[6]);
+        Eq("条码总长=20 字节（2 字节头 + 18 字符）", 20, bc18.Length);
+        Eq("maxLen=18（首字节）", (byte)18, bc18[0]);
+        Eq("actLen=6（第二字节，ABC123）", (byte)6, bc18[1]);
+        Eq("第 1 个字符 'A'(0x41) 在第 3 字节", (byte)0x41, bc18[2]);
+        Eq("不足补 0x00：第 9 字节=0", (byte)0x00, bc18[8]);
         Eq("ParseBarcodeBytes 往返=ABC123", "ABC123", S7SignalCodec.ParseBarcodeBytes(bc18));
         // 现场真实 SN 17 位（数字+大写字母），必须完整写入且剩 1 字节补 0
         var bc17 = S7SignalCodec.BuildBarcodeBytes("00789A250820E0786");
-        Eq("17 位 SN 完整写入（第 17 字节='6'）", (byte)'6', bc17[16]);
-        Eq("17 位 SN 第 18 字节补 0", (byte)0x00, bc17[17]);
+        Eq("17 位 SN actLen=17", (byte)17, bc17[1]);
+        Eq("17 位 SN 完整写入（第 3+16=19 字节='6'）", (byte)'6', bc17[18]);
+        Eq("17 位 SN 末字节补 0", (byte)0x00, bc17[19]);
         Eq("17 位 SN 往返一致", "00789A250820E0786", S7SignalCodec.ParseBarcodeBytes(bc17));
-        // 超长硬截断（19 位起会压到 Result 区，必须截断并记 WARN）
+        // 超长硬截断（19 字符起会压到 Result 区，必须截断并记 WARN）
         var bcLong = S7SignalCodec.BuildBarcodeBytes("123456789012345678901234");
-        Eq("超长条码截断到 18 字节", 18, bcLong.Length);
+        Eq("超长条码总长仍=20 字节", 20, bcLong.Length);
+        Eq("超长条码 actLen 截断为 18", (byte)18, bcLong[1]);
         Eq("截断后内容=前 18 位", "123456789012345678", S7SignalCodec.ParseBarcodeBytes(bcLong));
-        Eq("空条码=全 0（18 字节）", "00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+        Eq("空条码=头 18/0 + 18 个 0x00",
+            "12 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
             S7SignalCodec.FormatHex(S7SignalCodec.BuildBarcodeBytes("")));
         Eq("空条码解析=空串", "", S7SignalCodec.ParseBarcodeBytes(S7SignalCodec.BuildBarcodeBytes("")));
         Eq("ParseBarcodeBytes(null) 空安全=空串", "", S7SignalCodec.ParseBarcodeBytes(null));
-        Eq("NormalizeBarcodeBytes(0)=18（脏值兜底）", 18, S7SignalCodec.NormalizeBarcodeBytes(0));
-        Eq("NormalizeBarcodeBytes(19)=18（超上限兜底）", 18, S7SignalCodec.NormalizeBarcodeBytes(19));
-        Eq("NormalizeBarcodeBytes(10)=10（合法值保留）", 10, S7SignalCodec.NormalizeBarcodeBytes(10));
+        // 旧裸 ASCII 回退（V2.18.8 期间可能写进现场的数据，不能解析成乱码）
+        Eq("旧裸 ASCII 回退（无头 00789A25）=原值", "00789A25",
+            S7SignalCodec.ParseBarcodeBytes(new byte[] { 0x30, 0x30, 0x37, 0x38, 0x39, 0x41, 0x32, 0x35 }));
+        Eq("NormalizeBarcodeChars(0)=18（脏值兜底）", 18, S7SignalCodec.NormalizeBarcodeChars(0));
+        Eq("NormalizeBarcodeChars(19)=18（超上限兜底）", 18, S7SignalCodec.NormalizeBarcodeChars(19));
+        Eq("NormalizeBarcodeChars(10)=10（合法值保留）", 10, S7SignalCodec.NormalizeBarcodeChars(10));
+        Eq("BarcodeAreaBytes(18)=20（含 2 字节头）", 20, S7SignalCodec.BarcodeAreaBytes(18));
+        Eq("BarcodeAreaBytes(10)=12（含 2 字节头）", 12, S7SignalCodec.BarcodeAreaBytes(10));
 
         // ——⑦ 默认偏移越界防御 + 零重叠（DB1 容量 8432 字节，Array[0..8431]）——
         Check("默认布尔字节+1 在 DB1 内", 4200 + 1 <= 8432);
-        Check("默认条码偏移+18 在 DB1 内", 4204 + 18 <= 8432);
+        Check("默认条码偏移+20 在 DB1 内", 4204 + 20 <= 8432);
         Check("默认判定偏移+4 在 DB1 内", 4224 + 4 <= 8432);
-        // V2.18.8 核心：Barcord（4204~4221）与 Result（4224~4227）必须零重叠，
-        // 否则写线程"先条码后 Result"会让 Result 覆盖 SN 尾部（现场根因）。
-        Check("Barcord 与 Result 零重叠（4204+18=4222 ≤ 4224）", 4204 + 18 <= 4224);
+        // V2.18.9 核心：Barcord（String[18] = 4204~4223，含 2 字节头）与 Result（4224~4227）
+        // 必须零重叠，否则写线程"先条码后 Result"会让 Result 覆盖 SN 尾部（现场根因）。
+        Check("Barcord 与 Result 零重叠（4204+20=4224 ≤ 4224）", 4204 + 20 <= 4224);
 
         // ——⑧ S7RelayService 生命周期：未启用时不建连、不抛异常——
         var disabled = new S7RelayService(new S7RelayConfig { Enabled = false });
@@ -854,10 +865,10 @@ internal static class TestRunner
         Check("DescribeConfig 含布尔字节偏移 4200", desc.Contains("4200"));
         Check("DescribeConfig 含 4 个位号（.0/.1/.2/.3）",
             desc.Contains(".0") && desc.Contains(".1") && desc.Contains(".2") && desc.Contains(".3"));
-        // V2.18.8：摘要必须能一眼看出"条码按 BYTE[18] 写、判定按 REAL 写在哪"
-        Check("DescribeConfig 含 barcode4204(BYTE[18]", desc.Contains("barcode4204(BYTE[18]"));
+        // V2.18.9：摘要必须能一眼看出"条码按 String[18] 写、判定按 REAL 写在哪"
+        Check("DescribeConfig 含 barcode4204(String[18]", desc.Contains("barcode4204(String[18]"));
         Check("DescribeConfig 含 result4224(REAL)", desc.Contains("result4224(REAL)"));
-        Check("DescribeConfig 含条码字节数 18", desc.Contains("BYTE[18]"));
+        Check("DescribeConfig 含条码字符容量 18", desc.Contains("String[18]"));
         Check("DescribeConfig null 入参不崩", IrisVision.Views.S7RelayConfigForm.DescribeConfig(null).Length > 0);
         // V2.18.4：详细日志开关必须在摘要里可见（现场靠它确认"排查模式到底开没开"）
         Check("DescribeConfig 含详细日志状态",
@@ -1075,13 +1086,14 @@ internal static class TestRunner
         catch (Exception ex) { Check("未启用时 BeginPiece 不应抛异常 (异常:" + ex.GetType().Name + ")", false); }
         finally { offS7.Dispose(); }
 
-        // ⑯ S7 信号编解码（V2.18.6 引入 / V2.18.7 改按位 / V2.18.8 改按点表真实类型）
+        // ⑯ S7 信号编解码（V2.18.6 引入 / V2.18.7 改按位 / V2.18.8 按点表真实类型 / V2.18.9 String[18]）
         // 【为什么单独测】测试页"手发信号"要现场可见即所得，字节一旦写错就是整晚排查：
-        // 布尔写成整字节、条码多写 2 字节头、Result 落小端或写成 Word，MES 侧表现全是"读不到/乱码"。
-        Group("㉓-b S7 信号编解码 S7SignalCodec（共享字节位写/BYTE[18] ASCII/REAL/hex，V2.18.8）");
+        // 布尔写成整字节、条码少写 S7 String 头、Result 落小端或写成 Word，MES 侧表现全是"读不到/乱码"。
+        Group("㉓-b S7 信号编解码 S7SignalCodec（共享字节位写/String[18]/REAL/hex，V2.18.9）");
 
-        // ——① 预置 6 条信号：V2.18.8 定稿——4 个布尔共享 DBB4200 的 D4200.0~.3，
-        //     条码 4204 起 18 字节纯 ASCII、判定 4224 起 4 字节 REAL；名称/长度/类型与 MES 点表一致——
+        // ——① 预置 6 条信号：V2.18.9 定稿——4 个布尔共享 DBB4200 的 D4200.0~.3，
+        //     条码 4204 起 String[18]（2 字节头 + 18 字符 = 20 字节）、判定 4224 起 4 字节 REAL；
+        //     名称/长度/类型与 MES 点表一致——
         var presetCfg = new S7RelayConfig();
         var presets = S7SignalCodec.BuildPresets(presetCfg);
         Eq("预置信号条数=6", 6, presets.Count);
@@ -1101,11 +1113,11 @@ internal static class TestRunner
             presets[0].Offset == presets[1].Offset && presets[1].Offset == presets[2].Offset
             && presets[2].Offset == presets[3].Offset);
         Eq("第5条=Barcord/4204", 4204, presets[4].Offset);
-        Eq("第5条长度=18（BYTE[18] 纯 ASCII）", 18, presets[4].Length);
+        Eq("第5条长度=20（String[18]：2 字节头 + 18 字符）", 20, presets[4].Length);
         Eq("第5条类型=Barcode", S7SignalKind.Barcode, presets[4].Kind);
         Eq("第5条非布尔信号位号=-1（整段读写）", -1, presets[4].Bit);
         Eq("第5条地址文本=4204（不带位）", "4204", presets[4].AddressText);
-        Eq("第5条类型文本=BYTE[18]", "BYTE[18]", presets[4].KindText);
+        Eq("第5条类型文本=String[18]", "String[18]", presets[4].KindText);
         Eq("第6条=Result/4224", 4224, presets[5].Offset);
         Eq("第6条类型=Real（MES 点表 REAL）", S7SignalKind.Real, presets[5].Kind);
         Eq("第6条长度=4（REAL）", 4, presets[5].Length);
@@ -1154,20 +1166,25 @@ internal static class TestRunner
         Eq("ParseReal 读 40 00 00 00 = 2.0", 2f, S7SignalCodec.ParseReal(new byte[] { 0x40, 0x00, 0x00, 0x00 }));
         Eq("ParseReal 数据不足 4 字节 = 0", 0f, S7SignalCodec.ParseReal(new byte[] { 0x3F, 0x80 }));
 
-        // ——④ 条码（V2.18.8：BYTE[N] 纯 ASCII，无 S7 String 头，默认 18 字节）——
+        // ——④ 条码（V2.18.9：S7 String[N]，2 字节头 maxLen/actLen + ASCII，默认 18 字符共 20 字节）——
         var bc = S7SignalCodec.BuildBarcodeBytes("ABC123");
-        Eq("条码总长=18（默认 BYTE[18]）", 18, bc.Length);
-        Eq("首字节='A'(0x41)（无长度头）", (byte)0x41, bc[0]);
-        Eq("不足补 0：第 7 字节=0", (byte)0x00, bc[6]);
+        Eq("条码总长=20（String[18]：2 头 + 18 字符）", 20, bc.Length);
+        Eq("首字节=maxLen=18", (byte)18, bc[0]);
+        Eq("次字节=actLen=6", (byte)6, bc[1]);
+        Eq("第 3 字节='A'(0x41)（头之后才是字符）", (byte)0x41, bc[2]);
+        Eq("不足补 0：第 9 字节=0", (byte)0x00, bc[8]);
         Eq("ParseBarcodeBytes 往返=ABC123", "ABC123", S7SignalCodec.ParseBarcodeBytes(bc));
-        // 超长硬截断：19 位起会覆盖 Result（4204+18=4222 > 4224 才安全）
+        // 超长硬截断：19 字符起会覆盖 Result（4204+20=4224 正好接上）
         var longBc = S7SignalCodec.BuildBarcodeBytes("123456789012345678901234");
-        Eq("超长条码截断到 18 字节", 18, longBc.Length);
+        Eq("超长条码总长仍=20（截断不前移 Result）", 20, longBc.Length);
+        Eq("超长条码 actLen 截断为 18", (byte)18, longBc[1]);
         Eq("截断后内容=前 18 位", "123456789012345678", S7SignalCodec.ParseBarcodeBytes(longBc));
         var shortBc = S7SignalCodec.BuildBarcodeBytes("1234567890", 6);
-        Eq("byteCount=6 时只写前 6 位", "123456", S7SignalCodec.ParseBarcodeBytes(shortBc));
-        Eq("byteCount=6 时总长=6", 6, shortBc.Length);
-        Eq("空条码=全 0 且解析为空串", "", S7SignalCodec.ParseBarcodeBytes(S7SignalCodec.BuildBarcodeBytes("")));
+        Eq("charCapacity=6 时 actLen=6", (byte)6, shortBc[1]);
+        Eq("charCapacity=6 时总长=8（2 头 + 6 字符）", 8, shortBc.Length);
+        Eq("charCapacity=6 时只写前 6 位", "123456", S7SignalCodec.ParseBarcodeBytes(shortBc));
+        Eq("空条码=头 18/0 + 18 个 0x00 且解析为空串", "",
+            S7SignalCodec.ParseBarcodeBytes(S7SignalCodec.BuildBarcodeBytes("")));
 
         // ——⑤ 十六进制解析（手动地址写入）——
         byte[] hex; string hexErr;
@@ -1190,8 +1207,9 @@ internal static class TestRunner
         Check("Describe Real 含原始字节 3F 80 00 00",
             S7SignalCodec.Describe(S7SignalKind.Real, S7SignalCodec.BuildReal(1)).Contains("3F 80 00 00"));
         Check("Describe Barcode 含条码文本", S7SignalCodec.Describe(S7SignalKind.Barcode, bc).Contains("ABC123"));
-        Check("Describe Barcode 标注纯 ASCII 字节数",
-            S7SignalCodec.Describe(S7SignalKind.Barcode, bc).Contains("18 字节纯 ASCII"));
+        Check("Describe Barcode 标注 S7 String 类型与总字节",
+            S7SignalCodec.Describe(S7SignalKind.Barcode, bc).Contains("S7 String[18]")
+            && S7SignalCodec.Describe(S7SignalKind.Barcode, bc).Contains("共 20 字节"));
         Eq("Describe(null) 给占位文案", "（未读到）", S7SignalCodec.Describe(S7SignalKind.Real, null));
 
         // ——⑦ 布尔文本解析（界面"写入值"填 1/0/true/空）——

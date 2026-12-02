@@ -142,11 +142,13 @@ namespace IrisVision.Utils
             // V2.18.8：Result 后移到 4224——Barcord 按 MES 点表是 BYTE[18] @4204（占 DBB4204~4221），
             // 旧默认 Result=4214 与它物理重叠（17 位 SN 就会压到 Result）。所以除了 ≥8000 的脏值，
             // "Result 起点落在 Barcord 区内"也必须迁到 4224（旧 json 的 4214 就是这条路径）。
+            // V2.18.9：Barcord 修正为 S7 String[18]（带 2 字节头，占 DBB4204~4223），
+            // 重叠判定的结束地址随之变成 offset + 2 + 容量；4204+20=4224 与 Result 正好接上。
             if (cfg.S7Relay.BarcodeOffset <= 0 || cfg.S7Relay.BarcodeOffset >= 8000)
                 cfg.S7Relay.BarcodeOffset = 4204;
-            // 条码字节数兜底：1~18（MES 点表 BYTE[18]），0/负数/超上限一律回 18
-            cfg.S7Relay.BarcodeMaxChars = S7SignalCodec.NormalizeBarcodeBytes(cfg.S7Relay.BarcodeMaxChars);
-            int barcodeEnd = cfg.S7Relay.BarcodeOffset + cfg.S7Relay.BarcodeMaxChars;
+            // 条码字符容量兜底：1~18（MES 点表 String[18]），0/负数/超上限一律回 18
+            cfg.S7Relay.BarcodeMaxChars = S7SignalCodec.NormalizeBarcodeChars(cfg.S7Relay.BarcodeMaxChars);
+            int barcodeEnd = cfg.S7Relay.BarcodeOffset + S7SignalCodec.BarcodeAreaBytes(cfg.S7Relay.BarcodeMaxChars);
             if (cfg.S7Relay.ResultOffset <= 0 || cfg.S7Relay.ResultOffset >= 8000
                 || (cfg.S7Relay.ResultOffset >= cfg.S7Relay.BarcodeOffset
                     && cfg.S7Relay.ResultOffset < barcodeEnd))

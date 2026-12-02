@@ -8,11 +8,11 @@ namespace IrisVision.Utils
 {
     /// <summary>
     /// S7 信号类型（开发者模式"西门子 PLC"测试页用，V2.18.6；V2.18.7 布尔改按位；
-    /// V2.18.8 Barcord/Result 改为按 MES 点表的真实类型）。
+    /// V2.18.8 Barcord/Result 改为按 MES 点表的真实类型；V2.18.9 Barcord 修正为 S7 String）。
     ///   - Boolean：**1 个位**（4 个布尔共享 DBB4200 的 D4200.0~.3；
     ///     写位只改自己那一位，不会清掉 MES 的位）；
-    ///   - Barcode：**BYTE[N] 纯 ASCII**（默认 18 字节，**没有 S7 String 头**，
-    ///     与 MES 点表 `Barcord BYTE[18]` 一致）；
+    ///   - Barcode：**S7 String[N]**（默认 N=18，**带 2 字节头**：maxLen + actLen，
+    ///     总占 N+2=20 字节；MES 点表 `Barcord String[18]`）；
     ///   - Real   ：**REAL 4 字节大端浮点**（Result，MES 点表 `Result REAL`，
     ///     OK=1.0 / NG=2.0 / 未出=0.0）。
     /// </summary>
@@ -20,7 +20,7 @@ namespace IrisVision.Utils
     {
         /// <summary>布尔量（PLC_heartbeat / MES_heartbeat / Read_ready / Read_compl，各占一位）</summary>
         Boolean = 0,
-        /// <summary>条码（BYTE[N] 纯 ASCII，无 S7 String 头）</summary>
+        /// <summary>条码（S7 String[N]，带 2 字节头，总占 N+2 字节）</summary>
         Barcode = 1,
         /// <summary>REAL 4 字节大端浮点（如 Result）</summary>
         Real = 2
@@ -78,7 +78,7 @@ namespace IrisVision.Utils
                 switch (Kind)
                 {
                     case S7SignalKind.Boolean: return "Boolean";
-                    case S7SignalKind.Barcode: return "BYTE[" + Length + "]";
+                    case S7SignalKind.Barcode: return "String[" + Math.Max(0, Length - S7SignalCodec.BarcodeHeaderBytes) + "]";
                     default: return "REAL";
                 }
             }
@@ -86,11 +86,12 @@ namespace IrisVision.Utils
     }
 
     /// <summary>
-    /// S7 信号编解码纯函数（V2.18.6 引入；V2.18.8 按 MES 点表真实类型重写）。
+    /// S7 信号编解码纯函数（V2.18.6 引入；V2.18.8 按 MES 点表真实类型重写；
+    /// V2.18.9 Barcord 修正为 S7 String）。
     ///
     /// 【为什么单独抽出来】开发者模式要做到"傻瓜式发信号"，窗体里不能各写一套字节组装：
     ///   布尔写错成 Word=1（{0x00,0x01}）会让 MES 永远读到 False（指南 4.2.2 的头号坑）；
-    ///   条码多写 2 字节 S7 String 头，MES 按 `BYTE[18]` 读会整体错位 2 位（乱码）；
+    ///   条码少写/多写 S7 String 头，MES 按 `String[18]` 读会整体错位（丢前 2 位或乱码）；
     ///   Result 用 `BitConverter.GetBytes` 会写成小端（MES 按 REAL 读成大数/0）。
     /// 全部收口到这里，窗体只调这些方法；同时它们是纯函数，回归用例可直接覆盖
     /// （见 .opencode/skills/irisvision-test/scripts/TestRunner.cs）。
@@ -100,19 +101,27 @@ namespace IrisVision.Utils
     /// 用配置偏移、这里允许传任意偏移（测试页可打手动输入的地址）。
     /// 【V2.18.7】布尔改为"共享字节 + 位号"：位修改一律走 <see cref="BuildBooleanBit"/>，
     /// 绝不整字节覆盖（否则会清掉 MES 写在同一字节里的 heartbeat/COMPLETE 位）。
-    /// 【V2.18.8 数据格式定稿（客户已确认）】
-    ///   - Barcord `BYTE[18] @ D4204`：**纯 ASCII、无头**，定长 18 字节、不足补 0x00；
+    /// 【V2.18.9 数据格式定稿（客户 MES 点表按字分配，2026-12-02 修正）】
+    ///   - Barcord `String[18] @ D4204`：**标准 S7 String**，2 字节头（maxLen=18、actLen=实际长度）
+    ///     + 18 字节 ASCII，总占 **20 字节**（DBB4204~4223）；
     ///   - Result  `REAL @ D4224`：**4 字节大端浮点**，OK=1.0 {3F 80 00 00}、NG=2.0 {40 00 00 00}；
-    ///   - 两段地址零重叠（4204+18=4222 ≤ 4224）。
+    ///   - 两段地址零重叠（4204+20=4224 ≤ 4224，正好接上）。
+    ///   【为什么从 V2.18.8 的 BYTE[18] 改回 String[18]】客户 MES 与其他上位机通讯的实测截图显示
+    ///   `BARCODE` 类型为 String 且值完整（`00789A25` 首字符未丢）——若按裸 ASCII 写，
+    ///   首字节 '0'=0x30=48 会被当 maxLen，MES 读出来必然丢前 2 位；只有带 S7 String 头才能对上。
+    ///   且 4204→4224 正好差 20 字节 = 10 个字（按字分配的精确 String[18] 尺寸）。
     /// </summary>
     public static class S7SignalCodec
     {
         /// <summary>DB1 容量（字节）：指南 4.1 现场固定 Array[0..8431] of Byte。</summary>
         public const int Db1Size = 8432;
 
-        /// <summary>条码区最大字节数（V2.18.8）：MES 点表 `Barcord BYTE[18]`。
-        /// 纯 ASCII 一字符一字节，故也是最大字符数；配置窗体与配置兜底共用本常量。</summary>
-        public const int MaxBarcodeBytes = 18;
+        /// <summary>条码最大字符容量（V2.18.9）：MES 点表 `Barcord String[18]` 的 18。
+        /// 纯 ASCII 一字符一字节；实际写入字节数 = 18 + <see cref="BarcodeHeaderBytes"/>(2) = 20。</summary>
+        public const int MaxBarcodeChars = 18;
+
+        /// <summary>S7 String 头长度（V2.18.9）：第 1 字节 maxLen、第 2 字节 actLen，共 2 字节。</summary>
+        public const int BarcodeHeaderBytes = 2;
 
         /// <summary>REAL 的固定字节数（西门子 REAL = 4 字节 IEEE754 单精度，大端存放）。</summary>
         public const int RealTotalBytes = 4;
@@ -122,13 +131,13 @@ namespace IrisVision.Utils
         /// 偏移/位号全部取自 <paramref name="cfg"/>（当前现场配置），所以设置页改过地址后这里自动跟随。
         /// 【V2.18.7 变更】4 个布尔改为"共享字节 + 各自位号"（默认 4200.0~.3），
         /// 与 MES 点表 D4200.0~D4200.3 一一对应。
-        /// 【V2.18.8 变更】Barcord 长度取配置的 `BarcodeMaxChars`（默认 18，BYTE[18] 纯 ASCII）；
-        /// Result 长度固定 4（REAL）。
+        /// 【V2.18.9 变更】Barcord 长度取 `BarcodeMaxChars + 2`（默认 18 字符 + 2 字节头 = 20 字节，
+        /// S7 String[18]）；Result 长度固定 4（REAL）。
         /// </summary>
         public static List<S7SignalPreset> BuildPresets(S7RelayConfig cfg)
         {
             var c = cfg ?? new S7RelayConfig();
-            int barcodeBytes = NormalizeBarcodeBytes(c.BarcodeMaxChars);
+            int barcodeBytes = BarcodeAreaBytes(c.BarcodeMaxChars);
             return new List<S7SignalPreset>
             {
                 new S7SignalPreset("PLC_heartbeat", "PLC_heartbit", c.BoolByteOffset, 1, S7SignalKind.Boolean, c.PlcHeartbeatBit),
@@ -141,13 +150,22 @@ namespace IrisVision.Utils
         }
 
         /// <summary>
-        /// 条码字节数的合法归一（V2.18.8）：1~<see cref="MaxBarcodeBytes"/>（18）。
+        /// 条码字符容量的合法归一（V2.18.9）：1~<see cref="MaxBarcodeChars"/>（18）。
         /// 0/负数/超上限一律拉回 18——防脏配置把 Barcord 写到 Result 区（DB1 被写乱）。
         /// </summary>
-        public static int NormalizeBarcodeBytes(int value)
+        public static int NormalizeBarcodeChars(int value)
         {
-            if (value <= 0 || value > MaxBarcodeBytes) return MaxBarcodeBytes;
+            if (value <= 0 || value > MaxBarcodeChars) return MaxBarcodeChars;
             return value;
+        }
+
+        /// <summary>
+        /// 条码区实际占用字节数（V2.18.9）：S7 String 头 2 字节 + 字符容量。
+        /// 默认 18 字符 → 20 字节（DBB4204~4223），Result 从 4224 起正好零重叠。
+        /// </summary>
+        public static int BarcodeAreaBytes(int charCapacity)
+        {
+            return BarcodeHeaderBytes + NormalizeBarcodeChars(charCapacity);
         }
 
         /// <summary>
@@ -213,40 +231,65 @@ namespace IrisVision.Utils
         }
 
         /// <summary>
-        /// 构建 Barcord 的定长字节（V2.18.8，MES 点表 `BYTE[18]`）：
-        /// **纯 ASCII、无 S7 String 头**——第 1 个字节就是条码首字符，与旧版
-        /// （[0]=最大长度、[1]=实际长度、[2..] ASCII）完全不同，不要混用。
+        /// 构建 Barcord 的定长字节（V2.18.9，MES 点表 `String[18]`）：
+        /// **标准 S7 String 格式，带 2 字节头**——
+        ///   byte[0] = maxLen（字符容量，默认 18，组态常量）
+        ///   byte[1] = actLen（实际字符数，0~18）
+        ///   byte[2..2+N-1] = ASCII 字符，不足补 0x00
+        /// 总长度 = N + 2（默认 20 字节，占 DBB4204~4223）。
         ///
-        /// 【为什么定长写】MES 按固定 18 字节读取：必须把整段写满（不足补 0x00），
-        /// 否则上一件的长条码会残留尾巴（如上一件 17 位、本件 12 位 → 后 5 位是旧值）。
+        /// 【为什么必须有头】客户 MES 按 `String[18]` 读取：它先读 maxLen/actLen 再取字符。
+        /// 若按 V2.18.8 的"纯 ASCII 无头"写（首字节就是 '0'=0x30=48），MES 会把 48 当 maxLen、
+        /// 从第 3 字节开始读 → 条码丢前 2 位、整体错位（现场 `00789A25` 会变成 `789A25`）。
         ///
-        /// 【截断规则】字符数超过 <paramref name="byteCount"/> 时硬截断（调用方负责记 WARN）；
+        /// 【为什么定长写】必须把整段写满（不足补 0x00），否则上一件的长条码会残留尾巴
+        /// （上一件 17 位、本件 12 位 → 后 5 位是旧值）。
+        ///
+        /// 【截断规则】字符数超过 <paramref name="charCapacity"/> 时硬截断（调用方负责记 WARN）；
         /// 非 ASCII 字符由 Encoding.ASCII 落 '?'，不会越界。
         /// </summary>
         /// <param name="text">条码文本（自动 Trim）</param>
-        /// <param name="byteCount">写入字节数，默认 18；非法值归一为 18</param>
-        public static byte[] BuildBarcodeBytes(string text, int byteCount = MaxBarcodeBytes)
+        /// <param name="charCapacity">字符容量（S7 String[N] 的 N），默认 18；非法值归一为 18</param>
+        public static byte[] BuildBarcodeBytes(string text, int charCapacity = MaxBarcodeChars)
         {
-            int n = NormalizeBarcodeBytes(byteCount);
-            var buf = new byte[n];
+            int cap = NormalizeBarcodeChars(charCapacity);
+            var buf = new byte[BarcodeHeaderBytes + cap];
+            buf[0] = (byte)cap;   // maxLen：组态时固定，每次重写一遍防被别处覆盖
             string code = (text ?? "").Trim();
-            if (code.Length == 0) return buf;
+            if (code.Length == 0) return buf;   // actLen 已默认 0
             byte[] ascii = Encoding.ASCII.GetBytes(code);
-            Array.Copy(ascii, 0, buf, 0, Math.Min(ascii.Length, n));
+            int len = Math.Min(ascii.Length, cap);
+            buf[1] = (byte)len;   // actLen：实际字符数
+            Array.Copy(ascii, 0, buf, BarcodeHeaderBytes, len);
             return buf;
         }
 
         /// <summary>
-        /// 解析 Barcord 的纯 ASCII 字节（V2.18.8）：从第 1 个字节读到首个 0x00（或数据末尾）。
-        /// 没有长度头，所以"读到 0 为止"就是真实长度；空数据/null 返回空串（空安全）。
+        /// 解析 Barcord 字节（V2.18.9）：优先按 S7 String 头解析（maxLen/actLen + ASCII），
+        /// 头不合法时回退旧裸 ASCII（V2.18.8 期间可能写进现场的旧数据，按"读到首个 0x00"取）。
+        /// 空数据/null 返回空串（空安全）。
         /// </summary>
         public static string ParseBarcodeBytes(byte[] data)
         {
             if (data == null || data.Length == 0) return "";
-            int len = 0;
-            while (len < data.Length && data[len] != 0) len++;
-            if (len == 0) return "";
-            return Encoding.ASCII.GetString(data, 0, len).TrimEnd('\0');
+
+            // ① 标准 S7 String：首字节容量、第二字节实际长度，都要在合法范围且数据够长
+            if (data.Length >= BarcodeHeaderBytes)
+            {
+                int cap = data[0];
+                int len = data[1];
+                if (cap >= 1 && cap <= MaxBarcodeChars && len <= cap
+                    && BarcodeHeaderBytes + len <= data.Length)
+                {
+                    return Encoding.ASCII.GetString(data, BarcodeHeaderBytes, len).TrimEnd('\0');
+                }
+            }
+
+            // ② 兼容旧裸 ASCII（无头）：读到首个 0x00 为止
+            int n = 0;
+            while (n < data.Length && data[n] != 0) n++;
+            if (n == 0) return "";
+            return Encoding.ASCII.GetString(data, 0, n).TrimEnd('\0');
         }
 
         /// <summary>
@@ -343,7 +386,7 @@ namespace IrisVision.Utils
         /// 按信号类型解释读回的字节（测试页"当前值"列与读回提示共用，禁止各处各写一套）。
         ///   Boolean → "1（True）[01 00]"（整字节口径，旧行为；按位请用带 preset 的重载）
         ///   Real    → "1（OK）[3F 80 00 00]"（1=OK/2=NG，与汇川结果寄存器同一编码）
-        ///   Barcode → "「SN」长度=17（18 字节纯 ASCII）"（无头，不再展示 S7 String 头）
+        ///   Barcode → "「SN」长度=17（S7 String[18]，共 20 字节）"
         /// </summary>
         public static string Describe(S7SignalKind kind, byte[] data)
         {
@@ -363,7 +406,7 @@ namespace IrisVision.Utils
                     string code = ParseBarcodeBytes(data);
                     if (code.Length == 0) return "（空条码）[" + FormatHex(data) + "]";
                     return "「" + code + "」长度=" + code.Length
-                        + "（" + data.Length + " 字节纯 ASCII）";
+                        + "（S7 String[" + Math.Max(0, data.Length - BarcodeHeaderBytes) + "]，共 " + data.Length + " 字节）";
                 default:
                     return FormatHex(data);
             }

@@ -155,8 +155,8 @@ namespace IrisVision.Views
         /// 点【确定】：把控件值收集回副本并做基本校验，合法才写回目标对象。
         /// 校验项（避免把明显错的配置写盘，导致现场连不上还找不到原因）：
         ///   - 启用时 IP 不能为空；
-        ///   - 条码长度 1~18（MES 点表 Barcord = BYTE[18]，纯 ASCII 一字节一字符）；
-        ///   - **Barcord 区与 Result 区不得重叠**（V2.18.8：条码末尾 ≤ Result 起点，
+        ///   - 条码字符容量 1~18（MES 点表 Barcord = String[18]，+2 字节头共 20 字节）；
+        ///   - **Barcord 区与 Result 区不得重叠**（V2.18.9：条码区 = 2 头 + N 字符，
         ///     否则后写的 Result 会覆盖 SN 尾部，现场表现为"MES 收到的条码缺位/乱码"）；
         ///   - **Result 4 字节不得超出 DB1 容量**（8432 字节）；
         ///   - 4 个布尔位号必须互不相同（V2.18.7：共享同一字节，重复会互相覆盖）。
@@ -174,33 +174,34 @@ namespace IrisVision.Views
             }
 
             int barcodeLen = (int)nudBarcodeLen.Value;
-            if (barcodeLen < 1 || barcodeLen > S7SignalCodec.MaxBarcodeBytes)
+            if (barcodeLen < 1 || barcodeLen > S7SignalCodec.MaxBarcodeChars)
             {
                 MessageBox.Show(I18n.T(
-                    "条码长度必须在 1~18 字节之间：MES 点表 Barcord 是 BYTE[18]（纯 ASCII，无 S7 String 头），\r\n" +
+                    "条码字符容量必须在 1~18 之间：MES 点表 Barcord 是 String[18]（S7 String，含 2 字节头共 20 字节），\r\n" +
                     "超出的字符写不进 DB1，还会压到后面的 Result 区。",
-                    "Barcode length must be 1-18 bytes: the MES tag list defines Barcord as BYTE[18] " +
-                    "(plain ASCII, no S7 String header). Longer values would run into the Result area."),
+                    "Barcode capacity must be 1-18 characters: the MES tag list defines Barcord as String[18] " +
+                    "(S7 String, 2-byte header included, 20 bytes total). Longer values would run into the Result area."),
                     I18n.T("提示", "Notice"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 nudBarcodeLen.Focus();
                 return;
             }
 
-            // V2.18.8：Barcord（BYTE[N] @4204）与 Result（REAL @4224）必须零重叠。
+            // V2.18.9：Barcord（String[N] @4204，占 2+N 字节）与 Result（REAL @4224）必须零重叠。
             // 写线程先写条码、再写 Result（200ms 一轮），一旦区间重叠，Result 会盖掉条码尾部，
             // MES 看到的 SN 缺几位/乱码，且谁覆盖谁看时序，极难排查——必须在保存前硬拦。
             int barcodeOffset = (int)nudBarcodeOffset.Value;
             int resultOffset = (int)nudResultOffset.Value;
-            if (barcodeOffset + barcodeLen > resultOffset)
+            int barcodeArea = S7SignalCodec.BarcodeAreaBytes(barcodeLen);
+            if (barcodeOffset + barcodeArea > resultOffset)
             {
                 MessageBox.Show(I18n.T(
-                    "Barcord 与 Result 地址重叠：条码区 = DBB" + barcodeOffset + "~" + (barcodeOffset + barcodeLen - 1)
-                    + "（" + barcodeLen + " 字节），Result 起点 = DBB" + resultOffset + "（REAL 占 4 字节）。\r\n" +
+                    "Barcord 与 Result 地址重叠：条码区 = DBB" + barcodeOffset + "~" + (barcodeOffset + barcodeArea - 1)
+                    + "（String[" + barcodeLen + "] 含 2 字节头，共 " + barcodeArea + " 字节），Result 起点 = DBB" + resultOffset + "（REAL 占 4 字节）。\r\n" +
                     "两者重叠时 Result 会覆盖条码尾部（MES 收到的 SN 缺位/乱码）。\r\n" +
-                    "请把判定偏移改到 " + (barcodeOffset + barcodeLen) + " 之后（现场定稿为 4224）。",
-                    "Barcord and Result overlap: barcode area = DBB" + barcodeOffset + "~" + (barcodeOffset + barcodeLen - 1)
-                    + " (" + barcodeLen + " bytes), Result starts at DBB" + resultOffset + " (REAL, 4 bytes).\r\n" +
-                    "Result would overwrite the tail of the barcode. Move Result to " + (barcodeOffset + barcodeLen) + " or later (field value: 4224)."),
+                    "请把判定偏移改到 " + (barcodeOffset + barcodeArea) + " 之后（现场定稿为 4224）。",
+                    "Barcord and Result overlap: barcode area = DBB" + barcodeOffset + "~" + (barcodeOffset + barcodeArea - 1)
+                    + " (String[" + barcodeLen + "], " + barcodeArea + " bytes incl. 2-byte header), Result starts at DBB" + resultOffset + " (REAL, 4 bytes).\r\n" +
+                    "Result would overwrite the tail of the barcode. Move Result to " + (barcodeOffset + barcodeArea) + " or later (field value: 4224)."),
                     I18n.T("提示", "Notice"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 nudResultOffset.Focus();
                 return;
@@ -341,10 +342,10 @@ namespace IrisVision.Views
             });
             cmbResultMode.SelectedIndex = modeIdx >= 0 && modeIdx < cmbResultMode.Items.Count ? modeIdx : 0;
             lblHint.Text = I18n.T(
-                "数据口径（V2.18.8 定稿）：Barcord = BYTE[18] 纯 ASCII（无 S7 String 头，DBB4204~4221，不足补 0）；" +
+                "数据口径（V2.18.9 定稿）：Barcord = String[18]（S7 String，2 字节头 maxLen/actLen + 18 字符，共 20 字节 DBB4204~4223，不足补 0）；" +
                 "Result = REAL 4 字节大端 @DBB4224~4227（OK=1.0 / NG=2.0 / 未出=0.0）。\r\n" +
                 "布尔 4 个共享 DBB4200 的 D4200.0~.3，上位机按位写（DB1.DBX4200.n）——只改自己那一位，不会覆盖 MES 的 MES_heartbeat/COMPLETE。",
-                "Data (V2.18.8): Barcord = BYTE[18] plain ASCII at DBB4204~4221 (no S7 String header, zero-padded); " +
+                "Data (V2.18.9): Barcord = String[18] (S7 String, 2-byte header maxLen/actLen + 18 chars, 20 bytes at DBB4204~4223, zero-padded); " +
                 "Result = REAL 4-byte big-endian at DBB4224~4227 (OK=1.0 / NG=2.0 / none=0.0).\r\n" +
                 "The four booleans share DBB4200 (D4200.0~.3) and are written bit-wise (DB1.DBX4200.n), so the MES heartbeat/COMPLETE bits are never overwritten.");
             btnOk.Text = I18n.T("确  定", "OK");
@@ -364,16 +365,16 @@ namespace IrisVision.Views
         /// <summary>
         /// 生成一段可读的配置摘要（日志用，便于现场排查"到底连的是哪个地址/偏移"）。
         /// 例：Enabled=True, 19.87.6.50 rack0/slot2, DB1, 布尔 DBB4200(.0/.1/.2/.3),
-        ///     barcode4204(BYTE[18] ASCII)/result4224(REAL)
+        ///     barcode4204(String[18])/result4224(REAL)
         /// </summary>
         public static string DescribeConfig(S7RelayConfig c)
         {
             if (c == null) return "(空配置)";
-            int barcodeBytes = S7SignalCodec.NormalizeBarcodeBytes(c.BarcodeMaxChars);
+            int barcodeChars = S7SignalCodec.NormalizeBarcodeChars(c.BarcodeMaxChars);
             return $"Enabled={c.Enabled}，{c.IpAddress} rack{c.Rack}/slot{c.Slot}，DB{c.DataBlock}，"
                 + $"布尔 DBB{c.BoolByteOffset}（PLC心跳.{c.PlcHeartbeatBit}/MES心跳.{c.MesHeartbeatBit}/"
                 + $"ready.{c.ReadReadyBit}/complete.{c.ReadCompleteBit}），"
-                + $"barcode{c.BarcodeOffset}(BYTE[{barcodeBytes}] ASCII)/result{c.ResultOffset}(REAL)，"
+                + $"barcode{c.BarcodeOffset}(String[{barcodeChars}])/result{c.ResultOffset}(REAL)，"
                 + $"周期 写{c.WriteIntervalMs}ms/心跳{c.HeartbeatIntervalMs}ms，"
                 + $"结果发送={c.ResultMode}(超长兜底{c.AggregateIdleMs}ms)，详细日志={c.VerboseLog}";
         }

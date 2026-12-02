@@ -767,7 +767,8 @@ namespace IrisVision.Services
                     _readReadySetUtc = DateTime.UtcNow;
                     WriteBit(_cfg.BoolByteOffset, _cfg.ReadReadyBit, true, "Read_ready");
                     LogHelper.Info($"S7 中转：已写 DB{_cfg.DataBlock} 并置 Read_ready——SN=\"{piece.Serial}\"（{piece.Serial.Length} 字符）"
-                        + $" → DBB{_cfg.BarcodeOffset}（{S7SignalCodec.NormalizeBarcodeBytes(_cfg.BarcodeMaxChars)} 字节纯 ASCII）；判定={ResultText(piece.Result)} → DBD{_cfg.ResultOffset}（REAL）；"
+                        + $" → DBB{_cfg.BarcodeOffset}（S7 String[{S7SignalCodec.NormalizeBarcodeChars(_cfg.BarcodeMaxChars)}]，共 "
+                        + $"{S7SignalCodec.BarcodeAreaBytes(_cfg.BarcodeMaxChars)} 字节含 2 字节头）；判定={ResultText(piece.Result)} → DBD{_cfg.ResultOffset}（REAL）；"
                         + $"Read_ready=1 → D{_cfg.BoolByteOffset}.{_cfg.ReadReadyBit}；等待 MES 取走（队列剩余 {_pending.Count} 件）");
                 }
 
@@ -1062,13 +1063,15 @@ namespace IrisVision.Services
         }
 
         /// <summary>
-        /// 写 Barcord（V2.18.8：MES 点表 `Barcord BYTE[18]`，**纯 ASCII、无 S7 String 头**）。
-        /// 从 BarcodeOffset 起连续写 BarcodeMaxChars（默认 18）个字节：
-        /// 第 1 个字节就是条码首字符，不足补 0x00，超长硬截断并记 WARN。
-        /// 【为什么定长写】MES 按固定 18 字节读取；若按条码实际长度写，DB1 里会残留上一件的尾巴
-        /// （上一件 17 位、本件 12 位 → 后 5 位是旧值，MES 读到混合条码）。
-        /// 【与旧版的区别】V2.18.7 及以前写的是 S7 String（[0]=最大长度、[1]=实际长度、[2..]=ASCII），
-        /// 现在 MES 点表明确是 BYTE[18]，多写 2 字节头会让整段条码错位 2 位（乱码）。
+        /// 写 Barcord（V2.18.9：MES 点表 `Barcord String[18]`，**标准 S7 String，带 2 字节头**）。
+        /// 从 BarcodeOffset 起连续写 `2 + BarcodeMaxChars`（默认 20）个字节：
+        ///   byte0 = maxLen（字符容量，默认 18）
+        ///   byte1 = actLen（实际字符数）
+        ///   byte2.. = ASCII 字符，不足补 0x00，超长硬截断并记 WARN。
+        /// 【为什么必须有头】客户 MES 按 String 读：没有头就会把首字符 '0'(0x30=48) 当 maxLen，
+        /// 从第 3 字节开始取字符 → 条码丢前 2 位（`00789A25` 变 `789A25`）。
+        /// 【为什么整段写满】不足补 0x00；若按实际长度写，上一件长条码的尾巴会被 MES 读到。
+        /// 【地址】4204 起 20 字节占 DBB4204~4223，Result 在 4224，正好零重叠。
         /// </summary>
         private void WriteBarcode(string serial)
         {
@@ -1077,23 +1080,25 @@ namespace IrisVision.Services
 
         private void WriteBarcodeNoLock(string serial)
         {
-            // 字节数取配置（默认 18），归一化防脏配置把 Barcord 写到 Result 区
-            int byteCount = S7SignalCodec.NormalizeBarcodeBytes(_cfg.BarcodeMaxChars);
-            if (!CheckRange(_cfg.BarcodeOffset, byteCount, "Barcord")) return;
+            // 字符容量取配置（默认 18）；实际写 2 + 18 = 20 字节，越界校验按总字节算
+            int charCapacity = S7SignalCodec.NormalizeBarcodeChars(_cfg.BarcodeMaxChars);
+            int totalBytes = S7SignalCodec.BarcodeAreaBytes(charCapacity);
+            if (!CheckRange(_cfg.BarcodeOffset, totalBytes, "Barcord")) return;
             string code = (serial ?? "").Trim();
-            // 截断到安全长度（默认 18 字节）：纯 ASCII 一字符一字节，超长会压到后面的点
-            if (code.Length > byteCount)
+            // 截断到字符容量（默认 18 字符）：纯 ASCII 一字符一字节，超长会压到后面的点
+            if (code.Length > charCapacity)
             {
-                LogHelper.Warn($"S7 中转：SN 超长已截断（{code.Length} > {byteCount} 字节），原值={code}；"
-                    + "Barcord 区按 MES 点表为 BYTE[" + byteCount + "]（4204 起），"
-                    + "如需完整条码请与 MES 方确认扩大该区长度");
-                code = code.Substring(0, byteCount);
+                LogHelper.Warn($"S7 中转：SN 超长已截断（{code.Length} > {charCapacity} 字符），原值={code}；"
+                    + "Barcord 按 MES 点表为 String[" + charCapacity + "]（4204 起，含 2 字节头共 "
+                    + totalBytes + " 字节），如需完整条码请与 MES 方确认扩大该区容量");
+                code = code.Substring(0, charCapacity);
             }
-            byte[] buf = S7SignalCodec.BuildBarcodeBytes(code, byteCount);
+            byte[] buf = S7SignalCodec.BuildBarcodeBytes(code, charCapacity);
             WriteBytesNoLock(_cfg.BarcodeOffset, buf, "Barcord");
             if (_cfg.VerboseLog)
                 LogHelper.Info($"S7 中转[详细]：Barcord 写入 DB{_cfg.DataBlock}.DBB{_cfg.BarcodeOffset}"
-                    + $"（{byteCount} 字节纯 ASCII，无 S7 String 头）——\"{code}\"");
+                    + $"（S7 String[{charCapacity}]，共 {totalBytes} 字节：maxLen={charCapacity}、actLen={code.Length}）"
+                    + $"——\"{code}\"");
         }
 
         /// <summary>

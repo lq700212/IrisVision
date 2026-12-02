@@ -1,5 +1,60 @@
 # 版本改动记录
 
+## V2.18.9（2026-12-02）S7-300 中转 Barcord 修正为 S7 `String[18]`（带 2 字节头，占 20 字节）
+
+> V2.18.8 按"纯 ASCII `BYTE[18]`、无 S7 String 头"写条码，但客户 MES 与其他上位机通讯的实测截图显示
+> `BARCODE` 的类型是 **`String`**、值 `00789A25` 完整（首字符未丢）——若真是裸 ASCII，首字节 `'0'`=0x30=48
+> 会被 S7 当 `maxLen`，MES 从第 3 字节起读，**开头两位必然丢失**。三条独立证据（MES 截图类型/值、
+> `4204 → 4224` 正好差 20 字节 = 10 个字、PLC 工程师确认"MES 地址按字分配"）一致指向
+> **`Barcord` = `String[18]` @D4204，占 `DBB4204~4223`（2 字节头 + 18 字符 = 20 字节）**。
+> 本版只改写入格式，**地址不动**（4204/4224）、**MES 侧零改动**。
+
+### 改动范围
+
+- **`Utils/S7SignalCodec.cs`（唯一编解码来源）**：
+  - `BuildBarcodeBytes(text, charCapacity=18)` 改为标准 S7 String：
+    `[0]=maxLen(18)`、`[1]=actLen(实际字符数)`、`[2..]=ASCII`，**总长 = 2 + N = 20 字节**；
+  - `ParseBarcodeBytes` 优先按 S7 String 头解析（校验 maxLen/actLen 合法），
+    头不合法时回退旧裸 ASCII（兼容 V2.18.8 期间可能写进现场的数据），空/null 空安全返回空串；
+  - `MaxBarcodeBytes` → **`MaxBarcodeChars=18`**；`NormalizeBarcodeChars`（原 `NormalizeBarcodeBytes`）；
+    新增 `BarcodeHeaderBytes=2` 与 `BarcodeAreaBytes(charCapacity)`（= 2 + 容量，面积计算唯一入口）；
+  - `BuildPresets` 条码行长度 18 → **20**；`KindText` 由 `BYTE[18]` 改为 **`String[18]`**；
+    `Describe` 改为 `「SN」长度=17（S7 String[18]，共 20 字节）`；类注释记录三条证据与格式对照。
+- **`Services/S7RelayService.cs`（正式链路）**：`WriteBarcodeNoLock` 按 `2 + BarcodeMaxChars`（默认 20）字节
+  写并做 `CheckRange` 越界校验；截断 WARN 与详细日志改为"String[N] + 2 字节头（maxLen/actLen）"口径；
+  "已写 DB1"日志同步改为含头字节数（现场看日志即可判断写的是哪种格式）。
+- **`Utils/ConfigStore.cs`**：`BarcodeMaxChars` 归一改走 `NormalizeBarcodeChars`（1~18）；
+  条码区结束地址改为 `offset + 2 + 容量`，Result 落在 `[offset, offset+20)` 内仍自动迁到 4224（旧配置无感）。
+- **`Views/S7RelayConfigForm.cs`**：条码长度上限文案改"字符容量（String[18]，含 2 字节头共 20 字节）"；
+  "条码区与 Result 重叠"校验按 `2 + N` 计算并提示具体字节区间；`DescribeConfig` 摘要改
+  `barcode4204(String[18])/result4224(REAL)`；顶部数据口径提示与 ToolTip 全部同步。
+- **`Views/DeveloperModeForm.cs`（S7 测试页）**：手发条码改走 `BuildBarcodeBytes(code, charCapacity)`
+  （自动带 2 字节头），"当前值"列类型显示 `String[18]`。
+- **`Models/AppConfig.cs`（`S7RelayConfig` 注释）**：数据口径、地址定稿依据、`BarcodeMaxChars` 语义全部改
+  String[18] 口径（字段与默认值不变：`barcodeOffset=4204`、`barcodeMaxChars=18`、`resultOffset=4224`）。
+- **回归用例（`TestRunner` ㉓/㉓-b）**：条码总长 20、`[0]=18`/`[1]=长度`、字符从第 3 字节起、
+  17 位现场 SN 完整往返、超长 `actLen` 截断 18、`charCapacity=6` 总长 8、空条码 `12 00 + 18×00`、
+  旧裸 ASCII 回退、`BarcodeAreaBytes`、零重叠断言改 `4204+20=4224`、`DescribeConfig`/`Describe` 文案。
+- **文档**：`README.md` 可配置项与数据口径、`docs/IrisVision.md` 协议章节与版本记录、
+  `docs/S7-300_MES中转_上位机二次开发指南.md`（升 **V1.6**）、`docs/光阑视界内部手册.md`、`AGENTS.md` S7 红线。
+
+### 为什么这么改
+
+- **类型不匹配就是乱码，写法绕不过去**：MES 按点表类型解析，`String` 点位若喂裸 ASCII，
+  长度字节取到的是首字符的 ASCII 值（`'0'`=48 > 区容量），MES 侧表现是"条码丢前两位/整体错位"。
+  只有按标准 S7 String 写（maxLen/actLen + 字符）才能与客户截图里"值完整"的现象对齐。
+- **地址空间不用动**：`String[18]` 恰好 20 字节，`4204+20=4224` 与已定稿的 Result `REAL @4224` 严丝合缝、
+  零重叠无空洞；不扩 DB1、不改 MES 点表，风险最小。
+- **`BarcodeMaxChars` 仍表示"字符数"**：现场若点表最终明确为 `String[17]`，只需把该值配成 17，
+  代码按配置自动算 maxLen 与占用字节，不用改代码。
+
+### 优化点
+
+- 条码区面积收口到 `BarcodeAreaBytes()`，写入校验、配置迁移、重叠校验、UI 提示共用同一算式，
+  不会再出现"一处按 18、一处按 20"的错位。
+- 解析兼容旧裸 ASCII，升级当天 DB1 里残留的旧格式值不会显示成乱码，便于现场对照排查。
+- 日志同时打印"String[N]、含头共 M 字节、maxLen/actLen"，现场用 TIA/OPC 逐字节核对时可直接对上。
+
 ## V2.18.8（2026-12-02）S7-300 中转数据格式按 MES 点表定稿：Barcord `BYTE[18]` @4204、Result `REAL` @4224
 
 > 上一版把条码按 S7 String 写 22 字节（`[0]=20`、`[1]=len`、`[2..]=ASCII` @4204）、判定按 Word 2 字节写
