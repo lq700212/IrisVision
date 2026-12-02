@@ -137,11 +137,20 @@ namespace IrisVision.Utils
             // "每个布尔一个字节偏移 + 8400/8402/8404/8406/8408/8428"，升级后必须自动迁移，否则
             // 现场沿用旧 json 会继续写 8400（MES 读不到），或条码/判定写到 8408/8428（越界语义错）。
             // 迁移判据：条码/判定偏移 ≥8000 基本只可能是旧的"字索引×2"值（DB1 只有 8432 字节，
-            // 新语义下现场填的 D 号都在 4000~4300 一带），故统一拉回新默认 4204/4214。
+            // 新语义下现场填的 D 号都在 4000~4300 一带），故统一拉回新默认 4204/4224。
+            //
+            // V2.18.8：Result 后移到 4224——Barcord 按 MES 点表是 BYTE[18] @4204（占 DBB4204~4221），
+            // 旧默认 Result=4214 与它物理重叠（17 位 SN 就会压到 Result）。所以除了 ≥8000 的脏值，
+            // "Result 起点落在 Barcord 区内"也必须迁到 4224（旧 json 的 4214 就是这条路径）。
             if (cfg.S7Relay.BarcodeOffset <= 0 || cfg.S7Relay.BarcodeOffset >= 8000)
                 cfg.S7Relay.BarcodeOffset = 4204;
-            if (cfg.S7Relay.ResultOffset <= 0 || cfg.S7Relay.ResultOffset >= 8000)
-                cfg.S7Relay.ResultOffset = 4214;
+            // 条码字节数兜底：1~18（MES 点表 BYTE[18]），0/负数/超上限一律回 18
+            cfg.S7Relay.BarcodeMaxChars = S7SignalCodec.NormalizeBarcodeBytes(cfg.S7Relay.BarcodeMaxChars);
+            int barcodeEnd = cfg.S7Relay.BarcodeOffset + cfg.S7Relay.BarcodeMaxChars;
+            if (cfg.S7Relay.ResultOffset <= 0 || cfg.S7Relay.ResultOffset >= 8000
+                || (cfg.S7Relay.ResultOffset >= cfg.S7Relay.BarcodeOffset
+                    && cfg.S7Relay.ResultOffset < barcodeEnd))
+                cfg.S7Relay.ResultOffset = 4224;
             // 布尔字节偏移与 4 个位号的脏值兜底（手改 json 写错时防越界/位号冲突把 DB1 改乱）。
             // 位号必须 0~7；重复值这里不强行改（现场可能有特殊约定），由配置窗体的保存校验拦截。
             if (cfg.S7Relay.BoolByteOffset <= 0 || cfg.S7Relay.BoolByteOffset >= 8431)

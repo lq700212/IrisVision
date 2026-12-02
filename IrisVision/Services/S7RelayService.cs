@@ -55,8 +55,8 @@ namespace IrisVision.Services
     /// │                                    └─ 定时写线程（200ms）────────────►│ DB1  │
     /// │                                       ① 心跳翻转（1s，按位写 D4200.0）│      │
     /// │                                       ② Read_ready 握手（D4200.2）   │      │
-    /// │                                       ③ Barcode（22 字节 S7 String） │      │
-    /// │                                       ④ Result（2 字节大端 Word）    │      │
+    /// │                                       ③ Barcode（18 字节纯 ASCII）   │      │
+    /// │                                       ④ Result（4 字节大端 REAL）    │      │
     /// │                                       ⑤ 按位读 MES 心跳/COMPLETE     │      │
     /// └──────────────────────────────────────────────────────────────────────┘
     ///
@@ -336,7 +336,7 @@ namespace IrisVision.Services
                     warn = EnqueueSettledLocked(_serial, normalized);
                 }
                 log = $"S7 中转：收到点位判定={ResultText(normalized)}"
-                    + $"（ResultMode=PerStation，已入待发送队列，下个写入周期即写 DB{_cfg.DataBlock}.DBW{_cfg.ResultOffset}）";
+                    + $"（ResultMode=PerStation，已入待发送队列，下个写入周期即写 DB{_cfg.DataBlock}.DBD{_cfg.ResultOffset}）";
             }
             else
             {
@@ -395,7 +395,7 @@ namespace IrisVision.Services
                             warn = EnqueueSettledLocked(_pieceSerial, _result);
                             log = $"S7 中转：本件 {_doneStations.Count}/{_expectedStations.Count} 个点位已全部完成，"
                                 + $"汇总判定={ResultText(_result)}"
-                                + $"（ResultMode=Aggregate，已入待发送队列，接下来写 DB{_cfg.DataBlock}.DBW{_cfg.ResultOffset}）";
+                                + $"（ResultMode=Aggregate，已入待发送队列，接下来写 DB{_cfg.DataBlock}.DBD{_cfg.ResultOffset}）";
                         }
                         else
                         {
@@ -767,7 +767,7 @@ namespace IrisVision.Services
                     _readReadySetUtc = DateTime.UtcNow;
                     WriteBit(_cfg.BoolByteOffset, _cfg.ReadReadyBit, true, "Read_ready");
                     LogHelper.Info($"S7 中转：已写 DB{_cfg.DataBlock} 并置 Read_ready——SN=\"{piece.Serial}\"（{piece.Serial.Length} 字符）"
-                        + $" → DBB{_cfg.BarcodeOffset}；判定={ResultText(piece.Result)} → DBW{_cfg.ResultOffset}；"
+                        + $" → DBB{_cfg.BarcodeOffset}（{S7SignalCodec.NormalizeBarcodeBytes(_cfg.BarcodeMaxChars)} 字节纯 ASCII）；判定={ResultText(piece.Result)} → DBD{_cfg.ResultOffset}（REAL）；"
                         + $"Read_ready=1 → D{_cfg.BoolByteOffset}.{_cfg.ReadReadyBit}；等待 MES 取走（队列剩余 {_pending.Count} 件）");
                 }
 
@@ -910,7 +910,7 @@ namespace IrisVision.Services
                     + $"PLC_heartbeat={BoolText(_heartbeat)}→D{_cfg.BoolByteOffset}.{_cfg.PlcHeartbeatBit}，"
                     + $"Read_ready={BoolText(_readReady)}→D{_cfg.BoolByteOffset}.{_cfg.ReadReadyBit}，"
                     + (serial != null
-                        ? $"SN=\"{serial}\"，判定={ResultText(result)}→DBW{_cfg.ResultOffset}"
+                        ? $"SN=\"{serial}\"，判定={ResultText(result)}→DBD{_cfg.ResultOffset}（REAL）"
                         : "无待发送件（Barcord/Result 保持 DB1 原值不写）"));
             }
             catch (Exception ex)
@@ -1062,11 +1062,13 @@ namespace IrisVision.Services
         }
 
         /// <summary>
-        /// 写 Barcord（S7 String，22 字节，文档 4.3/7.4）：
-        /// 偏移 0=最大长度（固定 20，与 MES 点表 S7STRING4204,20 对齐）、
-        /// 偏移 1=实际长度、偏移 2~21=ASCII 字符（不足补 0）。
-        /// 【长度硬约束】按 BarcodeMaxChars（默认 18）截断——S7 String 占 22 字节、与 Result
-        /// 重叠 2 字节，19 位起会覆盖 Result（文档 4.4），必须在写之前截断。
+        /// 写 Barcord（V2.18.8：MES 点表 `Barcord BYTE[18]`，**纯 ASCII、无 S7 String 头**）。
+        /// 从 BarcodeOffset 起连续写 BarcodeMaxChars（默认 18）个字节：
+        /// 第 1 个字节就是条码首字符，不足补 0x00，超长硬截断并记 WARN。
+        /// 【为什么定长写】MES 按固定 18 字节读取；若按条码实际长度写，DB1 里会残留上一件的尾巴
+        /// （上一件 17 位、本件 12 位 → 后 5 位是旧值，MES 读到混合条码）。
+        /// 【与旧版的区别】V2.18.7 及以前写的是 S7 String（[0]=最大长度、[1]=实际长度、[2..]=ASCII），
+        /// 现在 MES 点表明确是 BYTE[18]，多写 2 字节头会让整段条码错位 2 位（乱码）。
         /// </summary>
         private void WriteBarcode(string serial)
         {
@@ -1075,31 +1077,31 @@ namespace IrisVision.Services
 
         private void WriteBarcodeNoLock(string serial)
         {
-            if (!CheckRange(_cfg.BarcodeOffset, 22, "Barcord")) return;
-            var buf = new byte[22];
-            buf[0] = 20;   // 最大长度固定 20（MES 点表 S7STRING4204,20）
+            // 字节数取配置（默认 18），归一化防脏配置把 Barcord 写到 Result 区
+            int byteCount = S7SignalCodec.NormalizeBarcodeBytes(_cfg.BarcodeMaxChars);
+            if (!CheckRange(_cfg.BarcodeOffset, byteCount, "Barcord")) return;
             string code = (serial ?? "").Trim();
-            // 截断到安全长度（默认 18）：超长会覆盖 Result，必须硬截断并留痕
-            int maxChars = Math.Max(1, Math.Min(20, _cfg.BarcodeMaxChars));
-            if (code.Length > maxChars)
+            // 截断到安全长度（默认 18 字节）：纯 ASCII 一字符一字节，超长会压到后面的点
+            if (code.Length > byteCount)
             {
-                LogHelper.Warn($"S7 中转：SN 超长已截断（{code.Length} > {maxChars} 字符），原值={code}；"
-                    + "条码 19 位起会覆盖 Result（文档 4.4），如需完整条码请联系 MES 方调整 Result 地址");
-                code = code.Substring(0, maxChars);
+                LogHelper.Warn($"S7 中转：SN 超长已截断（{code.Length} > {byteCount} 字节），原值={code}；"
+                    + "Barcord 区按 MES 点表为 BYTE[" + byteCount + "]（4204 起），"
+                    + "如需完整条码请与 MES 方确认扩大该区长度");
+                code = code.Substring(0, byteCount);
             }
-            buf[1] = (byte)code.Length;   // 实际长度
-            if (code.Length > 0)
-                Encoding.ASCII.GetBytes(code).CopyTo(buf, 2);
+            byte[] buf = S7SignalCodec.BuildBarcodeBytes(code, byteCount);
             WriteBytesNoLock(_cfg.BarcodeOffset, buf, "Barcord");
             if (_cfg.VerboseLog)
                 LogHelper.Info($"S7 中转[详细]：Barcord 写入 DB{_cfg.DataBlock}.DBB{_cfg.BarcodeOffset}"
-                    + $"（22 字节，头[最大长度]={buf[0]}，头[实际长度]={code.Length}）——\"{code}\"");
+                    + $"（{byteCount} 字节纯 ASCII，无 S7 String 头）——\"{code}\"");
         }
 
         /// <summary>
-        /// 写 Result（2 字节大端 Word，文档 7.5）：OK=1 → {0x00,0x01}，NG=2 → {0x00,0x02}。
-        /// 【红线】不用 BitConverter.GetBytes（小端会写反），手动"高字节在前"组装。
-        /// 值钳到 0~65535：负数/超界按 0 写（Word 是 16 位无符号）。
+        /// 写 Result（V2.18.8：MES 点表 `Result REAL`，4 字节大端浮点）。
+        /// OK=1 → {3F 80 00 00}、NG=2 → {40 00 00 00}、未出=0 → {00 00 00 00}。
+        /// 【红线】不能直接把 BitConverter.GetBytes 的结果写出去（x86 是小端，
+        /// MES 按 REAL 会读成大数/0），统一走 S7SignalCodec.BuildReal 做"单精度 → 大端"转换。
+        /// 负数按 0 写（Result 只有 0/1/2，负数只可能是上游脏值）。
         /// </summary>
         private void WriteResult(int result)
         {
@@ -1108,17 +1110,14 @@ namespace IrisVision.Services
 
         private void WriteResultNoLock(int result)
         {
-            if (!CheckRange(_cfg.ResultOffset, 2, "Result")) return;
+            if (!CheckRange(_cfg.ResultOffset, S7SignalCodec.RealTotalBytes, "Result")) return;
             int v = result;
             if (v < 0) v = 0;
-            if (v > 65535) v = 65535;
-            var buf = new byte[2];
-            buf[0] = (byte)((v >> 8) & 0xFF);   // 高字节在前（S7 大端）
-            buf[1] = (byte)(v & 0xFF);
+            byte[] buf = S7SignalCodec.BuildReal(v);
             WriteBytesNoLock(_cfg.ResultOffset, buf, "Result");
             if (_cfg.VerboseLog)
-                LogHelper.Info($"S7 中转[详细]：Result 写入 DB{_cfg.DataBlock}.DBW{_cfg.ResultOffset}="
-                    + $"{ResultText(v)}（字节 {BytesPreview(buf)}，大端高字节在前）");
+                LogHelper.Info($"S7 中转[详细]：Result 写入 DB{_cfg.DataBlock}.DBD{_cfg.ResultOffset}="
+                    + $"{ResultText(v)}（REAL 4 字节 {BytesPreview(buf)}，大端 IEEE754）");
         }
 
         /// <summary>

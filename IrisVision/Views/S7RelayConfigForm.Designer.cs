@@ -19,10 +19,10 @@ namespace IrisVision.Views
     ///   │ ── DB1 地址（已实测 D4200=DBB4200；4 个布尔共享一个字节）──│
     ///   │ 布尔字节偏移:[4200]                                        │
     ///   │ PLC心跳位:[0] MES心跳位:[1] Ready位:[2] COMPLETE位:[3]     │
-    ///   │ COMPLETE位:[3] 条码偏移:[4204] 判定偏移:[4214]             │
+    ///   │ COMPLETE位:[3] 条码偏移:[4204] 判定偏移:[4224]             │
     ///   │ 结果发送:[整件汇总▾]  超长兜底(ms):[300000]                │
     ///   │ ┌──────────────────────────────────────────────────────┐   │
-    ///   │ │说明：SN=本件扫码值（截断18位）、判定 OK=1/NG=2        │   │
+    ///   │ │说明：Barcord=BYTE[18] 纯 ASCII、Result=REAL @4224     │   │
     ///   │ └──────────────────────────────────────────────────────┘   │
     ///   │ [btnCancel 取 消]                       [btnOk 确 定]      │
     ///   └────────────────────────────────────────────────────────────┘
@@ -326,12 +326,12 @@ namespace IrisVision.Views
             // nudBarcodeLen
             // 
             this.nudBarcodeLen.Location = new System.Drawing.Point(350, 187);
-            this.nudBarcodeLen.Maximum = new decimal(new int[] { 20, 0, 0, 0 });
+            this.nudBarcodeLen.Maximum = new decimal(new int[] { 18, 0, 0, 0 });
             this.nudBarcodeLen.Minimum = new decimal(new int[] { 1, 0, 0, 0 });
             this.nudBarcodeLen.Name = "nudBarcodeLen";
             this.nudBarcodeLen.Size = new System.Drawing.Size(70, 25);
             this.nudBarcodeLen.TabIndex = 19;
-            this.tip.SetToolTip(this.nudBarcodeLen, "条码写入 DB1 的最大字符数（默认 18）。\r\n⚠️ S7 String 占 22 字节、与 Result 重叠 2 字节——19 位起会覆盖 Result（指南 4.4），故必须 ≤18。\r\n超长会被硬截断并记 WARN 日志。");
+            this.tip.SetToolTip(this.nudBarcodeLen, "Barcord 写入 DB1 的字节数（默认 18 = MES 点表 BYTE[18]）。\r\n纯 ASCII 一字符一字节、无 S7 String 头：18 就是最多 18 个字符。\r\n上位机按本值定长写（不足补 0，清掉上一件的长尾巴），超长硬截断并记 WARN。");
             // 
             // lblOffsetsTitle
             // 
@@ -451,7 +451,7 @@ namespace IrisVision.Views
             this.nudBarcodeOffset.Name = "nudBarcodeOffset";
             this.nudBarcodeOffset.Size = new System.Drawing.Size(80, 25);
             this.nudBarcodeOffset.TabIndex = 32;
-            this.tip.SetToolTip(this.nudBarcodeOffset, "Barcord 的 S7 String 起始字节偏移（MES 点表 D4204，默认 4204）。\r\n占 22 字节：0=最大长度(20)、1=实际长度、2~21=ASCII。\r\n⚠️ MES 点表把 Barcord 写成 BYTE[18]、Result 写成 REAL，且 4204+18 会压到 4214——\r\n这两段的真实类型/长度请现场用同样方法（写可识别值看 MES 变化）确认后按需调整。");
+            this.tip.SetToolTip(this.nudBarcodeOffset, "Barcord 起始字节偏移（MES 点表 D4204，默认 4204）。\r\n按 BYTE[18] 纯 ASCII 写：没有 S7 String 头，第 1 字节就是条码首字符，\r\n占 DBB4204~4221（18 字节，不足补 0）。\r\n⚠️ 必须保证「条码偏移 + 条码长度 ≤ 判定偏移」，否则 Result 会覆盖条码尾部。");
             // 
             // lblResultOffset
             // 
@@ -469,7 +469,7 @@ namespace IrisVision.Views
             this.nudResultOffset.Name = "nudResultOffset";
             this.nudResultOffset.Size = new System.Drawing.Size(80, 25);
             this.nudResultOffset.TabIndex = 34;
-            this.tip.SetToolTip(this.nudResultOffset, "Result 的 Word 字节偏移（MES 点表 D4214，默认 4214）。\r\n写大端 2 字节（高字节在前）：OK=1 → {00 01}、NG=2 → {00 02}。\r\n⚠️ MES 点表把 Result 标成 REAL（4 字节浮点）；若 MES 真按 REAL 取，需要 MES 侧改点表或上位机改写法，\r\n现场先确认 MES 显示的值是否正确（1/2 还是乱码大数）。");
+            this.tip.SetToolTip(this.nudResultOffset, "Result 的 REAL 起始字节偏移（MES 新地址 D4224，默认 4224）。\r\n写 4 字节大端 IEEE754：OK=1.0 → {3F 80 00 00}、NG=2.0 → {40 00 00 00}、未出=0.0 → {00 00 00 00}。\r\n【为什么是 4224】原 4214 与 Barcord（4204 起 18 字节到 4221）重叠，客户已确认 Result 后移；\r\nBarcord 保持 4204 不动。");
             // 
             // lblResultMode
             // 结果发送粒度（V2.18.1）：决定"一个工件往 MES 发几条"。
@@ -538,7 +538,7 @@ namespace IrisVision.Views
             this.lblHint.Padding = new System.Windows.Forms.Padding(10, 8, 10, 8);
             this.lblHint.Size = new System.Drawing.Size(710, 68);
             this.lblHint.TabIndex = 39;
-            this.lblHint.Text = "数据口径：SN = 本件扫码值（超 18 位截断）；判定 Result = OK(1) / NG(2)，与汇川结果寄存器编码一致。\r\n布尔信号 4 个共享 DBB4200 的 D4200.0~.3，上位机按位写（DB1.DBX4200.n）——只改自己那一位，不会覆盖 MES 的 MES_heartbeat/COMPLETE。";
+            this.lblHint.Text = "数据口径（V2.18.8 定稿）：Barcord = BYTE[18] 纯 ASCII（无 S7 String 头，DBB4204~4221，不足补 0）；Result = REAL 4 字节大端 @DBB4224~4227（OK=1.0 / NG=2.0 / 未出=0.0）。\r\n布尔 4 个共享 DBB4200 的 D4200.0~.3，上位机按位写（DB1.DBX4200.n）——只改自己那一位，不会覆盖 MES 的 MES_heartbeat/COMPLETE。";
             // 
             // btnOk
             // 

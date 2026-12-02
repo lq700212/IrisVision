@@ -1341,7 +1341,7 @@ namespace IrisVision.Models
     ///
     /// 【为什么需要这个开关】一台相机有多个拍照点位（U171 上相机 20 个 + 下相机 4 个），
     /// 协调器是"PLC 请求一个点位 → 拍一次 → 出一个 OK/NG"逐点位跑的。而 MES 点表里
-    /// Result 只有一个 Word（W4214），没有"第 N 个点位"的维度。于是"一个工件该往 MES 发几条"
+    /// Result 只有一个 REAL（D4224），没有"第 N 个点位"的维度。于是"一个工件该往 MES 发几条"
     /// 就有两种合理口径，现场按 MES 的统计要求二选一：
     ///
     ///   - Aggregate（汇总，**默认**）：整件所有点位拍完后只发 **一条**，
@@ -1385,11 +1385,13 @@ namespace IrisVision.Models
     /// 上位机写入不会影响汇川设备和产线运行。
     /// 完整施工依据与联调步骤见 docs/S7-300_MES中转_上位机二次开发指南.md。
     ///
-    /// 【数据口径（V2.18.0 定稿）】
-    ///   - Barcode：本件扫码 SN（扫码枪读码 / 人工补录），硬截断到 18 位（见 4.4 条码长度硬约束：
-    ///     S7 String 占 22 字节、与 Result 重叠 2 字节，超过 18 位会覆盖 Result）；
-    ///   - Result：本件判定码，OK=1 / NG=2（与本项目汇川结果寄存器 40004/40005/40006 的 1=OK、
-    ///     2=NG 编码完全一致，MES 侧语义不打架）；
+    /// 【数据口径（V2.18.8 定稿，取代 V2.18.0 的 S7 String/Word 假设）】
+    ///   - Barcode：本件扫码 SN（扫码枪读码 / 人工补录），按 MES 点表的 **`BYTE[18]` 纯 ASCII**
+    ///     写入（**没有 S7 String 的 2 字节头**），定长 `BarcodeMaxChars`（默认 18）字节、
+    ///     不足补 `0x00`、超长硬截断并记 WARN；起点仍为 `D4204`；
+    ///   - Result：本件判定码，按 MES 点表的 **`REAL`（大端 4 字节浮点）** 写入，
+    ///     **OK=1.0 → `3F 80 00 00`、NG=2.0 → `40 00 00 00`、未出=0.0 → `00 00 00 00`**
+    ///     （语义与汇川结果寄存器 40004/40005/40006 的 1=OK、2=NG 一致，只是 S7 侧用浮点表示）；
     ///   - PLC_heartbeat：上位机每秒翻转一次（0↔1），表示与汇川通讯正常；
     ///   - Read_ready：新数据（SN/判定）就绪时置 1，MES 读完后由 MES 写 COMPLETE=1，
     ///     上位机见到 COMPLETE 再清 Read_ready（三拍握手，见 Services/S7RelayService）。
@@ -1405,10 +1407,14 @@ namespace IrisVision.Models
     /// 心跳每秒翻转就会把 MES 的 MES_heartbeat/COMPLETE 抹掉。故改为【共享字节偏移 + 各自位号】，
     /// 写入走 S7 位地址（DB1.DBX4200.n），只改自己那一位。
     ///
-    /// 【Barcord / Result 的偏移仍需现场实测】MES 点表写的是 `Barcord BYTE[18] D4204`、
-    /// `Result REAL D4214`，但这两段地址按"同号字节偏移"会互相重叠（4204+18=4222 > 4214），
-    /// 说明 MES 侧 OPC 组态不一定与 D 号同号。默认先按 4204 / 4214 填（与 D4200 同号口径），
-    /// 现场用同样方法（写一个可识别值 → 看 OPC 里 Barcord/Result 是否变化）确认后再改配置。
+    /// 【Barcord / Result 地址已定稿（V2.18.8，客户已确认）】原方案 Barcord `BYTE[18] @ D4204`
+    /// 占 `DBB4204~4221`，而 Result 在 `D4214~4217`，两者物理重叠（17 位 SN 就会压到 Result）。
+    /// 现按"**Barcord 不动、Result 后移**"的最小改动方案（MES 只改 Result 一行地址）：
+    ///   - Barcord：`BYTE[18]` 仍在 `D4204`（`DBB4204~4221`）；
+    ///   - Result ：`REAL` 移到 `D4224`（`DBB4224~4227`）；
+    ///   - `DBB4204~4221` 之后到 `4223`、`4228` 起全部留空，两段零重叠。
+    /// 上位机必须按点表类型写（纯 ASCII / REAL），否则 MES 读出来是乱码或大数——
+    /// 见 <see cref="BarcodeOffset"/> / <see cref="ResultOffset"/> / <see cref="BarcodeMaxChars"/> 的注释。
     /// </summary>
     public class S7RelayConfig
     {
@@ -1470,19 +1476,25 @@ namespace IrisVision.Models
         /// 【只读不写】该位由 MES 写入，上位机读它判断"MES 已取走本件数据"，读到 1 即清 Read_ready。</summary>
         public int ReadCompleteBit { get; set; } = 3;
 
-        /// <summary>Barcord 的 S7 String 起始字节偏移（V2.18.7 默认 4204 = MES 点表 D4204）。
-        /// 占 22 字节：偏移 0=最大长度(固定 20)、偏移 1=实际长度、偏移 2~21=ASCII 字符。
-        /// ⚠️ 与 <see cref="ResultOffset"/> 的重叠风险见类注释"Barcord/Result 的偏移仍需现场实测"。</summary>
+        /// <summary>Barcord 起始字节偏移（V2.18.8 定稿默认 4204 = MES 点表 D4204）。
+        /// 按 MES 点表的 **`BYTE[18]` 纯 ASCII** 写入：**没有 S7 String 头**，
+        /// 从本偏移起连续写 <see cref="BarcodeMaxChars"/> 个字节（默认 18），不足补 0x00。
+        /// 占用 DBB4204~4221；4204 之后到 Result（默认 4224）之间留 2 字节空档。</summary>
         public int BarcodeOffset { get; set; } = 4204;
 
-        /// <summary>Result 的 Word 字节偏移（V2.18.7 默认 4214 = MES 点表 D4214）。
-        /// 写大端 2 字节（高字节在前）：OK=1 → {0x00,0x01}，NG=2 → {0x00,0x02}。
-        /// ⚠️ 不要用 BitConverter.GetBytes（小端会写反），本服务内部已按"高字节在前"手动组装。</summary>
-        public int ResultOffset { get; set; } = 4214;
+        /// <summary>Result 的 REAL 字节偏移（V2.18.8 定稿默认 4224 = MES 点表新地址 D4224）。
+        /// 按 MES 点表的 **`REAL`（4 字节大端浮点）** 写入：OK=1.0 → {3F 80 00 00}、
+        /// NG=2.0 → {40 00 00 00}、未出=0.0 → {00 00 00 00}。
+        /// **为什么是 4224**：原 4214~4217 与 Barcord（4204 起 18 字节到 4221）重叠，
+        /// 客户已确认把 Result 后移到 4224（4 字节对齐），Barcord 保持 4204 不动。
+        /// ⚠️ 不要用 BitConverter.GetBytes（x86 小端会写反），本服务内部按"大端高字节在前"组装。</summary>
+        public int ResultOffset { get; set; } = 4224;
 
-        /// <summary>条码最大长度（文档 4.3/4.4，默认 18）。
-        /// S7 String 头里"最大长度"字段固定写 20（MES 点表 S7STRING4204,20），但字符区只有 18 位
-        /// 是安全的：19 位起会覆盖 Result。上位机写 Barcord 时按本值硬截断。</summary>
+        /// <summary>条码写入的字节数（V2.18.8，默认 18 = MES 点表 `BYTE[18]`）。
+        /// 纯 ASCII 一字符一字节、**无 2 字节头**：18 就是最多 18 个字符。
+        /// 上位机写 Barcord 时按本值定长写（不足补 0x00，保证上一件的长尾巴被清掉），
+        /// 超过则硬截断并记 WARN。改大时必须同时确认 `BarcodeOffset + BarcodeMaxChars`
+        /// 不超过 <see cref="ResultOffset"/>（配置窗体有重叠校验）。</summary>
         public int BarcodeMaxChars { get; set; } = 18;
 
         /// <summary>

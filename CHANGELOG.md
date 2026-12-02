@@ -1,5 +1,62 @@
 # 版本改动记录
 
+## V2.18.8（2026-12-02）S7-300 中转数据格式按 MES 点表定稿：Barcord `BYTE[18]` @4204、Result `REAL` @4224
+
+> 上一版把条码按 S7 String 写 22 字节（`[0]=20`、`[1]=len`、`[2..]=ASCII` @4204）、判定按 Word 2 字节写
+> @4214，但 MES 点表实际是 **`BARCODE` = `BYTE[18]` @4204**、**`RESULT` = `REAL` @4214**：
+> ① `4204+18=4222` 压到 `4214~4217`，两段**物理重叠**——写周期"先条码后判定"，Result 会把 SN 第 11~14 位
+> 覆盖掉（现场 17 位 SN 必现）；② 类型也不匹配——多写的 2 字节 String 头让 MES 读条码整体错位，
+> REAL 点位按 Word 读出来是 `1.4E-45` 这类无效极小数。客户 2026-12-02 确认最小改动方案：
+> **Barcord 保持 `BYTE[18]` @D4204 不动、Result 后移到 `REAL` @D4224**（MES 只改 RESULT 一行），
+> 两段零重叠（4204~4221 / 4224~4227，4222~4223 留空），上位机本版按此整体切换数据类型。
+
+### 改动范围
+
+- **`Models/AppConfig.cs`（`S7RelayConfig`）**：
+  - `ResultOffset` 默认 4214 → **4224**；`BarcodeOffset` 保持 4204。
+  - `BarcodeMaxChars` 语义明确为"条码 BYTE 区字节数"（默认 18），类/属性注释重写，
+    删除"点表类型与重叠待现场确认"的旧说法，改为记录客户确认结论。
+- **`Utils/S7SignalCodec.cs`（编解码唯一来源，API 整体替换）**：
+  - `S7SignalKind` 由 `Boolean/Barcode/Word` 改为 `Boolean/Barcode/Real`；删 `BuildWord`/`ParseWord`。
+  - 删 `BuildS7String`/`ParseS7String`；新增 `BuildBarcodeBytes`/`ParseBarcodeBytes`
+    （定长 N 字节纯 ASCII、**无 String 头**、不足补 `0x00`、解析读到首个 `0x00` 为止）。
+  - 新增 `BuildReal`/`ParseReal`（IEEE754 单精度**大端**，不用 `BitConverter` 直接写，避免小端反转）。
+  - 新增常量 `MaxBarcodeBytes=18` / `RealTotalBytes=4` / `Db1Size=8432` 与 `NormalizeBarcodeBytes`。
+  - `BuildPresets`：条码长度 22→**18**、结果长度 2→**4** 且类型 Word→**Real**；
+    `Describe` 改为 `1（OK）[3F 80 00 00]`、`「SN」长度=17（18 字节纯 ASCII）` 等新口径。
+- **`Services/S7RelayService.cs`（正式写入链路）**：
+  - `WriteBarcodeNoLock`：22 字节 S7 String → **18 字节纯 ASCII 定长**（写出前整段清零，短码不会残留旧尾巴）。
+  - `WriteResultNoLock`：大端 Word → **REAL 4 字节大端**（OK=1.0 → `3F 80 00 00`、NG=2.0 → `40 00 00 00`、未出=0.0）。
+  - `CheckRange` 按新长度（18/4）校验；失败日志/写入日志的 `DBW` 全部改 `DBD`；类头 ASCII 图同步。
+- **`Utils/ConfigStore.cs`（旧配置自动迁移）**：`ResultOffset` 非法、或**落在条码区 `[barcode, barcode+len)` 内**
+  （旧默认 4214 正中）一律迁到 4224；`BarcodeMaxChars` 经 `NormalizeBarcodeBytes` 归一到 1~18；
+  原有"≥8000 脏值拉回 4204"逻辑保留。
+- **`Views/S7RelayConfigForm.cs` + `.Designer.cs`**：条码长度上限 20→**18**；
+  新增**"条码区与 Result 区不得重叠"**与"Result 4 字节不得超 DB1 边界（8432）"两道硬校验；
+  `DescribeConfig` 摘要改为 `barcode4204(BYTE[18] ASCII)/result4224(REAL)`；提示文字/ToolTip/ASCII 布局图全部改新口径。
+- **`Views/DeveloperModeForm.cs`（S7 测试页）**：预置表条码行类型 `BYTE[18]`、判定行 `REAL`；
+  `TryBuildS7SignalBytes` 改 Real/Byte 分支（Result 仍填 1/2，按 REAL 组装）；"联调要点"文案改
+  "18 字节纯 ASCII + REAL 4 字节 + 零重叠"。
+- **测试与文档**：`TestRunner` ㉓/㉓-b 组改新口径（默认 4204/4224、旧 4214 自动迁移幂等、
+  17 位现场 SN 完整写入、REAL `3F800000`/`40000000`、零重叠断言、`DescribeConfig` 摘要）；
+  同步 `README.md`、`docs/IrisVision.md`、`docs/S7-300_MES中转_上位机二次开发指南.md`（升 V1.5）、
+  `docs/光阑视界内部手册.md` 与 `AGENTS.md` S7 红线。
+
+### 为什么这么改
+
+- **重叠是物理冲突，不能靠上位机写法绕过**：只要 Result 还在 4214，条码一过 10 个字符就压上去；
+  现场 SN 17 位，必然中招。改地址是唯一根治办法，而"只挪 Result"把 MES 的改动压到一行。
+- **类型必须与点表一致**：MES 的驱动按点表类型解析，`BYTE[18]` 不接受 String 头、`REAL` 不接受 Word 位模式，
+  上位机单方面"能用就行"的写法在 MES 侧就是乱码/无效值。
+- **不做格式开关回退**：避免"配置选错导致现场静默发错数据"，统一按定稿类型写；旧配置靠地址迁移自愈。
+
+### 优化点
+
+- 条码定长写满 18 字节顺带清掉上一件的残留尾巴（旧实现短码后可能残留旧字符）。
+- REAL 直接按 IEEE754 大端组装，日志里同时给十六进制（`3F 80 00 00`），现场用 OPC/TIA 逐字节对得上。
+- 配置弹窗把"重叠/越界"从运行期隐患提前成保存期硬拦截，填错保存不了，不会等到现场才发现。
+- 回归用例锁死新口径（含 17 位真实 SN 与 REAL 字节），后续改动若回退会被测试直接拦下。
+
 ## V2.18.7（2026-12-01）S7 中转地址按现场实测校正：D4200 = DBB4200，4 个布尔共享字节按位写
 
 > 现场用 OPC 客户端逐字节实测，坐实了 MES 点表的地址语义：**MES 的 `D4200` 就是 `DB1.DBB4200`

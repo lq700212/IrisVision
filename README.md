@@ -6,7 +6,7 @@
 它派两台基恩士相机切程序开拍，每张图一个 OK/NG 徽标落进大屏窗口矩阵，
 判定立刻写回 PLC 放行，图片按 SN 全量归档。**
 
-![version](https://img.shields.io/badge/version-V2.18.6-blue)
+![version](https://img.shields.io/badge/version-V2.18.8-blue)
 ![framework](https://img.shields.io/badge/-.NET%20Framework%204.7.2%20WinForms-5C2D91?logo=dotnet)
 ![language](https://img.shields.io/badge/language-C%23%207.3-239120?logo=csharp)
 ![platform](https://img.shields.io/badge/platform-Windows-0078D6?logo=windows)
@@ -323,20 +323,23 @@ modelStationPrograms:
 | `mesHeartbeatBit` | 1 | MES_heartbit（MES `D4200.1`）——**只读**，MES 写 |
 | `readReadyBit` | 2 | READY（MES `D4200.2`） |
 | `readCompleteBit` | 3 | COMPLETE（MES `D4200.3`）——**只读**，MES 写 |
-| `barcodeOffset` | 4204 | BARCODE（`D4204`，按 S7 String 22 字节写） |
-| `resultOffset` | 4214 | RESULT（MES `D4214`），OK=1 / NG=2 |
-| `barcodeMaxChars` | 18 | **必须 ≤18**：19 位起会覆盖 Result（指南 4.4） |
+| `barcodeOffset` | 4204 | BARCODE（`D4204`，**BYTE[18] 纯 ASCII、无 S7 String 头**，占 `DBB4204~4221`） |
+| `resultOffset` | 4224 | RESULT（**V2.18.8 客户确认后移到 `D4224`**，REAL 4 字节大端：OK=1.0 / NG=2.0 / 未出=0.0；原 4214 与条码区重叠） |
+| `barcodeMaxChars` | 18 | 条码写入字节数 = MES 点表 `BYTE[18]`（纯 ASCII 一字符一字节）；定长写、不足补 0、超长截断并记 WARN。`barcodeOffset + barcodeMaxChars` 必须 ≤ `resultOffset`（配置窗有重叠校验） |
 | `resultMode` | `Aggregate` | **结果发送粒度（V2.18.1）**：`Aggregate`=整件汇总（所有点位拍完只发一条，任一点位 NG 则整件 NG，**NG 优先**）；`PerStation`=分点位（每个点位立即发一条，同 SN 多条、后写覆盖前写）。非法值归一成 `Aggregate` |
 | `aggregateIdleMs` | 300000 | **超长兜底（V2.18.1 引入；V2.18.5 默认 3000→300000=5 分钟）**，仅 `Aggregate` 生效。正常结算靠"应检点位集合全部到齐"，本值只是最后一道自愈（这一件彻底没人管了也保证 MES 能收到）。**不要调小**：现场暂停时 PLC 不发点位，短超时会把"只拍了前几个点位"的结果提前发出去 |
 | `verboseLog` | false | **逐信号详细写入日志（V2.18.4）**：勾选后每次心跳/Read_ready/条码/判定写入都记日志（含原始字节，约 1 条/秒）。默认关闭避免刷屏，只在现场排查"MES 收不到 SN/判定"时短时打开 |
 
-- **数据口径**：Barcord = 本件扫码 SN（硬截断 18 位）；Result = 判定码 **OK=1 / NG=2**
-  （与汇川结果寄存器 40004/40005/40006 同一编码）。
+- **数据口径（V2.18.8 点表定稿）**：Barcord = 本件扫码 SN，按 `BYTE[18]` **纯 ASCII** 写
+  （`DBB4204~4221`，第 1 字节就是首字符、无 2 字节头、不足补 `0x00`、超 18 位截断）；
+  Result = 判定码按 `REAL` 写（`DBB4224~4227`，大端 4 字节浮点）：
+  **OK=1.0 → `3F 80 00 00`、NG=2.0 → `40 00 00 00`、未出=0.0 → `00 00 00 00`**
+  （语义与汇川结果寄存器 40004/40005/40006 的 1=OK / 2=NG 一致，只是 S7 侧用浮点表示）。
 - **结果粒度二选一（V2.18.1，现场按 MES 统计口径选）**：
   - **整件汇总 `Aggregate`（默认）**：一件产品一条记录。协调器逐点位跑，S7 侧按
     **"应检点位集合全部到齐"** 结算（V2.18.5）；**任一点位 NG 则整件 NG**（NG 优先，后续 OK 不会抹掉）。
     MES 良率统计准确，且比逐点位发**减少**了写入与握手轮次。
-  - **分点位 `PerStation`**：每个点位判定完立即发一条。⚠️ MES 点表里 Result 只有一个 Word、
+  - **分点位 `PerStation`**：每个点位判定完立即发一条。⚠️ MES 点表里 Result 只有一个 REAL、
     **没有"点位"维度**，所以 MES 只能看到"最后写进去的那个点位"——中间点位的 NG 会被后续 OK 覆盖。
     需要逐点位留痕必须由 MES 方扩展点表（每点位一个 Result 地址），光靠上位机改不了。
 - **整件结算规则（V2.18.5）**：应检点位 = 当前型号窗口↔点位映射里 **"有点位且窗口启用"** 的
@@ -350,14 +353,14 @@ modelStationPrograms:
   把 MES 写的 `MES_heartbit`/`COMPLETE` 抹掉。写位走 S7 位地址 `DB1.4200.n`；
   CPU 不支持位写时自动降级为"读 1 字节 → 改位 → 写回"（只告警一次）。
 - **地址语义已实测（V2.18.7）**：MES 点表的 `D4200` 就是 `DB1.DBB4200`（**字节偏移**，不是字索引 8400）；
-  `D4204` = 条码、`D4214` = 判定。旧配置里 ≥8000 的偏移（字索引时代的值）加载时自动拉回 4204/4214。
-  ⚠️ MES 点表把 Barcord 标成 `BYTE[18]`、Result 标成 `REAL`，且 `4204+18=4222` 会压到 `4214`——
-  这两处语义请用开发者模式写可识别值确认后再定稿。
+  `D4204` = 条码、`D4224` = 判定（V2.18.8 定稿）。旧配置里 ≥8000 的偏移（字索引时代的值）加载时自动拉回 4204/4224；
+  `resultOffset` 若落在条码区内（如旧默认 4214）也会自动后移到 4224。
+  ✅ Barcord（`4204+18=4222`）与 Result（`4224~4227`）**零重叠**，客户已确认该地址分配。
 - **握手**：新数据先落 DB1 → 置 `READY=1` → MES 读完后写 `COMPLETE=1` → 上位机清 `READY`；
   另有 15 秒超时兜底（MES 停机时强制清，防后续件全卡住）。
 - **日志可追溯（V2.18.4）**：常态每件至少留三条——`收到本件 SN=…`、`已写 DB1 并置 Read_ready`
   （带 SN/判定/三个偏移地址）、`MES 已回 COMPLETE`（带 SN/判定）；写入失败日志带
-  "信号名 + DBB 偏移 + 原始字节"（如 `Result 写入失败（DB1.DBB4214，字节 00 02）`），
+  "信号名 + DBB 偏移 + 原始字节"（如 `Result 写入失败（DB1.DBB4224，字节 3F 80 00 00）`），
   拿到日志即可区分地址填错 / 值不对 / 网络不通。逐信号明细由 `verboseLog` 控制。
 - **开工提醒**：现场残留的旧值必须清零（MES 正在轮询，会当成真实数据）。
 - ⚠️ **旧配置不会自动改方向**：默认值只对"没有 `sn` 段的配置"生效。现场机器若
@@ -379,7 +382,7 @@ modelStationPrograms:
 | 暂停后台写入 | 勾选后正式写线程不再写心跳/READY/条码/判定，手发信号不会被下一周期覆盖；SN/判定仍进队列不丢件；**关闭窗体自动恢复** |
 
 - **写入值规则**：布尔填 `1`/`0`（**只改自己那一位**，不会动同字节里 MES 的位）；Result 填 `1`=OK、`2`=NG；
-  Barcord 填条码文本（≤18 字符，超出会覆盖 Result）。
+  Barcord 填条码文本（按 `BYTE[18]` 纯 ASCII 写：≤18 字节，超出截断并记 WARN，不会压到 Result）。
 - **为什么先暂停后台写入**：正式写线程每 200ms 重写心跳与队列，不暂停的话手发值立刻被覆盖。
 - **MES_heartbeat / Read_compl 是 MES 写的点**：测试页只读观察；写它们只用于验证地址语义，验证完请清零。
 - 测试页读写走**同一个 `S7RelayService` 实例**（同一连接/同一把锁/同一失败退避链），不新建连接，
@@ -387,7 +390,7 @@ modelStationPrograms:
 
 ### 本地数据报表（report{}，V2.18.2）
 
-客户 MES 点表固定，只收"SN + 整件总结果"（Result 一个 Word，没有点位维度）。现场判 NG 时
+客户 MES 点表固定，只收"SN + 整件总结果"（Result 一个 REAL，没有点位维度）。现场判 NG 时
 光看 MES 一条记录无法定位"哪台相机、哪个点位、切了哪个程序、图在哪"。本机 SQLite 按
 **件 + 点位** 两级记录，主界面【选项】→【数据报表…】可查、可导出，**纯本地、不参与生产流程**。
 

@@ -1304,7 +1304,7 @@ namespace IrisVision.Views
             this.lblS7Help.Name = "lblS7Help";
             this.lblS7Help.Size = new System.Drawing.Size(736, 96);
             this.lblS7Help.TabIndex = 0;
-            this.lblS7Help.Text = "• 4 个布尔共享 DBB4200 的 D4200.0~.3：本页按位写（只改自己那一位），不会覆盖 MES 的位。\r\n• Barcord 按 S7 String 22 字节写：头[最大长度]=20、头[实际长度]、字符区 ASCII；超 18 字符会覆盖 Result（指南 4.4）。\r\n• Result 大端 Word：OK=1（00 01）、NG=2（00 02）。地址已实测为字节偏移（D4200 = DBB4200），不是字索引 8400。\r\n• MES 点表把 Barcord 标成 BYTE[18]、Result 标成 REAL，且 4204+18 会压到 4214——这两段请用本页写可识别值确认。\r\n• MES_heartbeat / Read_compl 是 MES 写的位，只读取观察；本页写它们只用于验证地址语义，验证完请清零。";
+            this.lblS7Help.Text = "• 4 个布尔共享 DBB4200 的 D4200.0~.3：本页按位写（只改自己那一位），不会覆盖 MES 的位。\r\n• Barcord = BYTE[18] 纯 ASCII @DBB4204~4221：无 S7 String 头，第 1 字节即首字符，不足补 0x00。\r\n• Result = REAL 4 字节大端 @DBB4224~4227：OK=1.0（3F 80 00 00）、NG=2.0（40 00 00 00）、未出=0.0（全 0）。\r\n• 地址已实测为字节偏移（D4200 = DBB4200），不是字索引 8400；Barcord 与 Result 零重叠（4204+18=4222 ≤ 4224）。\r\n• MES_heartbeat / Read_compl 是 MES 写的位，只读取观察；本页写它们只用于验证地址语义，验证完请清零。";
             // 
             // DeveloperModeForm
             // 
