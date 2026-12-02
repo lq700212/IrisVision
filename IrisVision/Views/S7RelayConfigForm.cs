@@ -67,7 +67,8 @@ namespace IrisVision.Views
                 BarcodeMaxChars = _target.BarcodeMaxChars,
                 ResultMode = _target.ResultMode ?? S7ResultModes.Aggregate,
                 AggregateIdleMs = _target.AggregateIdleMs,
-                VerboseLog = _target.VerboseLog
+                VerboseLog = _target.VerboseLog,
+                ClearOnNewPiece = _target.ClearOnNewPiece
             };
 
             InitializeComponent();
@@ -121,6 +122,7 @@ namespace IrisVision.Views
             nudResultOffset.Value = Clamp(_edits.ResultOffset, nudResultOffset);
             nudAggregateIdle.Value = Clamp(_edits.AggregateIdleMs, nudAggregateIdle);
             chkVerboseLog.Checked = _edits.VerboseLog;
+            chkClearOnNewPiece.Checked = _edits.ClearOnNewPiece;
             // 结果发送粒度：0=整件汇总（Aggregate，默认）、1=分点位（PerStation）
             cmbResultMode.SelectedIndex = S7ResultModes.IsAggregate(_edits.ResultMode) ? 0 : 1;
         }
@@ -268,6 +270,7 @@ namespace IrisVision.Views
             _edits.ResultMode = cmbResultMode.SelectedIndex == 1 ? S7ResultModes.PerStation : S7ResultModes.Aggregate;
             _edits.AggregateIdleMs = (int)nudAggregateIdle.Value;
             _edits.VerboseLog = chkVerboseLog.Checked;
+            _edits.ClearOnNewPiece = chkClearOnNewPiece.Checked;
 
             // 写回目标对象（整体赋值：目标对象是配置里的同一引用，保存时自然带上）
             _target.Enabled = _edits.Enabled;
@@ -290,6 +293,7 @@ namespace IrisVision.Views
             _target.ResultMode = _edits.ResultMode;
             _target.AggregateIdleMs = _edits.AggregateIdleMs;
             _target.VerboseLog = _edits.VerboseLog;
+            _target.ClearOnNewPiece = _edits.ClearOnNewPiece;
 
             DialogResult = DialogResult.OK;
             Close();
@@ -332,6 +336,7 @@ namespace IrisVision.Views
             lblResultMode.Text = I18n.T("结果发送:", "Result mode:");
             lblAggregateIdle.Text = I18n.T("超长兜底(ms):", "Safety timeout (ms):");
             chkVerboseLog.Text = I18n.T("详细写入日志（排查用）", "Verbose write log");
+            chkClearOnNewPiece.Text = I18n.T("新件清零 DB1 旧值", "Clear DB1 on new piece");
             // 下拉项文案（索引与 LoadFromConfig/OnOk 的 0=Aggregate、1=PerStation 保持一致）
             int modeIdx = cmbResultMode.SelectedIndex;
             cmbResultMode.Items.Clear();
@@ -376,7 +381,8 @@ namespace IrisVision.Views
                 + $"ready.{c.ReadReadyBit}/complete.{c.ReadCompleteBit}），"
                 + $"barcode{c.BarcodeOffset}(String[{barcodeChars}])/result{c.ResultOffset}(REAL)，"
                 + $"周期 写{c.WriteIntervalMs}ms/心跳{c.HeartbeatIntervalMs}ms，"
-                + $"结果发送={c.ResultMode}(超长兜底{c.AggregateIdleMs}ms)，详细日志={c.VerboseLog}";
+                + $"结果发送={c.ResultMode}(超长兜底{c.AggregateIdleMs}ms)，详细日志={c.VerboseLog}，"
+                + $"新件清零={c.ClearOnNewPiece}";
         }
     }
 }

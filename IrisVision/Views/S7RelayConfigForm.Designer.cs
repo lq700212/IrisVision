@@ -12,7 +12,7 @@ namespace IrisVision.Views
     ///   ┌────────────────────────────────────────────────────────────┐
     ///   │▓ S7-300 / MES 中转配置（pnlHeader 蓝色横幅，白字居中）    ▓│
     ///   ├────────────────────────────────────────────────────────────┤
-    ///   │ [√] 启用 S7-300 中转                                       │
+    ///   │ [√] 启用 S7-300 中转   [ ] 详细写入日志   [√] 新件清零旧值   │
     ///   │ S7 IP:[19.87.6.50] CPU:[S7300▾] Rack:[0] Slot:[2]          │
     ///   │ DB 块号:[1] 超时(ms):[3000] 写入周期(ms):[200]             │
     ///   │ 心跳周期(ms):[1000]  条码最大长度:[18]                     │
@@ -22,7 +22,7 @@ namespace IrisVision.Views
     ///   │ COMPLETE位:[3] 条码偏移:[4204] 判定偏移:[4224]             │
     ///   │ 结果发送:[整件汇总▾]  超长兜底(ms):[300000]                │
     ///   │ ┌──────────────────────────────────────────────────────┐   │
-    ///   │ │说明：Barcord=BYTE[18] 纯 ASCII、Result=REAL @4224     │   │
+    ///   │ │说明：Barcord=String[18]（含 2 字节头）、Result=REAL   │   │
     ///   │ └──────────────────────────────────────────────────────┘   │
     ///   │ [btnCancel 取 消]                       [btnOk 确 定]      │
     ///   └────────────────────────────────────────────────────────────┘
@@ -53,6 +53,7 @@ namespace IrisVision.Views
             this.lblBanner = new System.Windows.Forms.Label();
             this.chkEnabled = new System.Windows.Forms.CheckBox();
             this.chkVerboseLog = new System.Windows.Forms.CheckBox();
+            this.chkClearOnNewPiece = new System.Windows.Forms.CheckBox();
             this.lblIp = new System.Windows.Forms.Label();
             this.txtIp = new System.Windows.Forms.TextBox();
             this.lblCpu = new System.Windows.Forms.Label();
@@ -156,6 +157,24 @@ namespace IrisVision.Views
             this.chkVerboseLog.Text = "详细写入日志（排查用）";
             this.tip.SetToolTip(this.chkVerboseLog, "勾选后逐信号记录写入日志（PLC心跳/Read_ready/条码/判定，含原始字节），用于现场排查 MES 收不到数据。\r\n心跳每秒一条，排查完请取消勾选，避免日志文件过大。");
             this.chkVerboseLog.UseVisualStyleBackColor = true;
+            // 
+            // chkClearOnNewPiece
+            // V2.18.11：新件开始时把 DB1 上残留的上一件旧结论清零（写本件 SN + Result=0，不置 READY）。
+            // 
+            this.chkClearOnNewPiece.AutoSize = true;
+            this.chkClearOnNewPiece.Checked = true;
+            this.chkClearOnNewPiece.CheckState = System.Windows.Forms.CheckState.Checked;
+            this.chkClearOnNewPiece.Location = new System.Drawing.Point(420, 70);
+            this.chkClearOnNewPiece.Name = "chkClearOnNewPiece";
+            this.chkClearOnNewPiece.Size = new System.Drawing.Size(180, 24);
+            this.chkClearOnNewPiece.TabIndex = 3;
+            this.chkClearOnNewPiece.Text = "新件清零 DB1 旧值";
+            this.tip.SetToolTip(this.chkClearOnNewPiece,
+                "新件扫码开始后，把 DB1 上残留的上一件条码/判定换成\"本件 SN + Result=0（未出）\"，不置 Read_ready。\r\n" +
+                "作用：新件检测期间（还没拍完），现场用 OPC/触摸屏看 DB1 不会误以为\"新件已经有结果了\"。\r\n" +
+                "安全边界：MES 还没取走上一件（Read_ready=1）或有待发送件时自动跳过，绝不会覆盖未取走的数据。\r\n" +
+                "仅\"整件汇总\"模式生效；规范 MES 只在 Read_ready=1 时读，清零对它完全无感。");
+            this.chkClearOnNewPiece.UseVisualStyleBackColor = true;
             // 
             // lblIp
             // 
@@ -625,6 +644,7 @@ namespace IrisVision.Views
             this.Controls.Add(this.lblIp);
             this.Controls.Add(this.chkEnabled);
             this.Controls.Add(this.chkVerboseLog);
+            this.Controls.Add(this.chkClearOnNewPiece);
             this.Controls.Add(this.pnlHeader);
             this.Font = new System.Drawing.Font("Microsoft YaHei", 10F);
             this.FormBorderStyle = System.Windows.Forms.FormBorderStyle.FixedDialog;
@@ -661,6 +681,7 @@ namespace IrisVision.Views
         private Label lblBanner;
         private CheckBox chkEnabled;
         private CheckBox chkVerboseLog;
+        private CheckBox chkClearOnNewPiece;
         private Label lblIp;
         private TextBox txtIp;
         private Label lblCpu;

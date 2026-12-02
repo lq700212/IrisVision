@@ -6,11 +6,11 @@
 它派两台基恩士相机切程序开拍，每张图一个 OK/NG 徽标落进大屏窗口矩阵，
 判定立刻写回 PLC 放行，图片按 SN 全量归档。**
 
-![version](https://img.shields.io/badge/version-V2.18.10-blue)
+![version](https://img.shields.io/badge/version-V2.18.11-blue)
 ![framework](https://img.shields.io/badge/-.NET%20Framework%204.7.2%20WinForms-5C2D91?logo=dotnet)
 ![language](https://img.shields.io/badge/language-C%23%207.3-239120?logo=csharp)
 ![platform](https://img.shields.io/badge/platform-Windows-0078D6?logo=windows)
-![tests](https://img.shields.io/badge/tests-948%20regression%20%2B%20133%20UI-passing)
+![tests](https://img.shields.io/badge/tests-957%20regression%20%2B%20136%20UI-passing)
 
 软件中文名**光阑视界**、英文名 **IrisVision**（V2.16.9 起工程名 / exe 文件名 /
 命名空间统一为 IrisVision；此前叫 CommandCenter，项目未上线不兼容旧名）。
@@ -329,6 +329,7 @@ modelStationPrograms:
 | `resultMode` | `Aggregate` | **结果发送粒度（V2.18.1）**：`Aggregate`=整件汇总（所有点位拍完只发一条，任一点位 NG 则整件 NG，**NG 优先**）；`PerStation`=分点位（每个点位立即发一条，同 SN 多条、后写覆盖前写）。非法值归一成 `Aggregate` |
 | `aggregateIdleMs` | 300000 | **超长兜底（V2.18.1 引入；V2.18.5 默认 3000→300000=5 分钟）**，仅 `Aggregate` 生效。正常结算靠"应检点位集合全部到齐"，本值只是最后一道自愈（这一件彻底没人管了也保证 MES 能收到）。**不要调小**：现场暂停时 PLC 不发点位，短超时会把"只拍了前几个点位"的结果提前发出去 |
 | `verboseLog` | false | **逐信号详细写入日志（V2.18.4）**：勾选后每次心跳/Read_ready/条码/判定写入都记日志（含原始字节，约 1 条/秒）。默认关闭避免刷屏，只在现场排查"MES 收不到 SN/判定"时短时打开 |
+| `clearOnNewPiece` | true | **新件清零（V2.18.11，仅 `Aggregate` 生效）**：新件扫码拿到 SN 后，由后台写线程在"待发送队列为空 + MES 未取走上一件（READY=0）+ 本件未结算"的安全窗口，把 DB1 写成**本件 SN + Result=0（未出）**、**不置 READY**——避免新件检测期间现场看到上一件的旧结论误判。本件一结算标志即作废；队列有待发件/MES 未取走时自动跳过。MES 若不按 READY 握手、持续轮询 DB1 数据可关掉 |
 
 - **数据口径（V2.18.9 点表定稿）**：Barcord = 本件扫码 SN，按 **S7 `String[18]`** 写
   （`DBB4204~4223`，**带 2 字节头**：`[0]=maxLen=18`、`[1]=actLen=实际字符数`、`[2..]` ASCII，
@@ -364,6 +365,9 @@ modelStationPrograms:
   "信号名 + DBB 偏移 + 原始字节"（如 `Result 写入失败（DB1.DBB4224，字节 3F 80 00 00）`），
   拿到日志即可区分地址填错 / 值不对 / 网络不通。逐信号明细由 `verboseLog` 控制。
 - **开工提醒**：现场残留的旧值必须清零（MES 正在轮询，会当成真实数据）。
+  **V2.18.11 起软件自动做**：新件扫码拿到 SN 后，后台写线程会在安全窗口把 DB1 换成"本件 SN + Result=0（未出）"
+  （`clearOnNewPiece`，默认开、仅 `Aggregate`），新件检测期间不会再显示上一件的结论；启动瞬间（尚未扫码）
+  若 DB1 仍有上次断电前的旧值，仍建议开工前在开发者模式里手动清一次。
 - ⚠️ **旧配置不会自动改方向**：默认值只对"没有 `sn` 段的配置"生效。现场机器若
   `Config\appconfig.json` 里**显式写着 `"target": "Plc"`**（V2.17.3 期间保存过的），
   升级后仍会继续写汇川 SN 区——需在【系统设置】→"SN 传往"选【不写汇川（走 S7 中转）】保存，

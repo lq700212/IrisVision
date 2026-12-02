@@ -221,6 +221,11 @@ internal static class UiProbe
                     var chkVerbose = dlg.Controls.Find("chkVerboseLog", true).FirstOrDefault() as CheckBox;
                     Check("S7 弹窗存在【详细写入日志】复选框", chkVerbose != null);
                     Check("详细写入日志默认不勾选", chkVerbose != null && !chkVerbose.Checked);
+
+                    // V2.18.11 新件清零：界面必须有开关，且默认勾选（规范 MES 按 READY 取数，对其无感）
+                    var chkClear = dlg.Controls.Find("chkClearOnNewPiece", true).FirstOrDefault() as CheckBox;
+                    Check("S7 弹窗存在【新件清零 DB1 旧值】复选框", chkClear != null);
+                    Check("新件清零默认勾选", chkClear != null && chkClear.Checked);
                 }
 
                 // 预载 PerStation 时下拉应落到索引 1（验证加载映射方向）
@@ -228,6 +233,7 @@ internal static class UiProbe
                 cfgPer.S7Relay.ResultMode = S7ResultModes.PerStation;
                 cfgPer.S7Relay.AggregateIdleMs = 6000;
                 cfgPer.S7Relay.VerboseLog = true;
+                cfgPer.S7Relay.ClearOnNewPiece = false;   // V2.18.11：关闭预载应不勾选
                 using (var dlg2 = new S7RelayConfigForm(cfgPer.S7Relay))
                 {
                     var cmbMode2 = dlg2.Controls.Find("cmbResultMode", true).FirstOrDefault() as ComboBox;
@@ -236,6 +242,8 @@ internal static class UiProbe
                     Eq("预载超长兜底=6000", 6000, nudIdle2 == null ? -1 : (int)nudIdle2.Value);
                     var chkVerbose2 = dlg2.Controls.Find("chkVerboseLog", true).FirstOrDefault() as CheckBox;
                     Check("详细写入日志=true 预载 → 已勾选", chkVerbose2 != null && chkVerbose2.Checked);
+                    var chkClear2 = dlg2.Controls.Find("chkClearOnNewPiece", true).FirstOrDefault() as CheckBox;
+                    Check("新件清零=false 预载 → 不勾选", chkClear2 != null && !chkClear2.Checked);
                 }
             }
             finally { f4.Close(); }

@@ -1086,6 +1086,68 @@ internal static class TestRunner
         catch (Exception ex) { Check("未启用时 BeginPiece 不应抛异常 (异常:" + ex.GetType().Name + ")", false); }
         finally { offS7.Dispose(); }
 
+        // ⑮-b 新件清零状态机（V2.18.11）：新件开始时把 DB1 上残留的上一件旧结论清掉
+        //   （写本件 SN + Result=0，不置 READY）。这里只测状态机（不连真 PLC）：
+        //   - 默认开启、JSON 键名、旧 json 缺字段默认 true；
+        //   - Aggregate + 开启 → BeginPiece 置标志；结算入队立即作废；同 SN 重做重新置位；
+        //   - 关闭开关 / PerStation → 不置位（PerStation 每点位立即覆盖，不存在中间态）。
+        Group("㉓-c 新件清零 clearOnNewPiece 状态机（V2.18.11）");
+        Eq("默认开启新件清零（clearOnNewPiece=true）", true, new S7RelayConfig().ClearOnNewPiece);
+        var clearApp = new AppConfig();
+        clearApp.S7Relay.ClearOnNewPiece = false;
+        string clearJson = JsonConvert.SerializeObject(clearApp, settings);
+        Check("json 含 s7Relay.clearOnNewPiece 键", clearJson.Contains("\"clearOnNewPiece\":"));
+        var clearBack = JsonConvert.DeserializeObject<AppConfig>(clearJson, settings);
+        Check("往返 s7Relay.clearOnNewPiece=false", !clearBack.S7Relay.ClearOnNewPiece);
+        // 旧配置文件没有该字段 → 属性初始值 true（无需 ApplyDefaults 迁移）
+        var legacyClear = JsonConvert.DeserializeObject<AppConfig>(
+            "{\"s7Relay\":{\"enabled\":true,\"ipAddress\":\"19.87.6.50\"}}", settings);
+        Check("旧 json 缺 clearOnNewPiece 时默认 true（无需迁移）", legacyClear.S7Relay.ClearOnNewPiece);
+
+        var clr = new S7RelayService(new S7RelayConfig
+        {
+            Enabled = true, IpAddress = "127.0.0.1", TimeoutMs = 500,
+            WriteIntervalMs = 5000, ResultMode = S7ResultModes.Aggregate, ClearOnNewPiece = true
+        });
+        try
+        {
+            var clrPiece = new List<StationKey> { new StationKey(2, 1) };
+            clr.BeginPiece(clrPiece, "SN-CLR1");
+            Eq("Aggregate + 开启清零：新件开始置待清零标志", true, ReadPrivateBool(clr, "_needClear"));
+            clr.SetResult(1, 2, 1);                  // 收齐 → 结算入队
+            Eq("结算入队后清零标志作废（防抹掉已交付结论）", false, ReadPrivateBool(clr, "_needClear"));
+            clr.BeginPiece(clrPiece, "SN-CLR1");     // 同 SN 重做（重扫）
+            Eq("同 SN 重做：重新置待清零标志", true, ReadPrivateBool(clr, "_needClear"));
+        }
+        catch (Exception ex) { Check("新件清零状态机测试不应抛异常 (异常:" + ex.GetType().Name + ")", false); }
+        finally { clr.Dispose(); }
+
+        var clrOff = new S7RelayService(new S7RelayConfig
+        {
+            Enabled = true, IpAddress = "127.0.0.1", TimeoutMs = 500,
+            WriteIntervalMs = 5000, ResultMode = S7ResultModes.Aggregate, ClearOnNewPiece = false
+        });
+        try
+        {
+            clrOff.BeginPiece(new List<StationKey> { new StationKey(2, 1) }, "SN-CLR-OFF");
+            Eq("ClearOnNewPiece=false：不置清零标志", false, ReadPrivateBool(clrOff, "_needClear"));
+        }
+        catch (Exception ex) { Check("关闭清零时不应抛异常 (异常:" + ex.GetType().Name + ")", false); }
+        finally { clrOff.Dispose(); }
+
+        var clrPer = new S7RelayService(new S7RelayConfig
+        {
+            Enabled = true, IpAddress = "127.0.0.1", TimeoutMs = 500,
+            WriteIntervalMs = 5000, ResultMode = S7ResultModes.PerStation, ClearOnNewPiece = true
+        });
+        try
+        {
+            clrPer.BeginPiece(new List<StationKey> { new StationKey(2, 1) }, "SN-CLR-PER");
+            Eq("PerStation：不做新件清零（每点位立即覆盖，无中间态）", false, ReadPrivateBool(clrPer, "_needClear"));
+        }
+        catch (Exception ex) { Check("PerStation 清零语义测试不应抛异常 (异常:" + ex.GetType().Name + ")", false); }
+        finally { clrPer.Dispose(); }
+
         // ⑯ S7 信号编解码（V2.18.6 引入 / V2.18.7 改按位 / V2.18.8 按点表真实类型 / V2.18.9 String[18]）
         // 【为什么单独测】测试页"手发信号"要现场可见即所得，字节一旦写错就是整晚排查：
         // 布尔写成整字节、条码少写 S7 String 头、Result 落小端或写成 Word，MES 侧表现全是"读不到/乱码"。

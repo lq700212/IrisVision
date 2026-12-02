@@ -155,6 +155,24 @@ namespace IrisVision.Services
         private string _pieceSerial = "";
 
         /// <summary>
+        /// 新件开始后"DB1 还挂着上一件旧结论、待清零"标志（V2.18.11，受 _stateLock 保护）。
+        ///
+        /// 【状态机】
+        ///   BeginPiece（Aggregate + clearOnNewPiece=true）→ 置 true；
+        ///   WriteCycle 在"队列空 + 不在等 MES 取走 + 本件未结算"时执行一次清零 → 清 false；
+        ///   任何结算入队（EnqueueSettledLocked）→ 立即清 false（本件已有结论，清零作废）。
+        ///
+        /// 【为什么需要这个标志而不是 BeginPiece 里直接写】BeginPiece 由协调器在后台轮询线程
+        /// 调用，不能在那里做网络 IO（会拖慢 40004 握手节拍，也违反"采集与写入解耦"）；
+        /// 真正的写动作交给自己的写线程，标志只表达"欠一次清零"。
+        ///
+        /// 【为什么结算时要作废】若本件已拍完结算（结果已进待发送队列/已写 DB1），
+        /// 清零标志还挂着的话，等队列发完、READY 清掉后会把刚交付的本件数据清成 0——
+        /// 那是把 MES 已取走的结论抹掉，绝不允许。结算即作废是硬约束。
+        /// </summary>
+        private bool _needClear;
+
+        /// <summary>
         /// 待发送的整件记录（已结算、但还没写进 DB1）。V2.18.5 引入。
         /// MES 的 DB1 本质是"单槽邮箱"（一个条码 + 一个判定 + Read_ready 握手），同一时刻
         /// 只能有一件在路上；而协调器可能在上一件还没发出去时就开始下一件（换件/重做/兜底结算）。
@@ -483,6 +501,10 @@ namespace IrisVision.Services
             // 只有明确判定（1=OK / 2=NG）才值得发给 MES；0/脏值不排（绝不能把"未出"当结论）
             if (result != 1 && result != 2) return null;
 
+            // V2.18.11：本件已有结论 → "新件清零"作废（硬约束，见 _needClear 字段注释）。
+            // 若不作废：等本件交付、READY 清掉后，清零会把刚发给 MES 的本件结论抹成 0。
+            _needClear = false;
+
             string warn = null;
             if (!S7ResultModes.IsAggregate(_cfg.ResultMode))
             {
@@ -596,6 +618,11 @@ namespace IrisVision.Services
                 _pieceSerial = s;
                 _serial = s;
                 expectedCount = _expectedStations.Count;
+
+                // V2.18.11：本件开始后把 DB1 上残留的上一件旧结论清掉（写本件 SN + Result=0，
+                // 不置 READY）。仅 Aggregate + 配置开启时置位；真正的写由写线程在
+                // "队列空 + 不在等 MES 取走 + 本件未结算"的安全窗口执行（见 _needClear 字段注释）。
+                _needClear = _cfg.ClearOnNewPiece && S7ResultModes.IsAggregate(_cfg.ResultMode);
             }
 
             if (log != null) LogHelper.Info(log);
@@ -735,6 +762,11 @@ namespace IrisVision.Services
                 //     （相机全坏/产线散场/PLC 永久漏发），保证 MES 最终能收到数据。
                 TrySettleAggregateByTimeout();
 
+                // ②.6 新件清零（V2.18.11）：把 DB1 上残留的上一件旧条码/判定清掉，
+                //     写"本件 SN + Result=0（未出）"，不置 READY——避免新件检测期间
+                //     现场/MES 看到上一件的完整结论而误判。安全条件见方法注释。
+                TryClearStaleDataForNewPiece();
+
                 // ③ 从待发送队列取最前面一件，写 Barcode + Result，然后置 Read_ready=1 通知 MES 来取。
                 //    顺序红线：先把数据落 DB1，再置 Read_ready——MES 见到 READY 时数据必已就绪。
                 //    【V2.18.5 为什么改成队列】结算（写 _result）与发送解耦：协调器结算上一批后
@@ -793,6 +825,66 @@ namespace IrisVision.Services
         // "上次已写进 DB1"的快照（仅写线程读写）：用于重连全量重写与日志追溯。
         private string _lastWrittenSerial;
         private int _lastWrittenResult = -1;
+
+        /// <summary>
+        /// 新件清零（V2.18.11，仅 Aggregate + clearOnNewPiece=true，写线程调用）：
+        /// 把 DB1 上残留的上一件旧结论换成"本件 SN + Result=0（未出）"，**不置 Read_ready**。
+        ///
+        /// 【为什么不在 BeginPiece 里直接写】BeginPiece 由协调器在后台轮询线程调用，
+        /// 那里做网络 IO 会拖慢 40004 握手节拍、也违反"采集与写入解耦"（文档 6.3）——
+        /// BeginPiece 只置 <see cref="_needClear"/> 标志，写动作交给本服务自己的写线程。
+        ///
+        /// 【安全窗口（四个条件缺一不可，顺序即优先级）】
+        ///   ① `_pending.Count > 0`：有已结算未发送的件 → 不清（下一轮就会被那件覆盖，
+        ///      现在清只会让现场短暂看到"本件 SN + 0"，反而误导）；保留标志等它发完；
+        ///   ② `_readReady`：MES 还没取走上一件 → 不清（绝不能覆盖 MES 还没读的数据）；
+        ///      保留标志等 COMPLETE/超时把 READY 清掉；
+        ///   ③ `_resultReady`：本件已结算 → 不清（结算入队时标志已作废，这里是双保险）；
+        ///   ④ 以上都满足 → 写 Barcode=本件 SN、Result=0.0，READY 保持 0。
+        ///
+        /// 【幂等与重试】写失败（断线等）抛异常走统一"断连 + 退避重连"链路，标志**保留**，
+        /// 重连后下一轮自动重试；清零内容本身就是"SN + 0"，重复写无副作用。
+        /// 【SN 竞态】清零期间若又换件/补录（_serial 变了），不清标志——下一轮按最新 SN 再清一次。
+        /// </summary>
+        private void TryClearStaleDataForNewPiece()
+        {
+            string serial;
+            lock (_stateLock)
+            {
+                if (!_needClear) return;
+                if (_pending.Count > 0) return;   // ① 有已结算未发送件：等它先发
+                if (_readReady) return;           // ② MES 未取走上一件：绝不能覆盖
+                if (_resultReady) return;         // ③ 本件已结算：清零无意义（双保险）
+                serial = _serial ?? "";
+            }
+
+            // 网络 IO 必须在 _stateLock 之外：WriteBarcode/WriteResult 内部取 _lock，
+            // 而 EnsureConnected/FullRewriteNoLock 的锁顺序是 _lock → _stateLock，
+            // 反向嵌套会死锁（与既有"日志 IO 不占业务锁"同一纪律）。
+            WriteBarcode(serial);
+            WriteResult(0);
+
+            bool cleared;
+            lock (_stateLock)
+            {
+                // 清零期间 SN 又变了（极快换件/人工补录）：保留标志，下一轮按最新 SN 再清一次。
+                cleared = string.Equals(_serial ?? "", serial, StringComparison.Ordinal);
+                if (cleared) _needClear = false;
+            }
+
+            if (cleared)
+            {
+                LogHelper.Info($"S7 中转：新件已开始，清零 DB{_cfg.DataBlock} 上一件旧结论——"
+                    + $"本件 SN=\"{serial}\" → DBB{_cfg.BarcodeOffset}（S7 String[{S7SignalCodec.NormalizeBarcodeChars(_cfg.BarcodeMaxChars)}]），"
+                    + $"Result=未出(0) → DBD{_cfg.ResultOffset}（REAL）；Read_ready 保持 0（MES 不会把清零当结果取走）");
+            }
+            else
+            {
+                // 清零写入成功，但期间 SN 已变（换件/人工补录）：标志保留，下一轮按最新 SN 重清。
+                LogHelper.Info($"S7 中转：新件清零写入完成，但期间 SN 已变化（本次写的是 \"{serial}\"），"
+                    + "保留待清零标志，下一轮按最新 SN 重清");
+            }
+        }
 
         /// <summary>
         /// 确保 S7 连接可用（后台线程调用）。未连接且退避时间已到 → 尝试建连；
