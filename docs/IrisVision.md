@@ -1939,6 +1939,22 @@ SubDirs 为空时用模型默认含 `{相机}` 的四层 `{年月日}/{SN}/{相�
 
 > 本部分保留原 `通讯接入.md` 的版本演进记录，最新在前。
 
+- V2.18.10（2026-12-02，修复混淆版字符串加密注入无效 IL：现场 S7 心跳全丢、开发者模式报"无效的程序"）：
+  ① **现场现象**：MES 侧 S7-300 心跳全部丢失；开发者模式【西门子 PLC（MES 中转）】页状态"断开（后台自动
+  重连中）"，所有信号读取失败并提示"公共语言运行时检测到无效的程序"；换未混淆 Debug 包后恢复正常。
+  ② **根因**：Obfuscar `2.2.010716` 的 `HideStrings=true`（字符串加密）向 8 个方法注入**无效 IL**，
+  运行时首次 JIT 抛 `InvalidProgramException`。最致命的是 `S7RelayService.FullRewriteNoLock`——
+  建连成功即调用（全量重写 DB1），异常导致"连上→崩→断连→退避重连"死循环，**心跳/SN/判定一条都写不出去**；
+  另含 `DeveloperModeForm` 6 个按钮闭包、`ReportForm.FillStationGrid`。V2.18.8 与 V2.18.9 两个混淆包
+  坏方法 token 几乎一致，属混淆器长期缺陷、非本版代码引入。
+  ③ **验证方法**：`RuntimeHelpers.PrepareMethod` 对混淆程序集全部方法强制预编译——`HideStrings=true`
+  `BAD_METHODS=8`，改为 `false` 后同源代码 `BAD_METHODS=0`。
+  ④ **改动**：`obfuscar.xml` 的 `HideStrings` 固定 `false`（文件头写明事故与重启条件）；新增
+  `IrisVision/tools/Check-ObfuscatedIl.ps1` IL 健康探针（OK/FAIL/ERR 三态退出码）；`build-obfuscated.ps1`
+  新增 `[4/5]` 探针步骤，混淆并补齐依赖后强制执行、非 0 立即中止发布。
+  ⑤ **取舍**：类型/方法/字段仍全量重命名（逆向门槛保留）；字符串以明文留在程序集（`strings` 可搜到
+  IP/指令），换稳定性。**重新开启 `HideStrings` 的唯一条件 = 升级 Obfuscar + 探针 `BAD_METHODS=0`**。
+
 - V2.18.9（2026-12-02，S7-300 中转 Barcord 修正为 S7 `String[18]`，带 2 字节头共 20 字节）：
   ① **问题根因（现场截图坐实）**：V2.18.8 按"纯 ASCII 无头"写条码，但 MES 点表 `BARCODE` 类型是 **`String`**
   （`DB1,S7STRING4204,20`）。现场 17 位 SN `0789012610301920C` 经 V2.18.8 写入后，MES 读到

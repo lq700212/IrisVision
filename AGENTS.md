@@ -13,7 +13,7 @@
 - 通讯：**NModbus 3.0.83**（汇川 PLC Modbus TCP）；相机走基恩士 TCP 无协议通信（自写 TcpClient）
 - 序列化：**Newtonsoft.Json**（配置/型号）
 - **依赖策略（重要）**：第三方库拷在 `IrisVision/libs/` 目录由 csproj `<Reference HintPath>` 直接引用，**不依赖 NuGet restore**，离线可编译。新增第三方库请同样"拷 dll 进 libs 再引用"。**V2.18.2 起另加 `ThirdParty/kaleidoscope` 私有公共库（git submodule + `ProjectReference`）**：HSL 授权、SQLite 写线程、通讯封装、**软件授权（LicenseCodec/LicenseGate/LicenseIssuerCore）**从它复用，`HslCommunication.dll`/`System.Data.SQLite.dll` 直接 HintPath 到库内 `Kaleidoscope/libs/`。⚠️ **首次拉代码必须 `git submodule update --init`**，否则引用文件缺失、构建失败；**库内不新增业务强相关文件**（用户明确要求：库要给其它项目复用）；签发工具在库内 `Tools/LicenseIssuer/`，**私钥 `LicenseSignKey.dat` 只在厂商电脑、绝不入库**。
-- **代码混淆（V2.14.31）**：发布版必须过混淆再部署（防反编译拿类名/方法名/IP/寄存器号/相机指令），工具 `IrisVision/tools/Obfuscar/Obfuscar.Console.exe`（离线单体 exe，策略同 libs 离线），配置 `IrisVision/obfuscar.xml`（全量重命名 + HideStrings 字符串加密），一键脚本 `IrisVision/build-obfuscated.ps1`（Release 构建 → 混淆 → 补 dll/config → 冒烟 → **自动打包上传 zip**，版本号取最近 git tag），产物混淆目录 `bin/Obfuscated/` + 上传包 `bin/IrisVision_{版本号}_obfuscated.zip`（V2.16.0）。**混淆豁免红线：配置模型 `IrisVision.Models*` 命名空间必须 SkipNamespace 跳过**——`ConfigStore.Save` 用小驼峰序列化，属性名=appconfig.json 字段名，混淆属性名会让现场旧配置读不回、新配置字段错乱（改 obfuscar.xml 前先想这条）。新增/修改 P/Invoke（`DllImport`）必须显式写 `EntryPoint="..."`（混淆改方法名后默认按方法名找导出函数会 DllNotFound）。混淆版 PDB 失配不能断点，排查用 Debug 版 + 日志。**改动混淆相关逻辑必须同步 `docs/IrisVision.md` 第八部分与 `AGENTS.md` 本节**。
+- **代码混淆（V2.14.31）**：发布版必须过混淆再部署（防反编译拿类名/方法名/IP/寄存器号/相机指令），工具 `IrisVision/tools/Obfuscar/Obfuscar.Console.exe`（离线单体 exe，策略同 libs 离线），配置 `IrisVision/obfuscar.xml`（全量重命名；**V2.18.10 起 `HideStrings` 必须为 `false`**），一键脚本 `IrisVision/build-obfuscated.ps1`（Release 构建 → 混淆 → 补 dll/config → **IL 健康探针** → 冒烟 → **自动打包上传 zip**，版本号取最近 git tag），产物混淆目录 `bin/Obfuscated/` + 上传包 `bin/IrisVision_{版本号}_obfuscated.zip`（V2.16.0）。**混淆豁免红线：配置模型 `IrisVision.Models*` 命名空间必须 SkipNamespace 跳过**——`ConfigStore.Save` 用小驼峰序列化，属性名=appconfig.json 字段名，混淆属性名会让现场旧配置读不回、新配置字段错乱（改 obfuscar.xml 前先想这条）。新增/修改 P/Invoke（`DllImport`）必须显式写 `EntryPoint="..."`（混淆改方法名后默认按方法名找导出函数会 DllNotFound）。混淆版 PDB 失配不能断点，排查用 Debug 版 + 日志。**【V2.18.10 现场事故红线（2026-12-02）：`HideStrings` 会注入无效 IL】**——Obfuscar 2.2.010716 的字符串加密向 8 个方法写入非法 IL，`S7RelayService.FullRewriteNoLock`（建连即调用）中招导致"连上即崩→断线重连死循环→MES 心跳全丢"，另含 DeveloperModeForm 6 个按钮闭包与 ReportForm.FillStationGrid；**改 `obfuscar.xml` 或升级混淆器后，必须跑 `tools/Check-ObfuscatedIl.ps1` 且 `BAD_METHODS=0` 才能发布**（`build-obfuscated.ps1` 已内置拦截，探针非 0 直接中止打包）；**"混淆版才复现、Debug/Release 未混淆版正常"的怪问题，先跑该探针，不要先怀疑网络/设备**。重新开启 `HideStrings` 的唯一条件 = 升级 Obfuscar + 探针 `BAD_METHODS=0`。**改动混淆相关逻辑必须同步 `docs/IrisVision.md` 第八部分与 `AGENTS.md` 本节**。
 
 ## 铁律（违反即返工）
 
@@ -517,8 +517,10 @@ powershell -ExecutionPolicy Bypass -File ".opencode\skills\irisvision-test\scrip
 & ".\IrisVision\build-obfuscated.ps1"
 ```
 
-- **一键跑完全流程，无需任何引导**：Release 构建 → Obfuscar 混淆 → 补 dll/config → 启动保活冒烟 → **自动打包上传 zip**（版本号取最近 git tag）。
-- 产物：上传包 `IrisVision\bin\IrisVision_{最近 tag 版本号}_obfuscated.zip`（内含 IrisVision.exe 混淆体 + 两个第三方 dll + config + Mapping.txt，**已排除运行时 Logs**）；混淆目录 `IrisVision\bin\Obfuscated\`（整个目录拷现场部署亦可）。
+- **一键跑完全流程，无需任何引导**：Release 构建 → Obfuscar 混淆 → 补 dll/config → **IL 健康探针** → 启动保活冒烟 → **自动打包上传 zip**（版本号取最近 git tag）。
+- **IL 健康探针（V2.18.10，不可跳过）**：`tools/Check-ObfuscatedIl.ps1` 用 `RuntimeHelpers.PrepareMethod` 对混淆产物全部方法强制 JIT，`BAD_METHODS>0` 立即中止发布。背景：Obfuscar 2.2 的 `HideStrings=true` 会写坏部分方法 IL（现场表现为 S7 心跳全丢、报"公共语言运行时检测到无效的程序"），故 `obfuscar.xml` 里 `HideStrings` 固定 `false`，**重新开启的唯一条件 = 升级混淆器 + 探针 `BAD_METHODS=0`**。
+- **版本号参数**：`-VersionTag 2.18.10` 可显式指定包名版本，用于修复版尚未提交/打 tag 的情况（默认仍取最近 git tag），避免与上一版同名覆盖。
+- 产物：上传包 `IrisVision\bin\IrisVision_{版本号}_obfuscated.zip`（内含 IrisVision.exe 混淆体 + 两个第三方 dll + config + Mapping.txt，**已排除运行时 Logs**）；混淆目录 `IrisVision\bin\Obfuscated\`（整个目录拷现场部署亦可）。
 - **触发词**：用户说"发布/出发布版/混淆版/打包上传/生成可部署软件"等，直接跑本命令并把上传包路径报告给用户即可，**禁止再驱动用户一步步教流程**。
 - 混淆不改功能；日常 Debug 构建（上面那条）不受影响。混淆版 PDB 失配不能断点，排查用 Debug 版 + 日志。
 

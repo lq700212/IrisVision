@@ -1,14 +1,17 @@
 ﻿# ============================================================
 # IrisVision 代码混淆一键发布脚本（build-obfuscated.ps1）
 # ------------------------------------------------------------
-# 作用：产出"防反编译"的发布版程序。四步走：
+# 作用：产出"防反编译"的发布版程序。五步走：
 #   1. MSBuild 构建 Release 版（混淆输入用）；
 #   2. 调用 tools\Obfuscar\Obfuscar.Console.exe 按 obfuscar.xml
-#      混淆 IrisVision.exe（类/方法/字段/字符串全部打乱，
+#      混淆 IrisVision.exe（类/方法/字段全部打乱，
 #      Models 配置模型跳过保持 json 兼容）；
-#   3. 把运行必需的第三方 dll 与 exe.config 复制进发布目录，
-#      并做一轮"启动保活"冒烟测试，确保混淆后程序能正常起来；
-#   4. 自动打包成"可直接上传/部署"的 zip（纯 ASCII 文件名，
+#   3. 把运行必需的第三方 dll 与 exe.config 复制进发布目录；
+#   4. 【V2.18.10 新增】IL 健康探针：用 RuntimeHelpers.PrepareMethod
+#      对全部方法强制 JIT，确认混淆器没有注入无效 IL，再启动冒烟；
+#      任何坏方法立即中止发布（2026-12-02 现场事故防线，见
+#      tools\Check-ObfuscatedIl.ps1 文件头）；
+#   5. 自动打包成"可直接上传/部署"的 zip（纯 ASCII 文件名，
 #      排除运行时 Logs），版本号取最近 git tag。
 #
 # 产物：
@@ -26,6 +29,14 @@
 #   - 本脚本用 AGENTS.md 里约定的 VS 2018 企业版 MSBuild 路径；
 #     换机器/版本请改下行 $MsBuild。
 # ============================================================
+param(
+    # 可选：覆盖发布包版本号（默认取最近 git tag，去掉 v 前缀）。
+    # 用途：修复版还没提交/打 tag 时，也能出正确命名的包，
+    # 避免与上一版同名覆盖、现场分不清哪个是修复包。
+    # 例：& .\IrisVision\build-obfuscated.ps1 -VersionTag 2.18.10
+    [string]$VersionTag = ""
+)
+
 $ErrorActionPreference = "Stop"
 
 # ---- 路径 ----
@@ -46,7 +57,7 @@ if (-not (Test-Path $MsBuild))          { throw "找不到 MSBuild：$MsBuild（
 if (-not (Test-Path $ObfuscarExe))      { throw "找不到 Obfuscar：$ObfuscarExe" }
 if (-not (Test-Path $ObfuscarCfg))      { throw "找不到混淆配置：$ObfuscarCfg" }
 
-Write-Host "[1/3] 构建 Release ..." -ForegroundColor Cyan
+Write-Host "[1/5] 构建 Release ..." -ForegroundColor Cyan
 Push-Location $ScriptDir
 try {
     & $MsBuild ".\IrisVision.csproj" /p:Configuration=Release /p:Platform=AnyCPU /t:Build /nologo /v:m /m
@@ -56,7 +67,7 @@ try {
     }
 } finally { Pop-Location }
 
-Write-Host "[2/3] 运行 Obfuscar 混淆 ..." -ForegroundColor Cyan
+Write-Host "[2/5] 运行 Obfuscar 混淆 ..." -ForegroundColor Cyan
 # 输出目录清空重建（Obfuscar 不会自动清旧文件，防混入过期产物）
 if (Test-Path $OutDir) { Remove-Item $OutDir -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
@@ -71,7 +82,7 @@ if (-not (Test-Path (Join-Path $OutDir "IrisVision.exe"))) {
     throw "混淆产物缺失：bin\Obfuscated\IrisVision.exe"
 }
 
-Write-Host "[3/3] 补齐运行依赖并冒烟 ..." -ForegroundColor Cyan
+Write-Host "[3/5] 补齐运行依赖 ..." -ForegroundColor Cyan
 # 混淆只处理了 exe，运行还要第三方 dll + 配置文件，一并拷进发布目录
 Copy-Item (Join-Path $LibsDir "Newtonsoft.Json.dll") $OutDir -Force
 Copy-Item (Join-Path $LibsDir "NModbus.dll")         $OutDir -Force
@@ -105,6 +116,23 @@ if (Test-Path (Join-Path $ReleaseDir "IrisVision.exe.config")) {
     Copy-Item (Join-Path $ReleaseDir "IrisVision.exe.config") $OutDir -Force
 }
 
+# ---- [4/5] IL 健康探针（2026-12-02 现场事故防线，不可删除/跳过）----
+# 事故回顾：Obfuscar 2.2 的 HideStrings（字符串加密）会向部分方法注入【无效 IL】，
+# 构建期完全正常、反编译也看不出问题，只有运行时方法被 JIT 才抛
+# InvalidProgramException（界面/日志显示"公共语言运行时检测到无效的程序"）。
+# 当时坏掉的是 S7RelayService.FullRewriteNoLock——建连成功即调用，于是每次连上
+# S7 立刻崩、断线重连死循环、MES 心跳一条都写不出去（现场"心跳全部丢失"根因）。
+# 探针用 RuntimeHelpers.PrepareMethod 对全部方法强制预编译（等价于 CLR 真的 JIT），
+# 任何方法 IL 非法都会被抓出来并阻止打包——绝不让会在现场崩溃的包流出去。
+# 注意：必须在"补齐运行依赖之后"执行，探针要能解析到全部被引用的 dll。
+Write-Host "`n[4/5] 混淆产物 IL 健康探针 ..." -ForegroundColor Cyan
+$IlChecker = Join-Path $ScriptDir "tools\Check-ObfuscatedIl.ps1"
+if (-not (Test-Path $IlChecker)) { throw "找不到 IL 检查脚本：$IlChecker" }
+& powershell -ExecutionPolicy Bypass -File $IlChecker -Dir $OutDir
+if ($LASTEXITCODE -ne 0) {
+    throw "混淆产物 IL 检查未通过（退出码 $LASTEXITCODE）：存在被混淆器写坏的方法，禁止发布！详见上方 [ILCHECK-FAIL] 列表"
+}
+
 # 冒烟：启动混淆版 exe，5 秒后确认进程还活着（没崩在启动/反序列化阶段）
 $p = Start-Process -FilePath (Join-Path $OutDir "IrisVision.exe") -WorkingDirectory $OutDir -PassThru
 Start-Sleep -Seconds 6
@@ -113,12 +141,15 @@ if ($p.HasExited) {
 }
 Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
 
-Write-Host "`n[4/4] 打包上传用 zip ..." -ForegroundColor Cyan
+Write-Host "`n[5/5] 打包上传用 zip ..." -ForegroundColor Cyan
 # 打包前清掉冒烟产生的运行时 Logs（上传包只含程序文件，不含运行时日志/数据）
 $SmokeLogs = Join-Path $OutDir "Logs"
 if (Test-Path $SmokeLogs) { Remove-Item $SmokeLogs -Recurse -Force }
-# 版本号取最近 git tag（去 v 前缀），取不到用日期兜底（如非 git 目录）
-$VersionTag = (& git -C $RepoRoot describe --tags --abbrev=0 2>$null) -replace '^v', ''
+# 版本号：优先用 -VersionTag 参数；没传则取最近 git tag（去 v 前缀）；
+# 取不到再用日期兜底（如非 git 目录）
+if (-not $VersionTag) {
+    $VersionTag = (& git -C $RepoRoot describe --tags --abbrev=0 2>$null) -replace '^v', ''
+}
 if (-not $VersionTag) { $VersionTag = Get-Date -Format 'yyyyMMdd' }
 # 纯 ASCII 文件名：防中文文件名跨机器/网盘/上传控件乱码
 $ZipPath = Join-Path $ScriptDir "bin\IrisVision_${VersionTag}_obfuscated.zip"

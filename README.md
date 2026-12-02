@@ -6,7 +6,7 @@
 它派两台基恩士相机切程序开拍，每张图一个 OK/NG 徽标落进大屏窗口矩阵，
 判定立刻写回 PLC 放行，图片按 SN 全量归档。**
 
-![version](https://img.shields.io/badge/version-V2.18.9-blue)
+![version](https://img.shields.io/badge/version-V2.18.10-blue)
 ![framework](https://img.shields.io/badge/-.NET%20Framework%204.7.2%20WinForms-5C2D91?logo=dotnet)
 ![language](https://img.shields.io/badge/language-C%23%207.3-239120?logo=csharp)
 ![platform](https://img.shields.io/badge/platform-Windows-0078D6?logo=windows)
@@ -523,11 +523,16 @@ E:\Images\                        ← saveRootDir（存图根目录）
 & ".\IrisVision\build-obfuscated.ps1"
 ```
 
-- 流程：Release 构建 → Obfuscar 混淆 → 补第三方 dll + config → 启动保活冒烟 → **自动打包上传 zip**
-  （版本号取最近 git tag）。
+- 流程：Release 构建 → Obfuscar 混淆 → 补第三方 dll + config → **IL 健康探针（V2.18.10）**
+  → 启动保活冒烟 → **自动打包上传 zip**（版本号取最近 git tag）。
+- **IL 健康探针（V2.18.10，不可跳过）**：`tools/Check-ObfuscatedIl.ps1` 用
+  `RuntimeHelpers.PrepareMethod` 对混淆产物全部方法强制 JIT，确认混淆器没有注入无效 IL；
+  任何坏方法立即中止发布。**背景**：Obfuscar 2.2 的 `HideStrings=true` 会写坏部分方法 IL
+  （现场表现为 S7 心跳全丢、报"公共语言运行时检测到无效的程序"），因此 `obfuscar.xml` 里
+  `HideStrings` 固定为 `false`；只有升级混淆器并通过探针（`BAD_METHODS=0`）后才允许重新开启。
 - 产物：上传包 `IrisVision\bin\IrisVision_{版本号}_obfuscated.zip`（内含 exe + 第三方 dll + config +
   Mapping.txt，已排除运行时 Logs）**直接解压部署即可**；混淆目录 `bin\Obfuscated\` 整目录拷现场亦可。
-- 混淆只改名/加密字符串，**不改功能**；配置模型 `Models*` 命名空间跳过（字段名 = appconfig.json
+- 混淆只改名，**不改功能**；配置模型 `Models*` 命名空间跳过（字段名 = appconfig.json
   键名），保证现场旧配置可无缝升级。
 - 混淆版 PDB 失配无法断点，排查问题请用 Debug 版 + `Logs\` 按天日志。
 

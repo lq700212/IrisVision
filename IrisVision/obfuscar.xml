@@ -28,9 +28,21 @@
      调优项：
        - 想保留 public API 名（方便对端反射对接）= 把 KeepPublicApi
          改回 true；本项目无外部反射调用方，保持 false（全混淆）更强。
-       - HideStrings=true（默认本版也开）会把所有字符串加密，运行时
-         解密，日志/界面/协议文本不再是明文，反编译看不到 IP/指令/
-         密码逻辑；代价是少量运行时开销。
+       - HideStrings=false（V2.18.10 修复，2026-12-02 现场事故）：
+         Obfuscar 2.2.010716 的字符串加密会向部分方法注入【无效 IL】，
+         运行时 JIT 抛 InvalidProgramException（界面/日志显示
+         "公共语言运行时检测到无效的程序"）。实测坏掉 8 个方法：
+         - S7RelayService.FullRewriteNoLock（建连成功即调用 → 建连必炸
+           → 断线重连死循环 → MES 心跳一条都写不出去，现场事故根因）
+         - DeveloperModeForm 的 6 个按钮闭包（读取/写入/连接/扫码等）
+         - ReportForm.FillStationGrid（报表点位明细）
+         用 RuntimeHelpers.PrepareMethod 全量预编译验证：
+         HideStrings=true → 8 个方法 InvalidProgramException；
+         HideStrings=false → 全部方法 IL 合法。
+         修复方式：先关闭字符串加密恢复生产；**只有升级 Obfuscar 到
+         新版并跑完整 JIT 探针（BAD_METHODS=0）后，才允许重新开启**。
+         关闭后类名/方法名仍全量重命名，字符串以明文留在程序集里
+         （IP/指令可被 strings 搜到）——这是稳定性优先的取舍。
      ============================================================ -->
 <Obfuscator>
   <!-- 输入 = Release 构建产物目录；输出 = 混淆发布目录（脚本会先清空重建） -->
@@ -40,7 +52,9 @@
   <!-- 混淆开关：把所有类型/成员（含 public）全部打乱重命名 -->
   <Var name="KeepPublicApi" value="false" />
   <Var name="HidePrivateApi" value="true" />
-  <Var name="HideStrings" value="true" />
+  <!-- V2.18.10：Obfuscar 2.2 字符串加密会注入无效 IL（现场事故），必须先关；
+       升级混淆器并验证后才可改回 true，详见文件头说明。 -->
+  <Var name="HideStrings" value="false" />
   <Var name="ReuseNames" value="true" />
 
   <!-- 只混淆本程序集；第三方 dll 不列入，保持原样 -->
