@@ -328,7 +328,7 @@ public static class DocShot
             Shoot(new SettingsForm(clone, clone.ProductModel ?? "U171"), "settings");
             Shoot(new DeveloperModeForm(null, new List<KeyenceIV4Camera>(),
                 new List<IScanner>(), new List<ScanConfig>(), null,
-                new List<CameraConfig>(), demoSn, clone), "devmode");
+                new List<CameraConfig>(), demoSn, clone, null), "devmode");
 
             // ---- 本地数据报表（V2.18.3 新增）：演示数据直填表格（未启用/空库截图不适合文档）----
             var reportSvc = new ReportService(new ReportConfig { Enabled = false });

@@ -13,8 +13,8 @@ namespace IrisVision.Views
     ///   ┌──────────────────────────────────────────────────────────────┐
     ///   │ 产品型号:[cmbModel▾] 序列号:[lblSerialTitle][lblSerial·只读框]    │
     ///   │   [btnManualSerial人工补录] | 总数:[lblTotal] OK:[lblOk]      │
-    ///   │   NG:[lblNg] | [btnSettings系统设置][btnAbout选项·最右]        │
-    ///   │   （btnAbout 下拉：语言切换/主题切换/软件授权，V2.17.0）        │
+    ///   │   NG:[lblNg] | [btnSettlePiece结算本件][btnSettings系统设置][btnAbout选项·最右] │
+    ///   │   （btnAbout 下拉：语言切换/主题切换/数据报表/软件授权，V2.18.12）        │
     ///   │          ●[lblPlcStatus] ●[lblScannerStatus] ●[相机灯]        │
     ///   ├──────────────────────────────────────────────────────────────┤
     ///   │  pnlWindowScroll（AutoScroll=true，行多超高时出竖直滚动条）       │
@@ -63,6 +63,7 @@ namespace IrisVision.Views
             this.lblCamPlaceholder = new System.Windows.Forms.Label();
             this.btnSettings = new System.Windows.Forms.Button();
             this.btnAbout = new System.Windows.Forms.Button();
+            this.btnSettlePiece = new System.Windows.Forms.Button();
             this.btnManualSerial = new System.Windows.Forms.Button();
             this.lblSep2 = new System.Windows.Forms.Label();
             this.lblNg = new System.Windows.Forms.Label();
@@ -96,6 +97,7 @@ namespace IrisVision.Views
             this.pnlTitleBar.Controls.Add(this.lblCamPlaceholder);
             this.pnlTitleBar.Controls.Add(this.btnSettings);
             this.pnlTitleBar.Controls.Add(this.btnAbout);
+            this.pnlTitleBar.Controls.Add(this.btnSettlePiece);
             this.pnlTitleBar.Controls.Add(this.lblSep2);
             this.pnlTitleBar.Controls.Add(this.lblNg);
             this.pnlTitleBar.Controls.Add(this.lblOk);
@@ -161,7 +163,7 @@ namespace IrisVision.Views
             this.btnSettings.FlatStyle = System.Windows.Forms.FlatStyle.Flat;
             this.btnSettings.Font = new System.Drawing.Font("微软雅黑", 9F);
             this.btnSettings.ForeColor = System.Drawing.Color.White;
-            this.btnSettings.Location = new System.Drawing.Point(757, 9);
+            this.btnSettings.Location = new System.Drawing.Point(853, 9);
             this.btnSettings.Name = "btnSettings";
             this.btnSettings.Size = new System.Drawing.Size(88, 30);
             this.btnSettings.TabIndex = 9;
@@ -179,12 +181,31 @@ namespace IrisVision.Views
             this.btnAbout.FlatStyle = System.Windows.Forms.FlatStyle.Flat;
             this.btnAbout.Font = new System.Drawing.Font("微软雅黑", 9F);
             this.btnAbout.ForeColor = System.Drawing.Color.White;
-            this.btnAbout.Location = new System.Drawing.Point(853, 9);
+            this.btnAbout.Location = new System.Drawing.Point(949, 9);
             this.btnAbout.Name = "btnAbout";
             this.btnAbout.Size = new System.Drawing.Size(88, 30);
             this.btnAbout.TabIndex = 10;
             this.btnAbout.Text = "选项";
             this.btnAbout.UseVisualStyleBackColor = false;
+            // 
+            // btnSettlePiece
+            // 结算本件按钮（V2.18.12）：从【选项】下拉移到标题栏常驻——现场测试常只拍几个点位
+            // 就要把结果传给 MES，这是高频操作，藏在菜单里太绕。点击立即按已检测点位结算，
+            // 不弹确认/结果对话框（结果只进左下状态栏 + 日志，见 MainForm.SettleCurrentPiece）。
+            // 蓝底白字 88×30 与系统设置/选项同款；运行期位置由 RelayoutTitleBar 重排（顺序：
+            // 分隔线 → 结算本件 → 系统设置 → 选项）。
+            // 
+            this.btnSettlePiece.BackColor = System.Drawing.Color.FromArgb(((int)(((byte)(52)))), ((int)(((byte)(152)))), ((int)(((byte)(219)))));
+            this.btnSettlePiece.FlatAppearance.BorderSize = 0;
+            this.btnSettlePiece.FlatStyle = System.Windows.Forms.FlatStyle.Flat;
+            this.btnSettlePiece.Font = new System.Drawing.Font("微软雅黑", 9F);
+            this.btnSettlePiece.ForeColor = System.Drawing.Color.White;
+            this.btnSettlePiece.Location = new System.Drawing.Point(757, 9);
+            this.btnSettlePiece.Name = "btnSettlePiece";
+            this.btnSettlePiece.Size = new System.Drawing.Size(88, 30);
+            this.btnSettlePiece.TabIndex = 26;
+            this.btnSettlePiece.Text = "结算本件";
+            this.btnSettlePiece.UseVisualStyleBackColor = false;
             // 
             // lblSep2
             // 
@@ -423,7 +444,8 @@ namespace IrisVision.Views
         private Label lblNg;
         private Label lblSep2;
         private Button btnSettings;
-        private Button btnAbout;   // 选项按钮（V2.17.0）：点弹真按钮下拉（语言/主题/软件授权），标题栏最右
+        private Button btnAbout;   // 选项按钮（V2.17.0）：点弹真按钮下拉（语言/主题/数据报表/软件授权），标题栏最右
+        private Button btnSettlePiece;   // 结算本件按钮（V2.18.12）：从选项下拉移出常驻，高频测试用
         private Label lblPlcStatus;
         private Label lblScannerStatus;
         private Label lblCamPlaceholder;

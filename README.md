@@ -6,7 +6,7 @@
 它派两台基恩士相机切程序开拍，每张图一个 OK/NG 徽标落进大屏窗口矩阵，
 判定立刻写回 PLC 放行，图片按 SN 全量归档。**
 
-![version](https://img.shields.io/badge/version-V2.18.11-blue)
+![version](https://img.shields.io/badge/version-V2.18.12-blue)
 ![framework](https://img.shields.io/badge/-.NET%20Framework%204.7.2%20WinForms-5C2D91?logo=dotnet)
 ![language](https://img.shields.io/badge/language-C%23%207.3-239120?logo=csharp)
 ![platform](https://img.shields.io/badge/platform-Windows-0078D6?logo=windows)
@@ -349,7 +349,8 @@ modelStationPrograms:
   **下一件开始**时上一批没拍完也按已攒结果结算；**同 SN 重新扫码 = 重做**（上一批作废、重新累计）；
   失败点位（切程序/T2/取图失败）按 NG 计入；已结算后晚到的点位不再改写结论。
   结算结果进待发送队列逐件发（等 MES 回 `COMPLETE` 或 15s 超时才发下一件），新件不会覆盖上一件。
-  现场遇"某点位永远不来"可点主界面【选项】→【结算本件】手动结算。
+  现场遇"某点位永远不来"、或测试只拍几个点位就要出结果时，点主界面标题栏**【结算本件】按钮**
+  （V2.18.12 从【选项】下拉移出常驻；点击立即结算，不弹确认/结果框，结果见左下状态栏与日志）。
 - **Boolean 写法（V2.18.7 改按位）**：4 个布尔**共享 `DBB4200` 的 4 个位**（`D4200.0~.3`），
   上位机只写自己那两位（`D4200.0` 心跳、`D4200.2` READY），**绝不整字节覆盖**——否则每次心跳都会
   把 MES 写的 `MES_heartbit`/`COMPLETE` 抹掉。写位走 S7 位地址 `DB1.4200.n`；

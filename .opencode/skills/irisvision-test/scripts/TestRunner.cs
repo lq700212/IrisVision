@@ -1002,7 +1002,7 @@ internal static class TestRunner
             Eq("失败点位计入后收齐：已结算", true, ReadPrivateBool(agg, "_resultReady"));
             Eq("失败点位让整件判 NG(2)", 2, ReadPrivateInt(agg, "_result"));
 
-            // 手动强制结算（ForceSettleCurrentPiece，V2.18.5）
+            // 手动强制结算（ForceSettleCurrentPiece，V2.18.5；V2.18.12 加带摘要的重载）
             var pieceG = new List<StationKey>
             {
                 new StationKey(2, 1), new StationKey(2, 2), new StationKey(1, 1)
@@ -1010,11 +1010,20 @@ internal static class TestRunner
             agg.BeginPiece(pieceG, "SN-G");
             agg.SetResult(1, 2, 1);
             Eq("手动结算：未拍满时本应未结算", false, ReadPrivateBool(agg, "_resultReady"));
-            Check("手动强制结算返回 true", agg.ForceSettleCurrentPiece("测试"));
+            S7RelayService.PieceSettleInfo settleInfo;
+            Check("手动强制结算返回 true", agg.ForceSettleCurrentPiece("测试", out settleInfo));
             Eq("手动强制结算后已定稿", true, ReadPrivateBool(agg, "_resultReady"));
             Eq("手动强制结算：已拍点位全 OK → 判定 OK(1)", 1, ReadPrivateInt(agg, "_result"));
+            // V2.18.12：界面已不弹结算结果框，靠摘要做状态栏提示——字段必须准（SN/已收/应检/判定）
+            Check("手动结算摘要非空", settleInfo != null);
+            Eq("手动结算摘要：SN 正确", "SN-G", settleInfo != null ? settleInfo.Serial : "(null)");
+            Eq("手动结算摘要：已收点位=1", 1, settleInfo != null ? settleInfo.DoneStations : -1);
+            Eq("手动结算摘要：应检点位=3", 3, settleInfo != null ? settleInfo.ExpectedStations : -1);
+            Eq("手动结算摘要：判定 OK(1)", 1, settleInfo != null ? settleInfo.Result : -1);
+            S7RelayService.PieceSettleInfo repeatInfo;
             Check("已结算后再调 ForceSettleCurrentPiece 返回 false",
-                !agg.ForceSettleCurrentPiece("重复调用"));
+                !agg.ForceSettleCurrentPiece("重复调用", out repeatInfo));
+            Check("重复结算不返回摘要（界面据此提示无数据）", repeatInfo == null);
 
             // 点位数未知（空清单）→ 不靠集合，只靠下一批/超长兜底结算
             agg.BeginPiece(new List<StationKey>(), "SN-UNKNOWN");

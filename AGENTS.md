@@ -219,7 +219,9 @@
   进 `_pending` 队列（微秒级），写线程等 MES 回 COMPLETE 或 15s 超时才发下一件，**绝不能只写 `_result`
   一个槽**（新件 `BeginPiece` 会清它，上一件在 MES 取走前就被覆盖、MES 永远收不到）；⑥ 队列深度上限
   `MaxPending=4`，溢出丢最旧并告警；PerStation 保持"后写覆盖前写"（入队前清队列）；⑦ 手动兜底
-  `ForceSettleCurrentPiece(reason)`（主界面【选项】→【结算本件】），零 PLC 依赖；`PendingCount` 供观察。
+  `ForceSettleCurrentPiece(reason)`（**V2.18.12 起入口 = 主界面标题栏【结算本件】常驻按钮**，
+  从【选项】下拉移出；**点击即结算、不弹确认/结果框**，结果只进左下状态栏与日志；带
+  `out PieceSettleInfo` 的重载返回 SN/已收/应检/判定供状态栏展示），零 PLC 依赖；`PendingCount` 供观察。
   改动结算/发送链路必须同步 `docs/IrisVision.md` §7.2 与 `CHANGELOG.md`。
   ⑬ **新件清零（V2.18.11，`s7Relay.clearOnNewPiece` 默认 true，仅 Aggregate）**：Aggregate 结算后
   DB1 会一直挂着上一件的 SN+判定（READY 握手只清位不清数据），新件检测期间现场看 DB1 会误以为
@@ -441,7 +443,7 @@ OK/NG 才回退标准格式逐位判定。改动相机读应答/判定逻辑必�
 
 | 文件 | 作用 |
 | --- | --- |
-| `IrisVision/Views/MainForm.cs` | 主窗体：标题栏 + 窗口矩阵 + 事件接线；**标题栏型号下拉 cmbModel（V2.8，操作员直接切型号，见 SwitchModel/InitModelCombo；配置对话框内切型号只同步设置页型号下拉、不实时切主界面——保存后 ApplyRuntimeConfig 统一刷新，延迟生效）**；序列号框 **lblSerial 只读展示（V2.14.7 由 TextBox 换回历史 Label 框）** + 右侧"人工补录"按钮 btnManualSerial（V2.14.6 恢复 V1.12.17 弹窗交互，替代 V1.12.19 框内直录，见 SetupSerialEditor/PromptManualSerial；**V2.14.7 起取消 txtSerial 双击弹窗与悬停 ToolTip**，手动补录仅靠 btnManualSerial 按钮入口，扫码枪收码 OnSerialScanned 仍直接覆盖只读框文本，两条通道隔离不互抢） |
+| `IrisVision/Views/MainForm.cs` | 主窗体：标题栏 + 窗口矩阵 + 事件接线；**标题栏型号下拉 cmbModel（V2.8，操作员直接切型号，见 SwitchModel/InitModelCombo；配置对话框内切型号只同步设置页型号下拉、不实时切主界面——保存后 ApplyRuntimeConfig 统一刷新，延迟生效）**；序列号框 **lblSerial 只读展示（V2.14.7 由 TextBox 换回历史 Label 框）** + 右侧"人工补录"按钮 btnManualSerial（V2.14.6 恢复 V1.12.17 弹窗交互，替代 V1.12.19 框内直录，见 SetupSerialEditor/PromptManualSerial；**V2.14.7 起取消 txtSerial 双击弹窗与悬停 ToolTip**，手动补录仅靠 btnManualSerial 按钮入口，扫码枪收码 OnSerialScanned 仍直接覆盖只读框文本，两条通道隔离不互抢）；标题栏**【结算本件】常驻按钮 btnSettlePiece（V2.18.12 从【选项】下拉移出，点击即结算、无确认/结果弹窗，结果进左下状态栏 + 日志，见 SettleCurrentPiece/ShowStatusMessage）** |
 | `IrisVision/Services/ProductionCoordinator.cs` | 生产流程编排（两阶段状态机：扫码到位→扫SN→相机到位→拍到图→上报→循环），业务核心 |
 | `IrisVision/Services/ConnectionMonitor.cs` | 连接健康监控：后台心跳 + 断连自动重连 + 边沿日志（对齐 AgingTestSystem） |
 | `IrisVision/Services/PlcService.cs` | 汇川 PLC Modbus TCP 读写（NModbus 3.0.83） |

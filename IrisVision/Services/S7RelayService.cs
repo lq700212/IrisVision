@@ -173,6 +173,24 @@ namespace IrisVision.Services
         private bool _needClear;
 
         /// <summary>
+        /// 手动结算快照（V2.18.12）：<see cref="ForceSettleCurrentPiece(string, out PieceSettleInfo)"/>
+        /// 结算成功时带回"结算的是哪一件、收了多少点位、判定是什么"。
+        /// 主界面【结算本件】按钮已取消全部确认/结果弹窗（现场高频操作嫌烦），改用它
+        /// 在左下状态栏提示"刚刚发去 MES 的内容"，操作员不用打开日志也能核对。
+        /// </summary>
+        public sealed class PieceSettleInfo
+        {
+            /// <summary>本件序列号（S7 服务缓存中的在手件 SN）</summary>
+            public string Serial = "";
+            /// <summary>参与本次汇总的已收点位数量</summary>
+            public int DoneStations;
+            /// <summary>应检点位数量（当前型号窗口映射中启用的点位；0=未知）</summary>
+            public int ExpectedStations;
+            /// <summary>整件判定：1=OK / 2=NG（与汇川结果寄存器、S7 Result 同一编码）</summary>
+            public int Result;
+        }
+
+        /// <summary>
         /// 待发送的整件记录（已结算、但还没写进 DB1）。V2.18.5 引入。
         /// MES 的 DB1 本质是"单槽邮箱"（一个条码 + 一个判定 + Read_ready 握手），同一时刻
         /// 只能有一件在路上；而协调器可能在上一件还没发出去时就开始下一件（换件/重做/兜底结算）。
@@ -642,6 +660,19 @@ namespace IrisVision.Services
         /// <returns>true=已结算；false=没东西可结算 / 已结算过 / 未启用</returns>
         public bool ForceSettleCurrentPiece(string reason)
         {
+            PieceSettleInfo info;
+            return ForceSettleCurrentPiece(reason, out info);
+        }
+
+        /// <summary>
+        /// 手动强制结算的历史入口（V2.18.5，保留签名给测试/旧调用方）——转发到带摘要的重载。
+        /// </summary>
+        /// <param name="reason">原因（写日志）</param>
+        /// <param name="info">结算成功时带回本件摘要（SN/已收点位/应检点位/判定）；失败为 null</param>
+        /// <returns>true=已结算；false=没东西可结算 / 已结算过 / 未启用</returns>
+        public bool ForceSettleCurrentPiece(string reason, out PieceSettleInfo info)
+        {
+            info = null;
             if (!_cfg.Enabled || _disposed) return false;
             string log = null;
             string warn = null;
@@ -653,6 +684,15 @@ namespace IrisVision.Services
                 _resultReady = true;
                 settled = true;
                 warn = EnqueueSettledLocked(_pieceSerial, _result);
+                // V2.18.12：把"结算的是哪一件、收了多少点位、判定什么"带回给界面做状态栏提示
+                // （主界面已取消结算弹窗，靠这条摘要让操作员确认发去 MES 的内容）。
+                info = new PieceSettleInfo
+                {
+                    Serial = _pieceSerial ?? "",
+                    DoneStations = _doneStations.Count,
+                    ExpectedStations = _expectedStations.Count,
+                    Result = _result
+                };
                 log = $"S7 中转：操作员手动强制结算本件——SN=\"{_pieceSerial}\"，"
                     + $"已收 {_doneStations.Count}/{_expectedStations.Count} 个点位，判定={ResultText(_result)}，"
                     + $"缺点位：{MissingStationsText()}；原因：{reason}";

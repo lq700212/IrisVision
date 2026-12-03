@@ -16,8 +16,8 @@ namespace IrisVision.Views
     /// 控制中心主窗体。
     /// 【界面布局】
     /// ┌───────────────────────────────────────────────────────────────────┐
-    /// │ 产品型号:[cmbModel▾] 序列号:[框][人工补录] | 总数:0 | [OK] | [NG] | [系统设置][选项▾] │
-    /// │   （选项下拉：语言/主题/软件授权真按钮列表，V2.17.1 对齐 AgingTestSystem；   │
+    /// │ 产品型号:[cmbModel▾] 序列号:[框][人工补录] | 总数:0 | [OK] | [NG] | [结算本件][系统设置][选项▾] │
+    /// │   （选项下拉：语言/主题/数据报表/软件授权真按钮列表，V2.17.1 对齐 AgingTestSystem；   │
     /// │                                        ●PLC ●扫码枪 ●上相机 ●下相机 │
     /// │（相机灯/下拉显示配置名称：有名称显名称，无名称回退"相机N"即序号；      │
     /// │  ≤2台相机名限长10字符超出"…"截断、灯宽自适应，悬停看完整名/IP/状态；  │
@@ -44,7 +44,8 @@ namespace IrisVision.Views
     ///   为什么恢复弹窗：框内直录时 txtSerial 本身可编辑，与扫码枪自动收码"抢"同一个输入框，
     ///   扫码枪一推码就把人工输入顶掉，且"无确认按钮"让现场不清楚什么时候生效——两条通道
     ///   应彻底隔离（扫码=自动覆盖只读框；手动=独立弹窗+确认按钮）。
-/// 标题栏：左起信息字段（按配置开关）→ 产品型号下拉（V2.8，可直接切型号）→ 系统设置按钮
+/// 标题栏：左起信息字段（按配置开关）→ 产品型号下拉（V2.8，可直接切型号）→ 结算本件按钮
+///   （V2.18.12，从【选项】下拉移出常驻，测试只拍几个点位就要传 MES 的高频操作）→ 系统设置按钮
 /// → 连接指示灯；
     ///   - 连接指示灯从右到左：●相机N..●相机1 → ●扫码枪 → ●PLC（Dock.Right 先 Add 靠左）。
     ///     扫码枪灯显示"扫码枪：已连接/未连接"，绿=已连接、红=未连接（V1.12.6，聚合刷新）；
@@ -77,6 +78,7 @@ namespace IrisVision.Views
         private Panel _pnlCamOverview;              // ≥3台模式的容器：装下拉框统一垂直居中（V2.15.16 起只剩下拉框，无总标签）
         private ToolTip _camTip;                    // 相机下拉框的悬停明细提示（列出每台相机连/断）
         private ToolTip _aboutTip;                  // 选项按钮的悬停提示（V2.17.0，惰性创建）
+        private ToolTip _settleTip;                 // 结算本件按钮悬停提示（V2.18.12，惰性创建）
         private ToolTip _plcTip;                    // PLC 灯悬停提示（说明三态灯当前含义，V1.12.11）
         private bool _modelComboInit;     // 型号下拉程序内初始化/刷新时防误触 SelectedIndexChanged
         private bool _modelComboWired;    // 型号下拉事件是否已挂线（构造与热更都会走 InitModelCombo，只挂一次）
@@ -265,6 +267,11 @@ namespace IrisVision.Views
             // 点【选项】弹下拉（语言/主题/软件授权）。此前 V2.15.1/V2.16.2 是标题栏两个
             // 独立切换按钮，现收进下拉，标题栏更干净。切换逻辑抽成独立方法，直挂下拉项。
             btnAbout.Click += (s, e) => ShowAboutMenu();
+
+            // ③''' 结算本件（V2.18.12）：从【选项】下拉移到标题栏常驻——现场测试经常只拍几个点位
+            // 就要把结果传给 MES，高频操作藏在菜单里太绕。点击立即按已检测点位结算，
+            // 不再弹任何确认/结果对话框（结果只进左下状态栏 + 日志，见 SettleCurrentPiece）。
+            btnSettlePiece.Click += (s, e) => SettleCurrentPiece();
 
             // ③'' 软件授权（V2.17.0 引入；V2.18.4 换 ECDsa LicenseGate 体系）：
             // 初始化产品身份（IRIS 0x4952）+ 后台预热设备指纹（WMI 几百毫秒，不能卡 UI）+
@@ -745,10 +752,10 @@ namespace IrisVision.Views
             ApplyConfigVisibility();
 
             // 排布顺序固定：产品前缀 → 型号下拉(V2.8) → 序列号标题 → 序列号框 → 人工补录按钮(V2.14.6)
-            // → | → 总数 → OK → NG → | → 系统设置按钮 → 选项按钮(V2.17.0，最右；
-            // 此前 V2.15.1/V2.16.2 的语言/主题独立按钮已收进选项下拉菜单）
+            // → | → 总数 → OK → NG → | → 结算本件按钮(V2.18.12) → 系统设置按钮 →
+            // 选项按钮(V2.17.0，最右；此前 V2.15.1/V2.16.2 的语言/主题独立按钮已收进选项下拉菜单)
             Control[] seq = { lblProductPrefix, cmbModel, lblSerialTitle, lblSerial, btnManualSerial,
-                              lblSep1, lblTotal, lblOk, lblNg, lblSep2, btnSettings, btnAbout };
+                              lblSep1, lblTotal, lblOk, lblNg, lblSep2, btnSettlePiece, btnSettings, btnAbout };
 
             // 右侧 Dock 区（PLC 灯 + 相机聚拢容器）占用的总宽：Dock.Right 控件从右往左叠，
             // 每个控件之间留 6px 视觉间距（间距是内在间距，宽幅估算 ±几像素不影响正确性）。
@@ -1694,6 +1701,13 @@ namespace IrisVision.Views
             _aboutTip.SetToolTip(btnAbout, I18n.T("语言 / 主题 / 软件授权",
                 "Language / Theme / Software Activation"));
             btnManualSerial.Text = I18n.T("人工补录", "Manual");
+            // 结算本件按钮（V2.18.12 从选项下拉移出）：文本必须装得下 88px 宽按钮
+            // （英文 "Settle piece" 实测约 63px）；悬停提示写明"点击即生效、无确认"。
+            btnSettlePiece.Text = I18n.T("结算本件", "Settle piece");
+            _settleTip = _settleTip ?? new ToolTip();
+            _settleTip.SetToolTip(btnSettlePiece, I18n.T(
+                "按已检测点位结算本件并发送 MES（点击即生效，无确认）",
+                "Settle the current piece with the points received so far and send to MES (no confirmation)"));
             lblScannerStatus.Text = I18n.T("● 扫码枪", "● Scanner");
             // V2.16.5 品牌更名：中文界面标题"光阑视界"、英文界面"IrisVision"
             // （exe 文件名 IrisVision.exe 与程序集名保持不变，只改显示名）。
@@ -1882,11 +1896,13 @@ namespace IrisVision.Views
 
         /// <summary>
         /// 点【选项】按钮 → 在按钮下方弹出下拉（V2.17.0；V2.17.1 起改真按钮列表）。
-        /// 三项文本每次打开现拼——只显示"目标名"（V2.17.2 去前缀：`English`/`深色`/`软件授权`，
-        /// 点一下去哪一目了然；此前"语言：English"在 88 宽按钮里被挤成两行，harness 实拍抓获）。
+        /// 四项文本每次打开现拼——只显示"目标名"（V2.17.2 去前缀：`English`/`深色`/`数据报表`/
+        /// `软件授权`，点一下去哪一目了然；此前"语言：English"在 88 宽按钮里被挤成两行，harness 实拍抓获）。
         /// 选项宽恒＝按钮宽（88），文本必须短到装得下，加长前先跑 AboutProbe harness 看裁字。
         /// 切语言/切主题后不用同步菜单文字（对照 AgingTestSystem"关于"下拉："文字永远表示
         /// 下一次去哪，菜单每次打开现拼"）。样式见 ShowDropdownPopup（与主按钮同款蓝底白字）。
+        /// 【V2.18.12 起菜单只剩四项】原第 4 项【结算本件】已移到标题栏做成常驻按钮
+        /// （现场测试高频使用，隐藏在下拉里太绕；见 btnSettlePiece / SettleCurrentPiece）。
         /// </summary>
         private void ShowAboutMenu()
         {
@@ -1897,75 +1913,99 @@ namespace IrisVision.Views
                 : I18n.T("深色", "Dark");
             string licenseText = I18n.T("软件授权", "Activation");
             string reportText = I18n.T("数据报表", "Report");
-            // V2.18.5：异常处置入口——现场某点位永远不来（相机坏/PLC 漏发）时，
-            // 操作员点一下就把"当前已检测点位"的汇总结果发给 MES，不用干等下一件或超长兜底。
-            // 文本必须短（选项宽恒=按钮宽 88px，"结算本件"约 56px / "Settle piece" 约 68px）。
-            string settleText = I18n.T("结算本件", "Settle piece");
-            // 五项直拼（文本与点击处理一一对应，顺序=显示顺序），一次调用弹出。
+            // 四项直拼（文本与点击处理一一对应，顺序=显示顺序），一次调用弹出。
             var items = new List<(string Text, EventHandler ClickHandler)>();
             items.Add((langText, (s, e) => ToggleLanguage()));
             items.Add((themeText, (s, e) => ToggleTheme()));
             items.Add((reportText, (s, e) => OpenReport()));
-            items.Add((settleText, (s, e) => ForceSettleS7Piece()));
             items.Add((licenseText, (s, e) => OpenActivation()));
             ShowDropdownPopup(btnAbout, items.ToArray());
         }
 
         /// <summary>
-        /// 【选项】→【结算本件】（V2.18.5）：操作员手动强制结算当前件的 S7/MES 汇总。
+        /// 标题栏【结算本件】按钮（V2.18.5 首次加入【选项】下拉，V2.18.12 移到标题栏常驻）：
+        /// 操作员手动强制结算当前件的 S7/MES 汇总。
         ///
         /// 【什么时候用】整件结算的正常判据是"本件应检点位全部到齐"（S7RelayService 内部判断），
-        /// 正常生产会自动结算、无需干预。只有出现"某点位永远不来"时才需要手动结算：
+        /// 正常生产会自动结算、无需干预。现场测试常只拍几个点位就要把结果传给 MES，也用它；
+        /// 另有异常场景：
         ///   - 相机故障/断线，该点位反复失败（失败点位按 NG 计入，但若请求根本没到就不会有记录）；
         ///   - PLC 梯形图漏发某点位；
         ///   - 产线提前收工，最后一件拍了一半就不再拍。
         ///
         /// 【语义】按"已攒到的点位结果"结算（任一 NG 则整件 NG），缺点位写进日志便于追溯；
         /// 结算后本批定稿，后续再到点位不再计入（要重测请重新扫码，走"同 SN 重做"）。
-        /// 【为什么要二次确认】误点会把"还没拍完"的结果提前发出去（MES 已取走后无法修正）。
+        ///
+        /// 【V2.18.12 起不弹任何对话框】现场测试是高频率操作，原来"确认框 + 结果框"两次弹窗
+        /// 太烦；改为点击立即结算，结果（哪件 SN、几个点位、OK/NG）只进左下状态栏 + 日志：
+        /// 绿=已结算、红=未启用/异常、常规色=没有可结算的数据。
         /// </summary>
-        private void ForceSettleS7Piece()
+        private void SettleCurrentPiece()
         {
-            if (_s7Relay == null || !_config.S7Relay.Enabled)
+            if (_s7Relay == null || _config.S7Relay == null || !_config.S7Relay.Enabled)
             {
-                MessageBox.Show(I18n.T(
-                    "S7 中转未启用（s7Relay.enabled=false），没有需要结算的数据。",
+                ShowStatusMessage(I18n.T(
+                    "S7 中转未启用（s7Relay.enabled=false），没有可结算的数据。",
                     "S7 relay is disabled; there is nothing to settle."),
-                    I18n.T("结算本件", "Settle piece"), MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    Color.FromArgb(229, 72, 77));
                 return;
             }
 
-            var confirm = MessageBox.Show(I18n.T(
-                "仅当【某个点位永远不来】（相机故障 / PLC 漏发 / 产线提前收工）时才使用。\r\n\r\n" +
-                "将把【当前已检测到】的点位汇总结果立即发给 MES（任一 NG 则整件 NG）：\r\n" +
-                "· 之后本件定稿，晚到的点位不再计入；\r\n" +
-                "· 要重新检测请重新扫码（同 SN 重做会作废本批并重新开始）。\r\n\r\n" +
-                "确认结算当前件吗？",
-                "Use this only when a point never arrives (camera fault, PLC skipped it, line stopped early).\r\n\r\n" +
-                "The aggregate of the points received SO FAR will be sent to MES immediately (any NG => NG):\r\n" +
-                "· the piece is then final and late points are ignored;\r\n" +
-                "· to re-test, scan again (same SN restarts the piece).\r\n\r\n" +
-                "Settle the current piece now?"),
-                I18n.T("结算本件", "Settle piece"),
-                MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
-            if (confirm != DialogResult.Yes) return;
-
             bool settled;
-            try { settled = _s7Relay.ForceSettleCurrentPiece("操作员从主界面【选项】→【结算本件】手动结算"); }
+            S7RelayService.PieceSettleInfo info = null;
+            try
+            {
+                settled = _s7Relay.ForceSettleCurrentPiece(
+                    "操作员从主界面标题栏【结算本件】按钮手动结算", out info);
+            }
             catch (Exception ex)
             {
                 LogHelper.Warn("S7 中转手动结算异常：" + ex.Message);
-                MessageBox.Show(I18n.T("结算失败：" + ex.Message, "Settle failed: " + ex.Message),
-                    I18n.T("结算本件", "Settle piece"), MessageBoxButtons.OK, MessageBoxIcon.Error);
+                ShowStatusMessage(I18n.T("结算失败：", "Settle failed: ") + ex.Message,
+                    Color.FromArgb(229, 72, 77));
                 return;
             }
 
-            MessageBox.Show(settled
-                    ? I18n.T("已按当前已检测点位结算本件，MES 将在下一个写入周期（约 200ms）取到数据。\r\n详细内容见日志。",
-                        "The piece has been settled with the points received so far; MES will read it within the next write cycle (~200ms). See the log for details.")
-                    : I18n.T("没有可结算的数据（本件还没检测到任何点位，或已经结算过）。",
-                        "Nothing to settle (no points received yet, or the piece is already settled)."),
-                I18n.T("结算本件", "Settle piece"), MessageBoxButtons.OK, MessageBoxIcon.Information);
+            if (!settled || info == null)
+            {
+                ShowStatusMessage(I18n.T(
+                    "没有可结算的数据（本件还没检测到任何点位，或已经结算过）。",
+                    "Nothing to settle (no points received yet, or the piece is already settled)."),
+                    AppTheme.TextPrimary);
+                return;
+            }
+
+            // 摘要文本：SN + 已收/应检点位 + 判定（应检清单未知时只报已收数，不显示 5/0）。
+            string resultText = info.Result == 1 ? "OK" : (info.Result == 2 ? "NG" : info.Result.ToString());
+            string progressZh = info.ExpectedStations > 0
+                ? $"{info.DoneStations}/{info.ExpectedStations} 个点位"
+                : $"{info.DoneStations} 个点位（应检清单未知）";
+            string progressEn = info.ExpectedStations > 0
+                ? $"{info.DoneStations}/{info.ExpectedStations} points"
+                : $"{info.DoneStations} points (expected list unknown)";
+            ShowStatusMessage(I18n.T(
+                $"已结算本件 SN=\"{info.Serial}\"（{progressZh}，判定 {resultText}），MES 将在约 200ms 内取到数据。",
+                $"Settled SN=\"{info.Serial}\" ({progressEn}, {resultText}); MES reads it within ~200ms."),
+                Color.FromArgb(46, 158, 107));
+        }
+
+        /// <summary>
+        /// 左下状态栏短提示（V2.18.12，【结算本件】等高频操作用，不弹窗）：
+        /// 与 OnStateChanged 同样带"状态: "前缀；颜色传语义色（绿=成功、红=失败/异常，
+        /// 常规场景传 AppTheme.TextPrimary）。之后的流程状态更新会自然覆盖本提示，
+        /// 不需要额外定时器清理；后台线程误调时自动 BeginInvoke 回 UI 线程。
+        /// </summary>
+        private void ShowStatusMessage(string text, Color color)
+        {
+            if (IsDisposed || lblStatus == null) return;
+            if (lblStatus.InvokeRequired)
+            {
+                try { lblStatus.BeginInvoke(new Action<string, Color>(ShowStatusMessage), text, color); }
+                catch { /* 关窗竞态：句柄已销毁，丢弃本条提示 */ }
+                return;
+            }
+            lblStatus.ForeColor = color;
+            lblStatus.Text = I18n.T("状态", "Status") + ": " + text;
         }
 
         /// <summary>下拉选项纵向内边距（原生 Button 上下边框约 4px，余量不足字贴边即被裁）。</summary>
