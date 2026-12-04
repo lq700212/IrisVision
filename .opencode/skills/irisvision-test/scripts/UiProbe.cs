@@ -112,6 +112,31 @@ internal static class UiProbe
                 Eq("默认 target=Off → 下拉选中第0项", 0, cmb.SelectedIndex);
                 Check("选 Off 时 MES 地址框置灰", !txt.Enabled && !lbl.Enabled);
 
+                // ── V2.18.17 下拉观感锚点（库 V1.6.1）──────────────────────────────
+                // 为什么要测：用户反馈"下拉框很丑、圆角没处理好"，实测定论是
+                //   ① 展开列表字体退化成系统 9pt（独立弹出窗口取不到宿主字体继承链）；
+                //   ② 行高 22px 太挤；③ 各窗体列表圆角不统一（8 偏方/14 偏鼓）。
+                // 这里锁住三条：宿主圆角=10（UiRound.StyleComboBoxes 下发）、
+                // 列表字体=宿主字体、列表行高≥24。以后谁删掉 ApplyDialog 里的调用会在这里爆红。
+                Eq("下拉列表圆角统一 10px（UiRound.StyleComboBoxes 下发）", 10, cmb.DropDownCornerRadius);
+                cmb.GetType().GetMethod("EnsureDropList", BindingFlags.NonPublic | BindingFlags.Instance)
+                    .Invoke(cmb, null);
+                var dropField = cmb.GetType().GetField("_dropList", BindingFlags.NonPublic | BindingFlags.Instance);
+                var drop = dropField == null ? null : dropField.GetValue(cmb) as Kaleidoscope.UI.WinForms.KxDropList;
+                Check("展开列表已懒创建", drop != null);
+                if (drop != null)
+                {
+                    Check("列表字体与宿主一致（V1.6.1 前退化成系统 9pt 小一号）",
+                        drop.Font.Name == cmb.Font.Name
+                        && Math.Abs(drop.Font.SizeInPoints - cmb.Font.SizeInPoints) < 0.01f);
+                    Check("列表行高 ≥ 24（V1.6.1 由 22px 放宽）", drop.ItemHeight >= 24);
+                }
+
+                // 相机表：V2.18.17 删除只剩一个 "Ftp" 选项的「取图方式」列（方形下拉按钮纯噪音）
+                var gridCam = (DataGridView)f1.Controls.Find("gridCameras", true)[0];
+                Eq("相机表列数=7（V2.18.17 删除取图方式列）", 7, gridCam.Columns.Count);
+                Check("相机表无 ImageSource 列", gridCam.Columns["ImageSource"] == null);
+
                 // 切到【上传 MES】→ 地址框解禁（联动生效）
                 cmb.SelectedIndex = 2;
                 Application.DoEvents();

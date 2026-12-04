@@ -9,6 +9,7 @@ using IrisVision.Controls;
 using IrisVision.Models;
 using IrisVision.Services;
 using IrisVision.Utils;
+using Kaleidoscope.UI.WinForms;
 
 namespace IrisVision.Views
 {
@@ -76,7 +77,7 @@ namespace IrisVision.Views
         private ReportService _report;              // 本地数据报表（V2.18.2）：件级+点位级记录进 SQLite（复用 Kaleidoscope KxSqliteStore）；归主窗体所有
         private List<IScanner> _scanners = new List<IScanner>();   // 扫码枪列表（多台各一个实例，V1.8.1 起支持多台；串口/基恩士 TCP 无协议按各自 Mode 二选一）
         private Label[] _lblCamStatuses;            // 每台相机一个连接指示灯（≤2台模式，按相机下标对齐）
-        private ComboBox _cmbCamOverview;           // 相机下拉列表（≥3台模式）：下拉查看每台名字+状态圆点
+        private KxPillComboBox _cmbCamOverview;     // 相机下拉列表（≥3台模式）：自绘圆角外壳，项文本带状态圆点前缀
         private int[] _camOverviewOrder;            // ≥3台模式下拉项排序映射：下拉项下标 i → 相机下标（掉线相机排最前，V2.15.16）
         private Panel _pnlCamOverview;              // ≥3台模式的容器：装下拉框统一垂直居中（V2.15.16 起只剩下拉框，无总标签）
         private ToolTip _camTip;                    // 相机下拉框的悬停明细提示（列出每台相机连/断）
@@ -452,7 +453,8 @@ namespace IrisVision.Views
         /// 超出截断加 "..."（TruncateIndicatorText），悬停 ToolTip 补全完整名字+IP+连/断状态。
         ///
         /// 【≥3 台】聚拢成单个控件（现场相机多时 96px/台 的灯阵会占满标题栏）：
-        ///   - _cmbCamOverview（下拉列表）：每项自绘"状态圆点 + 相机名 + IP"（绿=连接、红=断连），
+        ///   - _cmbCamOverview（下拉列表，V2.18.17 起为库内自绘圆角 KxPillComboBox）：
+        ///     每项文本 = "●/○ 相机名 IP"（●=已连接、○=断连，形状区分不依赖颜色），
         ///     默认收起只显示一个入口（SelectedIndex=0），点开看每台相机状态。
         ///   - 排序约定（V2.15.16）：有掉线相机时掉线的排在【最前】（连接中的按默认顺序跟后），
         ///     全部连接时按默认顺序排列——这样收起时下拉框显示的即是第一台（有掉线即显示掉线那台）。
@@ -524,15 +526,20 @@ namespace IrisVision.Views
                 // 大台数模式：只保留相机下拉列表（V2.15.16 起不再有"● 相机"总状态标签）。
                 // 下拉项顺序不在此处固定，由 RefreshCameraAggregateStatus 按当前连接状态排序
                 // （掉线相机排最前、连接相机按默认顺序在后），这里只建空下拉框+容器。
+                // V2.18.17：原生 ComboBox 的白色方框 + 系统箭头在深蓝标题栏上非常突兀
+                //（系统绘制的边框/箭头无法裁圆，实拍确认）→ 改用库内自绘圆角 KxPillComboBox。
+                // 状态圆点改由项文本前缀 "●"/"○" 表达（库不支持逐项自绘圆点）。
                 var camFont = new Font("微软雅黑", 10F, FontStyle.Bold);
-                _cmbCamOverview = new ComboBox
+                _cmbCamOverview = new KxPillComboBox
                 {
                     DropDownStyle = ComboBoxStyle.DropDownList, // 只能选不能输，防止误改
                     Font = camFont,
-                    DrawMode = DrawMode.OwnerDrawFixed,          // 自绘：每项画"状态圆点+相机名"
-                    ItemHeight = 24
+                    // 高 28，与标题栏其它胶囊（型号下拉/按钮）统一；库控件是 Panel 外壳，
+                    // 没有原生 ComboBox 的"系统钳制高度"行为，**必须显式给高度**，
+                    // 否则会取 Panel 默认 100px → 垂直居中后溢出标题栏（上沿被裁、下沿压到内容区）。
+                    Height = 28,
+                    DropDownCornerRadius = 10                  // 列表圆角与标题栏胶囊观感协调
                 };
-                _cmbCamOverview.DrawItem += CmbCamOverview_DrawItem;
 
                 // 容器：Dock.Right，宽度=下拉框宽度，其余由 pnlTitleBar 高度决定
                 _pnlCamOverview = new Panel
@@ -603,44 +610,16 @@ namespace IrisVision.Views
 
         /// <summary>
         /// 生成下拉列表第 i 台相机的显示文案："上相机  19.87.6.213"（V1.12.22 起带名称）。
-        /// 名称来自 CameraConfig.Name（配置缺省为空则退回 "相机N  IP"），状态用圆点表。
+        /// 名称来自 CameraConfig.Name（配置缺省为空则退回 "相机N  IP"）。
         /// 【V2.15.15 名字限长】与 ≤2 台独立灯一致：相机名超 10 字符截断加 "..."（IP 保留，
         /// 悬停/明细里仍显示完整名）——长英文名不把下拉框撑得太宽。
+        /// 【V2.18.17】连接状态圆点不在本方法里，由 RefreshCameraAggregateStatus 在项文本前
+        /// 拼 "● "（已连接）/ "○ "（断连）——KxPillComboBox 是 Panel 外壳，不支持逐项自绘圆点。
         /// </summary>
         private string CamOverviewLabel(int i)
         {
             if (i < 0 || i >= _cameras.Count) return "";
             return $"{TruncateIndicatorText(CamDisplayName(i), 10)}  {_cameras[i].IpAddressOnly}";
-        }
-
-        /// <summary>
-        /// 相机下拉列表的项绘制（OwnerDraw）：
-        /// 每项左边画一个"状态圆点"（绿=已连接、红=断连），圆点右侧画相机名+IP。
-        /// 高亮行用系统选中色背景，圆点颜色保持语义不变。
-        /// 下标经 _camOverviewOrder 排序映射换算成相机下标（V2.15.16 起列表可能被排序，
-        /// 项下标 ≠ 相机下标，必须查映射表，否则圆点/文案会张冠李戴）。
-        /// </summary>
-        private void CmbCamOverview_DrawItem(object sender, DrawItemEventArgs e)
-        {
-            if (_camOverviewOrder == null || e.Index < 0 || e.Index >= _camOverviewOrder.Length) return;
-            int camIdx = _camOverviewOrder[e.Index];
-            bool connected = _cameras[camIdx].IsConnected;
-            Color dotColor = connected ? Color.FromArgb(46, 158, 107)  // 绿=OK
-                                       : Color.FromArgb(229, 72, 77);   // 红=断连
-            e.DrawBackground();
-
-            // 圆点：垂直居中，半径约 5px
-            int dotSize = 10;
-            int dotX = e.Bounds.Left + 6;
-            int dotY = e.Bounds.Top + (e.Bounds.Height - dotSize) / 2;
-            using (var b = new SolidBrush(dotColor))
-                e.Graphics.FillEllipse(b, dotX, dotY, dotSize, dotSize);
-
-            // 相机名+IP 文本，用系统前景色（选中行高亮时可读）
-            TextRenderer.DrawText(e.Graphics, CamOverviewLabel(camIdx), e.Font,
-                new Point(dotX + dotSize + 8, e.Bounds.Top + (e.Bounds.Height - e.Font.Height) / 2),
-                e.ForeColor);
-            e.DrawFocusRectangle();
         }
 
         /// <summary>
@@ -668,10 +647,17 @@ namespace IrisVision.Views
                 .ThenBy(i => i)
                 .ToArray();
 
-            // ② 重建下拉项（文本=名字+IP，圆点颜色在 DrawItem 里按排序映射查状态）
+            // ② 重建下拉项（文本=状态圆点 + 名字 + IP）
+            //    V2.18.17：KxPillComboBox 不支持逐项自绘圆点，状态改由字符前缀表达：
+            //    "●"=已连接 / "○"=断连（形状区分，不依赖颜色；颜色语义仍由左侧独立灯/悬停明细承担）。
+            //    掉线项排最前（见 ①），收起时 SelectedIndex=0 恰好显示掉线那台。
             _cmbCamOverview.Items.Clear();
             for (int i = 0; i < _cameras.Count; i++)
-                _cmbCamOverview.Items.Add(CamOverviewLabel(_camOverviewOrder[i]));
+            {
+                int camIdx = _camOverviewOrder[i];
+                string dot = _cameras[camIdx].IsConnected ? "●" : "○";
+                _cmbCamOverview.Items.Add(dot + " " + CamOverviewLabel(camIdx));
+            }
             if (_cmbCamOverview.Items.Count > 0) _cmbCamOverview.SelectedIndex = 0;
 
             // ③ 宽度自适应：按下拉框所有项中最长文本定宽（语言/名字变化后同样重算）。

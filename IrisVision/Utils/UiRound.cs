@@ -158,6 +158,32 @@ namespace IrisVision.Utils
             // Accent 属性、文字色走 ForeColor，必须由本方法按设计器保留的原始
             // BackColor 语义重新映射，否则次按钮会全部变成"品牌蓝底"。
             StyleButtons(form);
+            // 下拉框统一样式（V2.18.17）：列表圆角/行高与宿主胶囊对齐。
+            StyleComboBoxes(form);
+        }
+
+        /// <summary>
+        /// 统一设置窗体内自绘下拉框（<see cref="Kaleidoscope.UI.WinForms.KxPillComboBox"/>）
+        /// 的展开列表样式（V2.18.17）。
+        /// <para><b>为什么需要</b>：库默认 <c>DropDownCornerRadius=8</c>、行高 = 内层行高+2，
+        /// 而本工程下拉框宿主高 28px（胶囊端头半径 14）——8px 圆角的列表放在 14px 端头的
+        /// 下拉框下面会显得"发方、小一号"，现场反馈"圆角没处理好"就是这个观感。</para>
+        /// <para><b>口径</b>：列表圆角 10px（介于库默认 8 与胶囊 14 之间，既有圆润感
+        /// 又不至于像对话框）；列表行高交给库（V1.6.1 起 = max(24, 内层行高+4)），
+        /// 字体由 KxPillComboBox 自动透传宿主 Font，这里不再重复设置。</para>
+        /// <para>幂等：可重复调用；只影响展开列表，不改宿主胶囊形状。</para>
+        /// </summary>
+        /// <param name="root">根控件（窗体或面板，会递归处理全部子控件）。</param>
+        public static void StyleComboBoxes(Control root)
+        {
+            if (root == null || root.IsDisposed) return;
+            foreach (Control c in WalkControls(root))
+            {
+                var combo = c as Kaleidoscope.UI.WinForms.KxPillComboBox;
+                if (combo == null) continue;
+                // 列表圆角与宿主胶囊端头（高 28 → 半径 14）协调，但保留"列表是矩形卡片"的语义。
+                combo.DropDownCornerRadius = 10;
+            }
         }
 
         /// <summary>
@@ -440,7 +466,7 @@ namespace IrisVision.Utils
                     // 右上角被圆角裁掉了，关闭钮贴到最右会伸进裁掉的角里 →
                     // 露出窗体底色（实拍踩过：右上角一块颜色不对的方块）。
                     // 【现在的解法】标题栏 Panel 自己套"顶部两角圆"Region
-                    // （KxTopCornerRegion，��面已调），它会把**连同关闭钮**
+                    // （KxTopCornerRegion，上面已调），它会把**连同关闭钮**
                     // 超出圆角的那部分一起裁掉 → 关闭钮能真正贴到最右，
                     // 且圆角之外是"空洞"（透出窗体已裁好的角），没有色块。
                     // ⚠️ **关闭钮自己不要再套圆角 Region**——实测那样会让

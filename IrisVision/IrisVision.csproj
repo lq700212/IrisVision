@@ -125,7 +125,7 @@
        ProjectReference 会自动为本工程（net472）挑 net472 产物，且 Debug/Release 配置
        自动跟随；HintPath 写死 bin\Debug 会在 Release 构建时拿错产物。 -->
   <ItemGroup>
-    <ProjectReference Include="..\ThirdParty\kaleidoscope\Kaleidoscope.UI.WinForms\Kaleidoscope.UI.WinForms.csproj">
+    <ProjectReference Include="..\ThirdParty\kaleidoscope\Kaleidoscope.UI\WinForms\Kaleidoscope.UI.WinForms.csproj">
       <Project>{22222222-3333-4444-5555-666666666666}</Project>
       <Name>Kaleidoscope.UI.WinForms</Name>
     </ProjectReference>

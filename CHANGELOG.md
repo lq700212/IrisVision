@@ -1,5 +1,51 @@
 # 版本改动记录
 
+## V2.18.17（2026-12-04）下拉选择框统一观感（库 V1.6.1：字体跟随 + 行高放宽）
+
+> **背景**：用户反馈「现在的下拉选择框处理得不好，很丑，圆角也没处理好」。实拍目检 + 像素/Region
+> 探针定位后确认：**圆角本身一直是生效的**（`GetWindowRgn` 返回 COMPLEXREGION、四角点都在 Region 外；
+> 之前 `PrintWindow` 截图四角纯白是打印路径不走 Region 造成的视觉假象），真正的观感问题有三处：
+> ① 展开列表**字体退化成系统 9pt**（自绘列表是独立弹出窗口，取不到宿主 Font 继承链）；
+> ② 行高 22px 在 10pt 雅黑下太挤；
+> ③ 个别下拉**文字被截断**（SN 去向）与「只剩一个选项的方形下拉」（相机表取图方式列）纯属视觉噪音。
+
+### 库升级与修复（`ThirdParty/kaleidoscope`）
+
+- 子模块 `bea46ec → 30312ec`（**V1.6.0**）→ `359a43b`（**V1.6.1** 补丁提交）：`Kaleidoscope.UI` 按平台重构为
+  `Kaleidoscope.UI/WinForms/` 与 `WPF/`（程序集名/命名空间不变，宿主只改 csproj 引用路径）；
+  `KxPillComboBox` 补占位提示/数据绑定/项数封顶/常用 API/事件，`KxDropList` 补滚动与数据对象显示，
+  新增 `KxDropDownRound`（任意 `ToolStripDropDown` 圆角外壳）。
+- 工程引用改 `..\ThirdParty\kaleidoscope\Kaleidoscope.UI\WinForms\Kaleidoscope.UI.WinForms.csproj`
+  （新路径首次构建需 `/t:Restore`）。
+- **库 V1.6.1 修复（本轮）**：
+  - `KxDropList` 新增 `Font` 属性（列表文字字体），`KxDropListPanel` 用它绘制行文本。
+  - `KxPillComboBox` 三处透传宿主字体：创建列表时 / 每次展开前 / 运行时 `OnFontChanged`；
+    列表字体不再退化成系统 9pt。
+  - 列表行高由 `max(18, 内层行高+2)` 放宽为 `max(24, 内层行高+4)`（10pt 雅黑 22px → 24px）。
+
+### 宿主改动（`IrisVision`）
+
+- **`Utils/UiRound.StyleComboBoxes`（新增）**：统一把窗体内全部 `KxPillComboBox` 的列表圆角设为
+  **10px**（库默认 8 偏"方"、宿主胶囊端头 14 偏"鼓"，10 是两者的折中）；由 `ApplyDialog` 调用，
+  10 个圆角弹窗自动生效，幂等可重复调用。
+- **`SettingsForm`**：
+  - SN 去向下拉宽 190 → **232**，最长项文案「不写汇川（走 S7 中转）」→「不写汇川（S7 中转）」，
+    不再出现「不写汇川（走 S7 中转...」截断（中英双语同步）。
+  - **删除相机表「取图方式」列**：V1.12.18 起现场只用 FTP 推图，该列只剩一个 "Ftp" 选项，
+    表格里挂个方形下拉按钮纯属噪音。配置字段 `ImageSource` 保留（默认 `Ftp`，存量 `Tcp` 原值不动）。
+- **`MainForm`（≥3 台相机的标题栏概览）**：原生 `ComboBox`（白色方框 + 系统绘制箭头，裁不圆）换
+  **库内自绘 `KxPillComboBox`**，高 28 与标题栏其它胶囊统一；状态圆点改为项文本前缀
+  `●`（已连接）/ `○`（断连）（库不支持逐项自绘，形状区分不依赖颜色）；删除
+  `CmbCamOverview_DrawItem` / `DrawMode` / `ItemHeight` 旧自绘代码；掉线优先排序、悬停明细、
+  宽度自适应逻辑全部保留（宽度仍按 `KxPillComboBox.Font` 实测）。
+
+### 验证
+
+- 探针实测（真实屏幕截图 + Win32 Region 检查）：列表字体 = 微软雅黑 10pt、行高 24、
+  四角 `TL/TR/BL/BR` 全部在 Region 外（圆角真生效，角外透出底层标题栏/窗体色）。
+- 覆盖窗体：SettingsForm / S7RelayConfigForm / DirTreeEditForm / WindowPointForm +
+  模拟标题栏（≥3 台相机下拉）。临时探针用完已删。
+
 ## V2.18.16（2026-12-04）标题栏改版（登录 / 设置下拉 / 系统配置）+ 正式用户系统 + 全量按钮圆角
 
 > **背景**：本轮用户提了三件事（附界面截图与明确描述）：

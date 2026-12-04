@@ -326,16 +326,9 @@ namespace IrisVision.Views
                 gridCameras.Columns["CommandPort"].FillWeight = 2;
                 gridCameras.Columns.Add("FtpUploadDir", "FTP取图目录（留空用全局目录）");
                 gridCameras.Columns["FtpUploadDir"].FillWeight = 7;
-                // 取图方式：现场只保留 Ftp（V1.12.18 起相机 FTP 推图是唯一取图方式）
-                var srcCol = new DataGridViewComboBoxColumn
-                {
-                    Name = "ImageSource",
-                    HeaderText = "取图方式",
-                    SortMode = DataGridViewColumnSortMode.NotSortable // 组合列无意义，禁排序
-                };
-                srcCol.Items.Add("Ftp");
-                gridCameras.Columns.Add(srcCol);
-                gridCameras.Columns["ImageSource"].FillWeight = 2;
+                // V2.18.17：删除"取图方式"列——V1.12.18 起现场只保留 FTP 推图，
+                // 该列只剩一个 "Ftp" 选项，表格里挂个方形下拉按钮纯属视觉噪音；
+                // 配置字段 ImageSource 仍保留（默认 Ftp），CollectCamerasFromGrid 沿用它。
                 // V2.12.6 每台相机一路 PLC 通道：请求/结果 DataStore 索引（PLC 协议号=索引+40000）。
                 // V2.13.4 起【显式配置，废除"0=按相机序号自动"】：0=该相机通道未配置、不参与轮询。
                 // 现场上相机=2/5（协议40002/40005）、下相机=3/6（协议40003/40006），默认配置已预置；
@@ -388,9 +381,7 @@ namespace IrisVision.Views
                 seq++;
                 // V2.13.4：优先显示 CameraId（>0），0 时回退行序（旧配置/未填编号的新相机）
                 int camId = c.CameraId > 0 ? c.CameraId : seq;
-                // ImageSource 为空（旧配置）时按 Ftp 兜底显示
-                string src = string.IsNullOrWhiteSpace(c.ImageSource) ? "Ftp" : c.ImageSource;
-                var row = gridCameras.Rows[gridCameras.Rows.Add(camId, c.Name, c.IpAddress, c.CommandPort, c.FtpUploadDir, src,
+                var row = gridCameras.Rows[gridCameras.Rows.Add(camId, c.Name, c.IpAddress, c.CommandPort, c.FtpUploadDir,
                     c.PlcRequestAddress, c.PlcResultAddress)];
                 // V2.13.8：Tag 绑"来源配置 + 原始下标"（排序只改展示，保存按原始顺序落盘，见 CameraRowTag 注释）
                 row.Tag = new CameraRowTag { Config = c, OriginalIndex = idx };
@@ -403,7 +394,7 @@ namespace IrisVision.Views
                 {
                     var c = defaults[i];
                     var row = gridCameras.Rows[gridCameras.Rows.Add(c.CameraId > 0 ? c.CameraId : ++seq, c.Name, c.IpAddress, c.CommandPort,
-                        c.FtpUploadDir, "Ftp", c.PlcRequestAddress, c.PlcResultAddress)];
+                        c.FtpUploadDir, c.PlcRequestAddress, c.PlcResultAddress)];
                     row.Tag = new CameraRowTag { Config = c, OriginalIndex = i };
                 }
             }
@@ -453,8 +444,9 @@ namespace IrisVision.Views
                 int port = 8500;
                 string portTxt = r.Cells["CommandPort"].Value == null ? "" : r.Cells["CommandPort"].Value.ToString();
                 if (!int.TryParse(portTxt, out port)) port = 8500;   // TryParse 失败会写 0，手动回默认
-                // 取图方式：Ftp/Tcp（空值按 Ftp 兜底，与 ProductionCoordinator.IsTcpImage 判断一致）
-                string imgSrc = r.Cells["ImageSource"].Value == null ? "Ftp" : r.Cells["ImageSource"].Value.ToString();
+                // 取图方式：V2.18.17 起设置页不再提供该列（现场只用 FTP 推图）。
+                // 不在这里改写 ImageSource——保留配置对象原值（旧配置 Tcp 不动，
+                // "删列"只影响界面，不悄悄改变存量语义）；新相机用 CameraConfig 默认 Ftp。
 
                 // 复用行 Tag 上的原配置对象（保留它身上配好的 StationPrograms 映射表）；
                 // 新增行（Tag=null/无 Config）才新建对象（默认空映射表，正好符合"新相机有自己的表"）。
@@ -477,7 +469,9 @@ namespace IrisVision.Views
                 cam.IpAddress = ip;
                 cam.CommandPort = Math.Max(1, port);
                 cam.FtpUploadDir = r.Cells["FtpUploadDir"].Value == null ? "" : r.Cells["FtpUploadDir"].Value.ToString().Trim();
-                cam.ImageSource = string.IsNullOrWhiteSpace(imgSrc) ? "Ftp" : imgSrc.Trim();
+                // V2.18.17：ImageSource 不再由表格维护；空值按 Ftp 兜底（防 json 手改成 null），
+                // 非空原样保留（兼容仍配 Tcp 的旧工程配置）。
+                if (string.IsNullOrWhiteSpace(cam.ImageSource)) cam.ImageSource = "Ftp";
                 // V2.12.6 每台相机一路 PLC 通道：请求/结果 DataStore 索引（0~65535；V2.13.4 起
                 // 0=该相机通道未配置、不参与轮询，非法输入按 0 处理即"关掉该通道"，不再是"自动"）。
                 int reqAddr = 0, resAddr = 0;
@@ -636,7 +630,7 @@ namespace IrisVision.Views
                 var def = CameraConfig.DefaultCameras()[0];
                 // 新行 CameraId 填 0（不硬编码默认相机 2）：走 RenumberCameraSeq 按行序兜底补号，
                 // 避免添加多台时每行都复制"上相机=2"导致编号重复。保存时 0 保持不写，运行回退行序。
-                gridCameras.Rows.Add(0, def.Name, def.IpAddress, 8500, def.FtpUploadDir, "Ftp");
+                gridCameras.Rows.Add(0, def.Name, def.IpAddress, 8500, def.FtpUploadDir);
                 RenumberCameraSeq(); // 追加后给未填编号行补行序号，已配真编号行不动
             };
 // 删除选中：把当前选中的行整行移除；没有选中行则什么都不做
@@ -794,7 +788,7 @@ namespace IrisVision.Views
             int keepIdx = cmbSnTarget.SelectedIndex;
             cmbSnTarget.Items.Clear();
             // V2.18.0：第 0 项=不写汇川（默认，SN 走 S7-300 中转给 MES）、第 1 项=写 PLC 寄存器、第 2 项=上传 MES
-            cmbSnTarget.Items.Add(I18n.T("不写汇川（走 S7 中转）", "None (via S7 relay)"));
+            cmbSnTarget.Items.Add(I18n.T("不写汇川（S7 中转）", "None (via S7 relay)"));
             cmbSnTarget.Items.Add(I18n.T("写 PLC 寄存器", "PLC registers"));
             cmbSnTarget.Items.Add(I18n.T("上传 MES", "Upload to MES"));
             cmbSnTarget.SelectedIndex = keepIdx >= 0 ? keepIdx : 0;   // -1（尚未加载）时兜底选第 0 项（Off）
@@ -832,7 +826,6 @@ namespace IrisVision.Views
                 gridCameras.Columns["IpAddress"].HeaderText = I18n.T("相机IP", "IP");
                 gridCameras.Columns["CommandPort"].HeaderText = I18n.T("触发端口", "Trigger Port");
                 gridCameras.Columns["FtpUploadDir"].HeaderText = I18n.T("FTP取图目录（留空用全局目录）", "FTP Dir (empty=global)");
-                gridCameras.Columns["ImageSource"].HeaderText = I18n.T("取图方式", "Source");
                 gridCameras.Columns["PlcRequestAddress"].HeaderText = I18n.T("PLC请求索引(0=未配置/必填)", "PLC Req Addr (0=off)");
                 gridCameras.Columns["PlcResultAddress"].HeaderText = I18n.T("PLC结果索引(0=未配置/必填)", "PLC Res Addr (0=off)");
             }

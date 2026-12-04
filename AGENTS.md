@@ -15,7 +15,9 @@
 - **依赖策略（重要）**：第三方库拷在 `IrisVision/libs/` 目录由 csproj `<Reference HintPath>` 直接引用，**不依赖 NuGet restore**，离线可编译。新增第三方库请同样"拷 dll 进 libs 再引用"。**V2.18.2 起另加 `ThirdParty/kaleidoscope` 私有公共库（git submodule + `ProjectReference`）**：HSL 授权、SQLite 写线程、通讯封装、**软件授权（LicenseCodec/LicenseGate/LicenseIssuerCore）**从它复用，`HslCommunication.dll`/`System.Data.SQLite.dll` 直接 HintPath 到库内 `Kaleidoscope/libs/`。⚠️ **首次拉代码必须 `git submodule update --init`**，否则引用文件缺失、构建失败；**库内不新增业务强相关文件**（用户明确要求：库要给其它项目复用）；签发工具在库内 `Tools/LicenseIssuer/`，**私钥 `LicenseSignKey.dat` 只在厂商电脑、绝不入库**。**V2.18.13 起库按需分层（体积治理）**——**本工程只引四层**：`Kaleidoscope.Core`（配置模型/日志/串口工具）+ `Kaleidoscope.Stores`（SQLite 报表底座）+ `Kaleidoscope.Security`（授权）+ `Kaleidoscope.Hsl`（HSL 商业授权注册，因 S7-300 中转要用）；**不引 `Kaleidoscope.Comms` / `Kaleidoscope.Cameras`**（那两层带 NModbus/HSL 通讯栈与厂商相机 SDK，本工程一个都不用）——**故 `GxIAPINET.dll`(2.9MB) / `Mv3dLpNet` / `MvCameraControl` / `NModbus.Serial` 不进发布包**（实测发布包 13.5MB → 10.36MB）。⚠️ **别把引用改回整个 `Kaleidoscope.csproj`**——那会把用不到的重 dll 全拖回来。源码只有一份：新工程用 `<Compile Include="..\Kaleidoscope\...">` 链接主库目录的同一份 .cs。
 - **界面圆角/胶囊（V2.18.13，库控件族 + 本工程统一入口）**：所有圆角相关一律走
   `IrisVision/Utils/UiRound.cs`（**唯一入口，宿主代码不直接调库**，杜绝"各窗体各写一套"），
-  控件本体在 `ThirdParty/kaleidoscope/Kaleidoscope.UI.WinForms`（V1.1.0 圆角控件族，跨项目复用）。
+  控件本体在 `ThirdParty/kaleidoscope/Kaleidoscope.UI/WinForms`（**V1.6.0 起库按平台重构**：
+  旧 `Kaleidoscope.UI.WinForms/` 移入 `Kaleidoscope.UI/WinForms/`，程序集名/命名空间不变，
+  引用方只改 csproj 路径；当前用 **V1.6.1** 圆角控件族，跨项目复用）。
   **四个实测坑位（PoC 截图坐实，勿推翻）**：① **Region 裁不动系统绘制的边框**——TextBox 的
   FixedSingle 边框、ComboBox 的下拉箭头都是系统画的，裁完仍是直角（留半截残线比不裁更难看）
   → 这两类必须用库的自绘控件（`KxPillInput` / `KxPillComboBox`）；② **Region 会裁掉系统标题栏**
@@ -54,6 +56,19 @@
   绘制，Region 裁不动、UserPaint 也盖不住（实测四条硬伤）；**系统弹出列表的圆角做不到**
   （ComboBoxLBox 会重设自己的 Region，四组方案全失败）→ 库内新增 `KxDropList`
   自绘圆角下拉列表。宿主**不要**自己写圆角下拉。
+  **【V2.18.17 下拉列表观感口径（V1.6.1 起）】**：
+  ① **列表字体由 `KxPillComboBox` 自动透传宿主 `Font`**（创建/每次展开/OnFontChanged 三处）——
+     此前不传，独立 `ToolStripDropDown` 窗口取不到宿主字体继承链，退化成系统 9pt，
+     与宿主 10pt 下拉框放一起"小一号"（用户反馈"很丑"的直接原因之一）；
+  ② **行高 = `max(24, 内层行高 + 4)`**（原 `max(18,+2)` = 22px 太挤）；
+  ③ **列表圆角统一 10px**，由 `UiRound.StyleComboBoxes`（`ApplyDialog` 内调用）下发，
+     库默认 8 偏方、宿主胶囊端头 14 偏鼓，10 是折中；**不要再逐个窗体手写**。
+  ④ **"圆角没生效"先跑 Region 探针再改代码**：`ToolStripDropDown` 的四角靠窗口 Region 裁，
+     `GetWindowRgn` 返回 COMPLEXREGION 且四角点 `PtInRegion=false` 就是真生效；
+     `PrintWindow` 截图**不走 Region 裁剪**，四角会画成纯白——那是截图假象，
+     目检必须用真实屏幕截图（`Graphics.CopyFromScreen`）或像素取角对比底层色。
+  ⑤ **只剩一个选项的 DataGridView 下拉列直接删列**（如相机表"取图方式"），配置字段保留、
+     不悄悄改存量值——方形下拉按钮挂在表格里纯属视觉噪音。
   **【V2.18.15 排布口径】**：按控件类型判断宽度（`c is Button` / `c is ComboBox`）
   在库内控件换基类后会**漏算宽度** → 标题栏后续控件全叠上来（实拍：型号下拉框被
   "序列号:"标签盖住、看起来像"消失"）。**统一按控件自身 `Width` 算**，

@@ -6,7 +6,7 @@
 它派两台基恩士相机切程序开拍，每张图一个 OK/NG 徽标落进大屏窗口矩阵，
 判定立刻写回 PLC 放行，图片按 SN 全量归档。**
 
-![version](https://img.shields.io/badge/version-V2.18.16-blue)
+![version](https://img.shields.io/badge/version-V2.18.17-blue)
 ![framework](https://img.shields.io/badge/-.NET%20Framework%204.7.2%20WinForms-5C2D91?logo=dotnet)
 ![language](https://img.shields.io/badge/language-C%23%207.3-239120?logo=csharp)
 ![platform](https://img.shields.io/badge/platform-Windows-0078D6?logo=windows)
@@ -587,8 +587,9 @@ ThirdParty/                    ← 公共库（git submodule，首次拉代码�
     ├── Kaleidoscope.Hsl/      本工程引用：HSL 商业授权注册（S7-300 中转用，8KB）
     ├── Kaleidoscope.Comms/    本工程**不引**：通讯栈（NModbus/HSL 通讯服务，343KB）
     ├── Kaleidoscope.Cameras/  本工程**不引**：厂商相机 SDK（大恒/海康，38KB）
-    ├── Kaleidoscope.UI/       WPF 控件库（本工程不引——BAML 资源只对 WPF 宿主有意义）
-    ├── Kaleidoscope.UI.WinForms/ WinForms 圆角控件库（本工程引用，V1.1.0 圆角控件族）
+    ├── Kaleidoscope.UI/       跨平台 UI 控件库总目录（V1.6.0 起按平台分层）
+    │   ├── WinForms/          WinForms 圆角控件族（本工程引用，当前 V1.6.1）
+    │   └── WPF/               WPF 控件库（本工程不引——BAML 资源只对 WPF 宿主有意义）
     ├── Kaleidoscope/          主库（老宿主仍引它；源码与上面各层**同一份**，不复制）
     └── Tools/LicenseIssuer/   签发工具（私钥不入库）
                                   业务强相关逻辑不进库）

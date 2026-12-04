@@ -212,12 +212,15 @@ namespace IrisVision.Views
             this.cmbSnTarget.DropDownStyle = System.Windows.Forms.ComboBoxStyle.DropDownList;
             this.cmbSnTarget.FormattingEnabled = true;
             this.cmbSnTarget.Items.AddRange(new object[] {
-            "不写汇川（走 S7 中转）",
+            "不写汇川（S7 中转）",
             "写 PLC 寄存器",
             "上传 MES"});
             this.cmbSnTarget.Location = new System.Drawing.Point(690, 17);
             this.cmbSnTarget.Name = "cmbSnTarget";
-            this.cmbSnTarget.Size = new System.Drawing.Size(190, 28);
+            // V2.18.17：宽 190 → 232。原宽度下最长项"不写汇川（走 S7 中转）"被截断成
+            // "不写汇川（走 S7 中转..."（现场实拍），加宽后连同箭头/内边距完整容纳；
+            // 右侧仍留 ~38px 内边距（窗体宽 960），不影响同排其它控件。
+            this.cmbSnTarget.Size = new System.Drawing.Size(232, 28);
             this.cmbSnTarget.TabIndex = 41;
             this.tip.SetToolTip(this.cmbSnTarget, "扫码 SN 序列号的去向（V2.17.3，配 appconfig.json 的 sn.target）：\r\n【写 PLC 寄存器】SN 写进 PLC 的 SN 区（协议 40013~40024，24 字符 ASCII，高字节在前、0x00 结束）——PLC 读" +
         "到扫码结果 40004=1 后读本区即得本件条码；\r\n【上传 MES】SN 不写 PLC 区（该区保持全 0），改为后台 HTTP POST 给 MES（地址见下方输入框）；\r\n二者互斥、只能选一个。" +
