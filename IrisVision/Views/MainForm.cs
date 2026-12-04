@@ -290,6 +290,38 @@ namespace IrisVision.Views
             //    录入对话框，点【确定】（非空才提交）/【取消】关闭。
             //    交互全部在 SetupSerialEditor 里接线一次（构造时仅调用一次，热更不重复订阅）。
             SetupSerialEditor();
+
+            // ⑤ 标题栏圆角/胶囊化（V2.18.13）：四个蓝色按钮 + OK/NG 徽标做胶囊，
+            //    型号下拉与序列号框做圆角矩形。**必须在 RelayoutTitleBar 排布完之后**
+            //    再套 Region——Region 是按控件尺寸建的，尺寸没定时裁出来是错的。
+            //    这里只登记"要做圆角的控件"，实际裁剪在 ApplyTitleBarRound 里做
+            //    （OnShown / RelayoutTitleBar 末尾都会调，见 ApplyTitleBarRound 方法注释）。
+        }
+
+        /// <summary>
+        /// 标题栏圆角/胶囊应用（V2.18.13）。
+        /// <para><b>调用时机</b>：必须在 <see cref="RelayoutTitleBar"/> 排布完控件位置之后——
+        /// Region 是按控件当前尺寸建的，尺寸没定就裁会得到错误的形状（PoC 实测）。
+        /// 构造末尾（OnShown）与窗口 Resize（标题栏重排）各调一次即可。</para>
+        /// <para><b>为什么主界面标题栏不做整窗圆角</b>：主窗是 FixedSingle + 最大化铺满屏幕的
+        /// 工业控制界面，四角圆角在满屏下反而显得"缺角"，且现场 Windows 任务栏需要贴边。
+        /// 圆角只做在控件级（按钮/徽标/输入框）与各弹窗上。</para>
+        /// </summary>
+        private void ApplyTitleBarRound()
+        {
+            try
+            {
+                UiRound.ApplyTitleBar(
+                    pnlTitleBar,
+                    new Control[] { btnManualSerial, btnSettlePiece, btnSettings, btnAbout },
+                    new Control[] { lblOk, lblNg },
+                    cmbModel,
+                    lblSerial);
+            }
+            catch (Exception ex)
+            {
+                LogHelper.Warn("标题栏圆角应用失败（不影响功能）：" + ex.Message);
+            }
         }
 
         /// <summary>
@@ -771,16 +803,25 @@ namespace IrisVision.Views
             foreach (var c in seq)
             {
                 if (!c.Visible) continue;
-                int w = 0;
-                if (c is Button)         w = c.Width + 12;
-                else if (c is ComboBox)  w = c.Width + 12;
-                else if (c == lblSerial) w = c.Width + 18;      // 序列号框固定宽度（Label），尊重设计宽度
-                else if (c is Label)     w = ((Label)c).PreferredWidth + 18;
+                // 【V1.3.0 修正：宽度口径不能按"是不是 Button/ComboBox"判断】
+                //   库内自绘控件换了基类（KxPillComboBox 从 ComboBox 改成 Panel 外壳、
+                //   KxPillButton/KxPillLabel 是自绘件）→ 旧的 `c is ComboBox` 判断
+                //   会漏算宽度 → **排布时后续控件全叠上来**（实拍：型号下拉框被
+                //   "序列号:"标签盖住、看起来像"下拉框消失"）。
+                //   正解：**按控件自身的 Width 统一算**（自绘件的 Width 就是设计宽度），
+                //   只有 AutoSize 的普通 Label 才用 PreferredWidth。
+                int w;
+                if (c is Label && c.AutoSize) w = ((Label)c).PreferredWidth + 18;
+                else w = c.Width + 12;
                 if (x + w > maxX) break;                          // 越过右边界：停止排布，不隐藏
                 int y = (barHeight - c.Height) / 2;               // 垂直居中
                 c.Location = new Point(x, y);
                 x += w;
             }
+
+            // V2.18.13：排布完成后套圆角/胶囊（Region 按控件尺寸建，
+            // 必须等位置尺寸定下来再裁，否则形状不对）。
+            ApplyTitleBarRound();
         }
 
         /// <summary>
@@ -1785,6 +1826,10 @@ namespace IrisVision.Views
             // 各显示窗口跟随主题（空态卡底/编号标签，图片与徽标不动）。
             foreach (var w in _windowControls.Values)
                 try { w?.ApplyTheme(); } catch { }
+
+            // V2.18.13：换肤后重建圆角 Region（Region 按尺寸+形状建，
+            // 主题切换不换尺寸，但重刷一遍保证与新配色一致、无遗漏）。
+            ApplyTitleBarRound();
         }
 
         /// <summary>

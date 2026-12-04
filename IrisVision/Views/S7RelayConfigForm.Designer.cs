@@ -57,7 +57,7 @@ namespace IrisVision.Views
             this.lblIp = new System.Windows.Forms.Label();
             this.txtIp = new System.Windows.Forms.TextBox();
             this.lblCpu = new System.Windows.Forms.Label();
-            this.cmbCpu = new System.Windows.Forms.ComboBox();
+            this.cmbCpu = new Kaleidoscope.UI.WinForms.KxPillComboBox();
             this.lblRack = new System.Windows.Forms.Label();
             this.nudRack = new System.Windows.Forms.NumericUpDown();
             this.lblSlot = new System.Windows.Forms.Label();
@@ -88,7 +88,7 @@ namespace IrisVision.Views
             this.lblResultOffset = new System.Windows.Forms.Label();
             this.nudResultOffset = new System.Windows.Forms.NumericUpDown();
             this.lblResultMode = new System.Windows.Forms.Label();
-            this.cmbResultMode = new System.Windows.Forms.ComboBox();
+            this.cmbResultMode = new Kaleidoscope.UI.WinForms.KxPillComboBox();
             this.lblAggregateIdle = new System.Windows.Forms.Label();
             this.nudAggregateIdle = new System.Windows.Forms.NumericUpDown();
             this.lblHint = new System.Windows.Forms.Label();
@@ -685,7 +685,7 @@ namespace IrisVision.Views
         private Label lblIp;
         private TextBox txtIp;
         private Label lblCpu;
-        private ComboBox cmbCpu;
+        private Kaleidoscope.UI.WinForms.KxPillComboBox cmbCpu;
         private Label lblRack;
         private NumericUpDown nudRack;
         private Label lblSlot;
@@ -716,7 +716,7 @@ namespace IrisVision.Views
         private Label lblResultOffset;
         private NumericUpDown nudResultOffset;
         private Label lblResultMode;
-        private ComboBox cmbResultMode;
+        private Kaleidoscope.UI.WinForms.KxPillComboBox cmbResultMode;
         private Label lblAggregateIdle;
         private NumericUpDown nudAggregateIdle;
         private Label lblHint;

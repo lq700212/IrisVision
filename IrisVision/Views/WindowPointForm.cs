@@ -398,6 +398,8 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
             RefreshCells();             // 首次填充"编号 + 相机·点位"文字
             ApplyLanguage();            // V2.15.0 国际化：按当前语言初始化文本
             ApplyTheme();               // V2.16.2 深色模式：打开瞬间按当前主题上色（模态期间主题不变，无需订阅事件）
+            // V2.18.13：弹窗圆角化（本窗无自绘横幅标题栏 → 自动补一条蓝色标题栏+关闭钮）。
+            UiRound.MakeFormRound(this);
         }
 
         /// <summary>

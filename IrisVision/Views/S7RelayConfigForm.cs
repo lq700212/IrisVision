@@ -81,6 +81,8 @@ namespace IrisVision.Views
             LoadFromConfig();
             ApplyLanguage(); // V2.15.0 国际化：按当前语言初始化文本
             ApplyTheme();    // V2.16.2 深色模式：打开瞬间按当前主题上色
+            // V2.18.13：弹窗圆角化（已有蓝色横幅标题栏，补标题栏会自动跳过）。
+            UiRound.MakeFormRound(this);
 
             // V2.18.1：切换"结果发送"时联动"超长兜底"的可用性——
             // 该值只在【整件汇总】模式生效（分点位是每个点位立即发，不存在"等凑齐"），

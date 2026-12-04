@@ -42,6 +42,8 @@ namespace IrisVision.Views
             // 双语 + 主题（短命模态窗：构造时按当前语言/主题设一次即可）。
             ApplyLanguage();
             ApplyTheme();
+            // V2.18.13：弹窗圆角化（已有蓝色横幅标题栏，补标题栏会自动跳过）。
+            UiRound.MakeFormRound(this);
         }
 
         /// <summary>打开时回填三件套（设备指纹/设备码/激活状态）。</summary>

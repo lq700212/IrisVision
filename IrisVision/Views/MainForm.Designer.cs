@@ -61,18 +61,18 @@ namespace IrisVision.Views
             this.lblPlcStatus = new System.Windows.Forms.Label();
             this.lblScannerStatus = new System.Windows.Forms.Label();
             this.lblCamPlaceholder = new System.Windows.Forms.Label();
-            this.btnSettings = new System.Windows.Forms.Button();
-            this.btnAbout = new System.Windows.Forms.Button();
-            this.btnSettlePiece = new System.Windows.Forms.Button();
-            this.btnManualSerial = new System.Windows.Forms.Button();
+            this.btnSettings = new Kaleidoscope.UI.WinForms.KxPillButton();
+            this.btnAbout = new Kaleidoscope.UI.WinForms.KxPillButton();
+            this.btnSettlePiece = new Kaleidoscope.UI.WinForms.KxPillButton();
+            this.btnManualSerial = new Kaleidoscope.UI.WinForms.KxPillButton();
             this.lblSep2 = new System.Windows.Forms.Label();
-            this.lblNg = new System.Windows.Forms.Label();
-            this.lblOk = new System.Windows.Forms.Label();
-            this.lblTotal = new System.Windows.Forms.Label();
+            this.lblNg = new Kaleidoscope.UI.WinForms.KxPillLabel();
+            this.lblOk = new Kaleidoscope.UI.WinForms.KxPillLabel();
+            this.lblTotal = new Kaleidoscope.UI.WinForms.KxPillLabel();
             this.lblSep1 = new System.Windows.Forms.Label();
-            this.lblSerial = new System.Windows.Forms.Label();
+            this.lblSerial = new Kaleidoscope.UI.WinForms.KxPillDisplay();
             this.lblSerialTitle = new System.Windows.Forms.Label();
-            this.cmbModel = new System.Windows.Forms.ComboBox();
+            this.cmbModel = new Kaleidoscope.UI.WinForms.KxPillComboBox();
             this.lblProductPrefix = new System.Windows.Forms.Label();
             this.pnlStatusBar = new System.Windows.Forms.Panel();
             this.lblStatus = new System.Windows.Forms.Label();
@@ -274,26 +274,28 @@ namespace IrisVision.Views
             this.lblSerialTitle.Size = new System.Drawing.Size(61, 19);
             this.lblSerialTitle.TabIndex = 24;
             this.lblSerialTitle.Text = "序列号:";
-            // 
-            // lblSerial
-            // 序列号显示框（V2.14.7 由 TextBox 换回 Label 只读框——TextBox 是 V1.12.19 为
-            // "框内直录"引入的，直录已废弃，Label 更纯粹、不可聚焦不可编辑，扫码枪收码照样覆盖文本；
-            // 外观延续历史 lblSerial：固定宽度（AutoSize=false）、单线边框像"空框"、MiddleLeft 文本）。
-            // 扫码枪收码（OnSerialScanned）自动覆盖框内文本；手动补录用右侧【人工补录】按钮
-            // （btnManualSerial）弹 SerialInputForm 录入对话框（预填当前 SN、点确定/取消），
-            // 交互接线见 MainForm.SetupSerialEditor（构造时一次，热更不重复订阅）。
             //
-            this.lblSerial.AutoSize = false;
-            this.lblSerial.BorderStyle = System.Windows.Forms.BorderStyle.FixedSingle;
+            // lblSerial
+            // 序列号显示框（V2.18.13 由 Label 换成库内自绘只读展示框 KxPillDisplay）。
+            // 【为什么必须换】Label 的 FixedSingle 边框是**系统绘制**的，Region 裁不动——
+            // 实测（2026-12-03 PoC + IrisVision 改造实拍）裁完边框线仍是直角，
+            // 与"胶囊按钮"观感不统一。要圆角必须自绘外壳（库控件）。
+            // 【为什么用只读展示框而不是输入框】SN 框是只读的（V2.14.7 起由 TextBox 换回
+            // Label 形态，不可编辑不可聚焦）；扫码枪收码（OnSerialScanned）自动覆盖文本，
+            // 手动补录用右侧【人工补录】按钮弹 SerialInputForm 录入。
+            // KxPillDisplay = 自绘圆角外壳 + 单行文字 + 不可编辑/不可聚焦/不进 Tab 序列，
+            // 与原 Label 的交互语义完全一致（交互接线见 MainForm.SetupSerialEditor）。
+            //
             this.lblSerial.Font = new System.Drawing.Font("微软雅黑", 11F, System.Drawing.FontStyle.Bold);
             this.lblSerial.ForeColor = System.Drawing.Color.FromArgb(((int)(((byte)(52)))), ((int)(((byte)(73)))), ((int)(((byte)(94)))));
             this.lblSerial.Location = new System.Drawing.Point(341, 12);
             this.lblSerial.Name = "lblSerial";
-            this.lblSerial.Size = new System.Drawing.Size(220, 24);
+            this.lblSerial.Size = new System.Drawing.Size(220, 26);
             this.lblSerial.TabIndex = 3;
             this.lblSerial.Text = "";
             this.lblSerial.BackColor = System.Drawing.Color.White;
-            this.lblSerial.TextAlign = System.Drawing.ContentAlignment.MiddleLeft;
+            this.lblSerial.DisplayTextAlign = System.Drawing.ContentAlignment.MiddleLeft;
+            this.lblSerial.PillShape = Kaleidoscope.UI.WinForms.KxPillShape.Capsule;
             // 
             // btnManualSerial
             // 人工补录按钮（V2.14.6）：位于序列号框右侧，点击弹 SerialInputForm 手动录入/修改
@@ -333,12 +335,12 @@ namespace IrisVision.Views
             // DropDownList 只能从清单选。
             // 运行坐标由 RelayoutTitleBar 按标题栏整行重排，这里只是设计器初始参照。
             this.cmbModel.DropDownStyle = System.Windows.Forms.ComboBoxStyle.DropDownList;
-            this.cmbModel.FlatStyle = System.Windows.Forms.FlatStyle.Flat;
             this.cmbModel.Font = new System.Drawing.Font("微软雅黑", 10F);
             this.cmbModel.Location = new System.Drawing.Point(136, 10);
             this.cmbModel.Name = "cmbModel";
-            this.cmbModel.Size = new System.Drawing.Size(110, 27);
+            this.cmbModel.Size = new System.Drawing.Size(110, 28);
             this.cmbModel.TabIndex = 24;
+            this.cmbModel.BackColor = System.Drawing.Color.White;
             // 
             // pnlStatusBar
             // 
@@ -434,9 +436,13 @@ namespace IrisVision.Views
         // pnl=Panel / lbl=Label / cmb=ComboBox / btn=Button / grid=TableLayoutPanel。
         private Panel pnlTitleBar;
         private Label lblProductPrefix;
-        private ComboBox cmbModel;
+        /// <summary>产品型号下拉（V2.18.13：库内自绘 KxPillComboBox，圆角外壳 + 自绘箭头；
+        /// 原生 ComboBox 的系统边框与箭头裁不圆，故换成自绘控件）。</summary>
+        private Kaleidoscope.UI.WinForms.KxPillComboBox cmbModel;
         private Label lblSerialTitle;
-        private Label lblSerial;
+        /// <summary>序列号只读展示框（V2.18.13：库内自绘 KxPillDisplay，圆角外壳；
+        /// 原为 Label，其 FixedSingle 系统边框裁不圆，故换成自绘控件）。</summary>
+        private Kaleidoscope.UI.WinForms.KxPillDisplay lblSerial;
         private Button btnManualSerial;   // 人工补录按钮（V2.14.6）：序列号框右侧，点击弹 SerialInputForm
         private Label lblSep1;
         private Label lblTotal;

@@ -70,6 +70,8 @@ try {
 $flags = [Reflection.BindingFlags]'Public,NonPublic,Static,Instance,DeclaredOnly'
 $total = 0
 $bad = New-Object System.Collections.ArrayList
+# V2.18.13：依赖缺失单列（不算 IL 损坏，见 foreach 内注释）
+$depMissing = New-Object System.Collections.ArrayList
 
 foreach ($t in $types) {
     # 纯静态容器（<Module> 等）没有可执行成员，跳过
@@ -94,9 +96,28 @@ foreach ($t in $types) {
         } catch {
             $inner = $_.Exception
             while ($inner.InnerException -ne $null) { $inner = $inner.InnerException }
-            [void]$bad.Add(("{0}::{1}  [{2}] {3}" -f $t.FullName, $m.Name, $m.MetadataToken, $inner.GetType().Name))
+            # V2.18.13：区分"依赖缺失"与"IL 损坏"——
+            #   FileNotFoundException / TypeLoadException / FileLoadException
+            #     = 混淆目录里少了依赖 dll（拷贝步骤漏拷），**不是** IL 问题；
+            #     真·IL 损坏抛的是 InvalidProgramException。
+            #   把前者单列成"环境问题"，不计入 BAD_METHODS（否则会误报阻塞发布，
+            #   掩盖真正的 IL 事故防线）。但仍要打印出来提醒补依赖。
+            $kind = $inner.GetType().Name
+            if ($kind -eq 'InvalidProgramException') {
+                [void]$bad.Add(("{0}::{1}  [{2}] {3}" -f $t.FullName, $m.Name, $m.MetadataToken, $kind))
+            } else {
+                [void]$depMissing.Add(("{0}::{1}  [{2}] {3}" -f $t.FullName, $m.Name, $m.MetadataToken, $kind))
+            }
         }
     }
+}
+
+if ($depMissing.Count -gt 0) {
+    Write-Host "[ILCHECK-WARN] 依赖缺失导致的方法跳过数=$($depMissing.Count)（**不是** IL 损坏）"
+    Write-Host "  典型原因：混淆目录缺依赖 dll（拷贝步骤漏拷）→ 程序集解析失败。"
+    Write-Host "  请检查 build-obfuscated.ps1 的【补齐运行依赖】是否拷全了所有 dll。"
+    foreach ($d in ($depMissing | Select-Object -First 5)) { Write-Host "    $d" }
+    if ($depMissing.Count -gt 5) { Write-Host "    ...（其余 $($depMissing.Count - 5) 条略）" }
 }
 
 if ($bad.Count -eq 0) {

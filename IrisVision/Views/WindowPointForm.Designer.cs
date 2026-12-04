@@ -39,10 +39,10 @@ namespace IrisVision.Views
             this.lblProgHint = new System.Windows.Forms.Label();
             this.btnAddProg = new System.Windows.Forms.Button();
             this.btnDelProg = new System.Windows.Forms.Button();
-            this.cmbCamera = new System.Windows.Forms.ComboBox();
+            this.cmbCamera = new Kaleidoscope.UI.WinForms.KxPillComboBox();
             this.lblCamera = new System.Windows.Forms.Label();
             this.lblModel = new System.Windows.Forms.Label();
-            this.cmbModel = new System.Windows.Forms.ComboBox();
+            this.cmbModel = new Kaleidoscope.UI.WinForms.KxPillComboBox();
             this.dgvPrograms = new System.Windows.Forms.DataGridView();
             this.colStation = new System.Windows.Forms.DataGridViewComboBoxColumn();
             this.colProgram = new System.Windows.Forms.DataGridViewComboBoxColumn();
@@ -302,10 +302,10 @@ namespace IrisVision.Views
         private Label lblProgHint;
         private Button btnAddProg;
         private Button btnDelProg;
-        private ComboBox cmbCamera;
+        private Kaleidoscope.UI.WinForms.KxPillComboBox cmbCamera;
         private Label lblCamera;
         private Label lblModel;
-        private ComboBox cmbModel;
+        private Kaleidoscope.UI.WinForms.KxPillComboBox cmbModel;
         private DataGridView dgvPrograms;
         private DataGridViewComboBoxColumn colStation;
         private DataGridViewComboBoxColumn colProgram;

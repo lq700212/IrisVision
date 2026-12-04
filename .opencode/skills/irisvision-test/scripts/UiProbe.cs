@@ -104,7 +104,7 @@ internal static class UiProbe
             Application.DoEvents();
             try
             {
-                var cmb = (ComboBox)f1.Controls.Find("cmbSnTarget", true)[0];
+                var cmb = (Kaleidoscope.UI.WinForms.KxPillComboBox)f1.Controls.Find("cmbSnTarget", true)[0];
                 var txt = (TextBox)f1.Controls.Find("txtMesUrl", true)[0];
                 var lbl = (Label)f1.Controls.Find("lblMesUrl", true)[0];
 
@@ -145,7 +145,7 @@ internal static class UiProbe
             Application.DoEvents();
             try
             {
-                var cmb = (ComboBox)f2.Controls.Find("cmbSnTarget", true)[0];
+                var cmb = (Kaleidoscope.UI.WinForms.KxPillComboBox)f2.Controls.Find("cmbSnTarget", true)[0];
                 var txt = (TextBox)f2.Controls.Find("txtMesUrl", true)[0];
                 Eq("target=Mes → 下拉选中第2项", 2, cmb.SelectedIndex);
                 Eq("MES 地址回填", "http://x/api/sn", txt.Text);
@@ -165,7 +165,7 @@ internal static class UiProbe
             Application.DoEvents();
             try
             {
-                var cmb = (ComboBox)f3.Controls.Find("cmbSnTarget", true)[0];
+                var cmb = (Kaleidoscope.UI.WinForms.KxPillComboBox)f3.Controls.Find("cmbSnTarget", true)[0];
                 Eq("脏 target → 下拉兜底第0项(Off)", 0, cmb.SelectedIndex);
                 f3.GetType().GetMethod("OnSave", BindingFlags.NonPublic | BindingFlags.Instance)
                     .Invoke(f3, new object[] { null, EventArgs.Empty });
@@ -210,7 +210,7 @@ internal static class UiProbe
 
                     // V2.18.1 结果发送粒度：默认必须选中"整件汇总"（索引 0），
                     // 且下拉必须有 2 项——否则 OnOk 的索引映射会错位成 PerStation。
-                    var cmbMode = dlg.Controls.Find("cmbResultMode", true).FirstOrDefault() as ComboBox;
+                    var cmbMode = dlg.Controls.Find("cmbResultMode", true).FirstOrDefault() as Kaleidoscope.UI.WinForms.KxPillComboBox;
                     var nudIdle = dlg.Controls.Find("nudAggregateIdle", true).FirstOrDefault() as NumericUpDown;
                     Check("S7 弹窗存在【结果发送】下拉", cmbMode != null);
                     Eq("结果发送下拉有 2 项", 2, cmbMode == null ? -1 : cmbMode.Items.Count);
@@ -236,7 +236,7 @@ internal static class UiProbe
                 cfgPer.S7Relay.ClearOnNewPiece = false;   // V2.18.11：关闭预载应不勾选
                 using (var dlg2 = new S7RelayConfigForm(cfgPer.S7Relay))
                 {
-                    var cmbMode2 = dlg2.Controls.Find("cmbResultMode", true).FirstOrDefault() as ComboBox;
+                    var cmbMode2 = dlg2.Controls.Find("cmbResultMode", true).FirstOrDefault() as Kaleidoscope.UI.WinForms.KxPillComboBox;
                     var nudIdle2 = dlg2.Controls.Find("nudAggregateIdle", true).FirstOrDefault() as NumericUpDown;
                     Eq("PerStation 预载 → 下拉索引 1", 1, cmbMode2 == null ? -1 : cmbMode2.SelectedIndex);
                     Eq("预载超长兜底=6000", 6000, nudIdle2 == null ? -1 : (int)nudIdle2.Value);
@@ -302,8 +302,8 @@ internal static class UiProbe
         Application.DoEvents();
 
         var dgv = (DataGridView)form.Controls.Find("dgvPrograms", true)[0];
-        var cmbModel = (ComboBox)form.Controls.Find("cmbModel", true)[0];
-        var cmbCamera = (ComboBox)form.Controls.Find("cmbCamera", true)[0];
+        var cmbModel = (Kaleidoscope.UI.WinForms.KxPillComboBox)form.Controls.Find("cmbModel", true)[0];
+        var cmbCamera = (Kaleidoscope.UI.WinForms.KxPillComboBox)form.Controls.Find("cmbCamera", true)[0];
         int dataErrors = 0;
         dgv.DataError += (s, e) => { dataErrors++; e.ThrowException = false; };
 

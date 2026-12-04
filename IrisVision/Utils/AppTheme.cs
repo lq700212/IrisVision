@@ -160,6 +160,16 @@ namespace IrisVision.Utils
             // OkNgBadge 是自绘语义徽标（在 CameraDisplayControl 内部），全名匹配避免引用 Controls 程序集。
             if (c.GetType().FullName == "IrisVision.Controls.OkNgBadge") return;
 
+            // V2.18.13：库内圆角控件族自绘外观（KxPillButton / KxPillPanel / KxPillInput /
+            // KxPillDisplay / KxPillComboBox / KxCloseButton）**一律不碰**——
+            // 它们自己管底色/描边/字色，被通用规则刷一遍会：
+            //   ① 把自绘的圆角底刷成主题色（外观走样）；
+            //   ② 把关闭钮刷成白色方块（实拍踩过：右上角一块白底）。
+            // 用"命名空间前缀"匹配，避免本工程硬依赖 UI 库的程序集类型。
+            string ns = c.GetType().Namespace;
+            if (ns != null && ns.StartsWith("Kaleidoscope.UI.WinForms", StringComparison.Ordinal))
+                return;
+
             if (c is Form)
             {
                 c.BackColor = Background;
@@ -176,10 +186,22 @@ namespace IrisVision.Utils
             if (c is Panel || c is TableLayoutPanel || c is FlowLayoutPanel
                 || c is SplitContainer || c is TabControl || c is TabPage || c is GroupBox)
             {
-                // 品牌蓝横幅（LoginForm/SerialInputForm/ScannerFailForm/ModelIndexEditForm 的
-                // pnlHeader，蓝底白字）是品牌语义、两主题共用，绝不能洗成灰——先判语义保留。
-                if (c.BackColor.ToArgb() == PrimaryBlue.ToArgb())
+                // 品牌蓝横幅（LoginForm/SerialInputForm/ScannerFailForm/ModelIndexEditForm/
+                // ActivationForm/S7RelayConfigForm 的 pnlHeader，蓝底白字）是品牌语义、
+                // 两主题共用，绝不能洗成灰。
+                //
+                // 【V2.18.13 修：不能再靠"当前底色是不是品牌蓝"来判】
+                // 原判据 `c.BackColor == PrimaryBlue` 有两个致命问题：
+                //   ① 换肤**执行过程中**底色可能已被上一次 ApplyOne 改过 → 判据失效，
+                //      横幅被刷成 TitleBar/Surface 色（浅蓝甚至白），品牌蓝丢失
+                //      （LoginForm 实拍：横幅变浅、"账号登录"标题失去品牌感）；
+                //   ② 深色主题下横幅若已是别的色，同样判不出来。
+                // 改为**显式 Tag 标记**（UiRound.HeaderTag，弹窗圆角化时打上）优先，
+                // 底色判据仅作老窗体兼容回退。
+                bool isBrandHeader = (c.Tag as string)?.Contains("IrisDialogHeader") == true;
+                if (isBrandHeader || c.BackColor.ToArgb() == PrimaryBlue.ToArgb())
                 {
+                    c.BackColor = PrimaryBlue;   // 品牌蓝横幅：两主题同值，恒定保留
                     c.ForeColor = Color.White;
                     return;
                 }

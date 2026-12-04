@@ -37,7 +37,7 @@ namespace IrisVision.Views
             this.lblLevelName = new System.Windows.Forms.Label();
             this.txtLevelName = new System.Windows.Forms.TextBox();
             this.lblPh = new System.Windows.Forms.Label();
-            this.cmbPlaceholder = new System.Windows.Forms.ComboBox();
+            this.cmbPlaceholder = new Kaleidoscope.UI.WinForms.KxPillComboBox();
             this.btnInsertPh = new System.Windows.Forms.Button();
             this.btnAddLevel = new System.Windows.Forms.Button();
             this.btnInsertLevel = new System.Windows.Forms.Button();
@@ -426,7 +426,7 @@ namespace IrisVision.Views
         private Label lblLevelName;
         private TextBox txtLevelName;
         private Label lblPh;
-        private ComboBox cmbPlaceholder;
+        private Kaleidoscope.UI.WinForms.KxPillComboBox cmbPlaceholder;
         private Button btnInsertPh;
         private Button btnAddLevel;
         private Button btnInsertLevel;

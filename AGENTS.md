@@ -12,7 +12,52 @@
 - .NET Framework **4.7.2** WinForms（非 .NET Core/.NET 5+，勿引入其语法/API），C# 语言版本 `LangVersion=7.3`
 - 通讯：**NModbus 3.0.83**（汇川 PLC Modbus TCP）；相机走基恩士 TCP 无协议通信（自写 TcpClient）
 - 序列化：**Newtonsoft.Json**（配置/型号）
-- **依赖策略（重要）**：第三方库拷在 `IrisVision/libs/` 目录由 csproj `<Reference HintPath>` 直接引用，**不依赖 NuGet restore**，离线可编译。新增第三方库请同样"拷 dll 进 libs 再引用"。**V2.18.2 起另加 `ThirdParty/kaleidoscope` 私有公共库（git submodule + `ProjectReference`）**：HSL 授权、SQLite 写线程、通讯封装、**软件授权（LicenseCodec/LicenseGate/LicenseIssuerCore）**从它复用，`HslCommunication.dll`/`System.Data.SQLite.dll` 直接 HintPath 到库内 `Kaleidoscope/libs/`。⚠️ **首次拉代码必须 `git submodule update --init`**，否则引用文件缺失、构建失败；**库内不新增业务强相关文件**（用户明确要求：库要给其它项目复用）；签发工具在库内 `Tools/LicenseIssuer/`，**私钥 `LicenseSignKey.dat` 只在厂商电脑、绝不入库**。
+- **依赖策略（重要）**：第三方库拷在 `IrisVision/libs/` 目录由 csproj `<Reference HintPath>` 直接引用，**不依赖 NuGet restore**，离线可编译。新增第三方库请同样"拷 dll 进 libs 再引用"。**V2.18.2 起另加 `ThirdParty/kaleidoscope` 私有公共库（git submodule + `ProjectReference`）**：HSL 授权、SQLite 写线程、通讯封装、**软件授权（LicenseCodec/LicenseGate/LicenseIssuerCore）**从它复用，`HslCommunication.dll`/`System.Data.SQLite.dll` 直接 HintPath 到库内 `Kaleidoscope/libs/`。⚠️ **首次拉代码必须 `git submodule update --init`**，否则引用文件缺失、构建失败；**库内不新增业务强相关文件**（用户明确要求：库要给其它项目复用）；签发工具在库内 `Tools/LicenseIssuer/`，**私钥 `LicenseSignKey.dat` 只在厂商电脑、绝不入库**。**V2.18.13 起库按需分层（体积治理）**——**本工程只引四层**：`Kaleidoscope.Core`（配置模型/日志/串口工具）+ `Kaleidoscope.Stores`（SQLite 报表底座）+ `Kaleidoscope.Security`（授权）+ `Kaleidoscope.Hsl`（HSL 商业授权注册，因 S7-300 中转要用）；**不引 `Kaleidoscope.Comms` / `Kaleidoscope.Cameras`**（那两层带 NModbus/HSL 通讯栈与厂商相机 SDK，本工程一个都不用）——**故 `GxIAPINET.dll`(2.9MB) / `Mv3dLpNet` / `MvCameraControl` / `NModbus.Serial` 不进发布包**（实测发布包 13.5MB → 10.36MB）。⚠️ **别把引用改回整个 `Kaleidoscope.csproj`**——那会把用不到的重 dll 全拖回来。源码只有一份：新工程用 `<Compile Include="..\Kaleidoscope\...">` 链接主库目录的同一份 .cs。
+- **界面圆角/胶囊（V2.18.13，库控件族 + 本工程统一入口）**：所有圆角相关一律走
+  `IrisVision/Utils/UiRound.cs`（**唯一入口，宿主代码不直接调库**，杜绝"各窗体各写一套"），
+  控件本体在 `ThirdParty/kaleidoscope/Kaleidoscope.UI.WinForms`（V1.1.0 圆角控件族，跨项目复用）。
+  **四个实测坑位（PoC 截图坐实，勿推翻）**：① **Region 裁不动系统绘制的边框**——TextBox 的
+  FixedSingle 边框、ComboBox 的下拉箭头都是系统画的，裁完仍是直角（留半截残线比不裁更难看）
+  → 这两类必须用库的自绘控件（`KxPillInput` / `KxPillComboBox`）；② **Region 会裁掉系统标题栏**
+  ——给 FixedDialog 弹窗套 Region 后标题栏整条消失 → 要圆角的弹窗必须 `FormBorderStyle=None`
+  + 自绘标题栏（`KxRoundForm`，无标题栏的用 `UiRound.EnsureRoundDialogHeader` 自动补一条）；
+  ③ **自绘控件必须自己套 Region**（四角外是"空洞"，不裁露黑角）；④ **布局容器不裁**
+  （大 Panel 裁成胶囊会整窗被大圆弧切开、内容被切）。另：**补标题栏必须"无损增高"**
+  （去边框后窗体高度缩一个标题栏高，再插 32px 标题栏会压矮客户区 → AutoScroll 内容溢出被裁）。
+  **输入框改造用"套壳"而非"换控件"**（`KxPillInputConverter.ApplyAll`）：原控件原地保留、
+  只去掉系统边框并在下面垫自绘外壳 → 事件/数据绑定/焦点/PasswordChar/Tab 顺序**全部不变**
+  （C# 禁读事件，CS0079，换控件会让宿主代码引用全部脱钩 + DataBindings 失效丢配置）。
+  **【V2.18.14 补充的三条实测坑，勿推翻】**：
+  ① **勾选框/单选钮一律不裁**（方形控件裁不得，裁后四角全缺——SettingsForm 实拍）；
+  ② **圆角形状按 Auto 档自动分档**（库 `KxPillShape.Auto`）：只有"高 ≤44px 且长宽比 ≤2.2"
+  的控件走胶囊，**宽扁长条与大块卡片走圆角矩形**（92×72 的点位格子硬裁胶囊会成椭圆）；
+  ③ **弹窗关闭钮四要点**（库 `KxCloseButton`）：继承 **Label**（Button 有焦点框/Control 的
+  OnPaint 不稳定）、✕ 用**两条对角线自绘**（U+2715 在部分雅黑版本无字形）、常态底色由
+  `NormalBackColor` 传横幅实际色、**Dock=None + 绝对定位**（Dock=Right 会落进圆角裁掉区）。
+  另：**补标题栏后顶部绝对定位内容要整体下移**（否则被横幅盖住），**横幅识别靠 Tag 标记
+  不靠底色**（`ApplyTheme` 会把 Panel 刷成 Surface 色，底色判据失效）。
+  **【V2.18.15 圆角口径定稿（离屏渲染四组对照定案，勿推翻）】**：
+  ① **Region 与绘制路径必须完全一致**（同尺寸、同半径、同圆心）——Region 是
+     1-bit 硬裁剪，差 1px 就把抗锯齿描边切成锯齿、差 2px 就让胶囊端头错位
+     （实拍：序列号框只剩上半圆、MES 地址框右侧圆弧断开）；
+  ② **描边画在"内缩 1px 的路径"上**（库 `KxRoundPath.StrokePath`）——
+     1px Pen 画在路径中线会有一半落在 Region 外 → 被切；
+  ③ **纯色控件不要用 Region 裁**（裁出来是"直线+一小段弧"的**假圆角**，
+     视觉上是"鼓包"，实拍 OK/NG 徽标端头）→ 用库内自绘控件
+     （`KxPillLabel` / `KxPillButton`）；
+  ④ **自绘铺底色必须 `SmoothingMode.None`**——抗锯齿模式下 `FillRectangle`
+     会混合边界像素 → 边缘 1px 浅色竖线（实拍：关闭钮左侧白线）；
+  ⑤ **胶囊分支判定按"半径 == 短边一半"**（不是 `d >= height`）——后者在
+     Region 与绘制尺寸差 1~2px 时两者走**不同分支** → 形状不同 → 端头错位。
+  **【V2.18.15 下拉框口径】**：下拉框统一用库内 `KxPillComboBox`（V1.3.0 起改为
+  「Panel 外壳 + 内嵌隐藏 ComboBox」）——原生 ComboBox 的编辑区/箭头/焦点框全是系统
+  绘制，Region 裁不动、UserPaint 也盖不住（实测四条硬伤）；**系统弹出列表的圆角做不到**
+  （ComboBoxLBox 会重设自己的 Region，四组方案全失败）→ 库内新增 `KxDropList`
+  自绘圆角下拉列表。宿主**不要**自己写圆角下拉。
+  **【V2.18.15 排布口径】**：按控件类型判断宽度（`c is Button` / `c is ComboBox`）
+  在库内控件换基类后会**漏算宽度** → 标题栏后续控件全叠上来（实拍：型号下拉框被
+  "序列号:"标签盖住、看起来像"消失"）。**统一按控件自身 `Width` 算**，
+  只有 `AutoSize` 的普通 Label 才用 `PreferredWidth`。
 - **代码混淆（V2.14.31）**：发布版必须过混淆再部署（防反编译拿类名/方法名/IP/寄存器号/相机指令），工具 `IrisVision/tools/Obfuscar/Obfuscar.Console.exe`（离线单体 exe，策略同 libs 离线），配置 `IrisVision/obfuscar.xml`（全量重命名；**V2.18.10 起 `HideStrings` 必须为 `false`**），一键脚本 `IrisVision/build-obfuscated.ps1`（Release 构建 → 混淆 → 补 dll/config → **IL 健康探针** → 冒烟 → **自动打包上传 zip**，版本号取最近 git tag），产物混淆目录 `bin/Obfuscated/` + 上传包 `bin/IrisVision_{版本号}_obfuscated.zip`（V2.16.0）。**混淆豁免红线：配置模型 `IrisVision.Models*` 命名空间必须 SkipNamespace 跳过**——`ConfigStore.Save` 用小驼峰序列化，属性名=appconfig.json 字段名，混淆属性名会让现场旧配置读不回、新配置字段错乱（改 obfuscar.xml 前先想这条）。新增/修改 P/Invoke（`DllImport`）必须显式写 `EntryPoint="..."`（混淆改方法名后默认按方法名找导出函数会 DllNotFound）。混淆版 PDB 失配不能断点，排查用 Debug 版 + 日志。**【V2.18.10 现场事故红线（2026-12-02）：`HideStrings` 会注入无效 IL】**——Obfuscar 2.2.010716 的字符串加密向 8 个方法写入非法 IL，`S7RelayService.FullRewriteNoLock`（建连即调用）中招导致"连上即崩→断线重连死循环→MES 心跳全丢"，另含 DeveloperModeForm 6 个按钮闭包与 ReportForm.FillStationGrid；**改 `obfuscar.xml` 或升级混淆器后，必须跑 `tools/Check-ObfuscatedIl.ps1` 且 `BAD_METHODS=0` 才能发布**（`build-obfuscated.ps1` 已内置拦截，探针非 0 直接中止打包）；**"混淆版才复现、Debug/Release 未混淆版正常"的怪问题，先跑该探针，不要先怀疑网络/设备**。重新开启 `HideStrings` 的唯一条件 = 升级 Obfuscar + 探针 `BAD_METHODS=0`。**改动混淆相关逻辑必须同步 `docs/IrisVision.md` 第八部分与 `AGENTS.md` 本节**。
 
 ## 铁律（违反即返工）

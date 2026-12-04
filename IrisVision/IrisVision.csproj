@@ -85,13 +85,49 @@
       <!-- System.Data.SQLite 1.0.119（native 依赖 SQLite.Interop.dll，见 libs\x64\x86） -->
     </Reference>
   </ItemGroup>
-  <!-- 复用的通用通讯/存储库（git submodule：ThirdParty/kaleidoscope）：
-       本工程只使用其中的 Stores.KxSqliteStore（本地报表存储底座）与
-       Utils.HslAuthorization（HSL 商业授权统一注册），业务逻辑全部留在本工程。 -->
+  <!-- V2.18.13：按需引用库分层（2026-12-04 体积治理）。
+       原先引整个 Kaleidoscope.dll（469KB），连带把 HslCommunication(4.8MB)、
+       GxIAPINET(2.9MB)、大恒/海康 SDK 全拖进发布包 —— 约 8MB 死重量。
+       现在按"用到了才引用"只引三层：
+         Core    —— Models + Utils（配置模型/日志/串口工具）
+         Stores  —— SQLite 写入底座（本地数据报表）
+         Security—— ECDsa 授权（LicenseGate/LicenseCodec）
+       **不引 Comms/Cameras** —— 本工程不用 Modbus 主站/HSL/厂商相机，
+       那两个 dll 一个字节都不进发布包。
+       源码只有一份：新工程用 <Compile Include="..\Kaleidoscope\..."> 链接主库目录的
+       同一份 .cs（不是复制），改一处两边同步，不会漂移。
+       原 Kaleidoscope.csproj 保留（老宿主引用它不受影响）。 -->
   <ItemGroup>
-    <ProjectReference Include="..\ThirdParty\kaleidoscope\Kaleidoscope\Kaleidoscope.csproj">
-      <Project>{11111111-2222-3333-4444-555555555555}</Project>
-      <Name>Kaleidoscope</Name>
+    <ProjectReference Include="..\ThirdParty\kaleidoscope\Kaleidoscope.Core\Kaleidoscope.Core.csproj">
+      <Project>{33333333-4444-5555-6666-777777777777}</Project>
+      <Name>Kaleidoscope.Core</Name>
+    </ProjectReference>
+    <ProjectReference Include="..\ThirdParty\kaleidoscope\Kaleidoscope.Stores\Kaleidoscope.Stores.csproj">
+      <Project>{44444444-5555-6666-7777-888888888888}</Project>
+      <Name>Kaleidoscope.Stores</Name>
+    </ProjectReference>
+    <ProjectReference Include="..\ThirdParty\kaleidoscope\Kaleidoscope.Security\Kaleidoscope.Security.csproj">
+      <Project>{55555555-6666-7777-8888-999999999999}</Project>
+      <Name>Kaleidoscope.Security</Name>
+    </ProjectReference>
+    <!-- Hsl 层：S7-300/MES 中转走 HSL（SiemensPLCS.S300），建连时需注册商业授权
+         （Kaleidoscope.Utils.HslAuthorization.EnsureRegistered）。 -->
+    <ProjectReference Include="..\ThirdParty\kaleidoscope\Kaleidoscope.Hsl\Kaleidoscope.Hsl.csproj">
+      <Project>{88888888-9999-aaaa-bbbb-cccccccccccc}</Project>
+      <Name>Kaleidoscope.Hsl</Name>
+    </ProjectReference>
+  </ItemGroup>
+  <!-- V2.18.13：WinForms 圆角/胶囊 UI 控件库（Kaleidoscope.UI.WinForms，V1.1.0 新增圆角控件族）。
+       只引用 WinForms 侧工程，**不引用 WPF 侧 Kaleidoscope.UI**——WPF 工程的 XAML/BAML
+       资源只对 WPF 宿主有意义，WinForms 宿主引用它会白带一堆 BAML 资源进包（体积浪费）。
+       两栈视觉口径由库内 KxThemeTokens 语义键对齐（见库 AGENTS.md）。
+       用 ProjectReference 而非 HintPath：库是 SDK 风格多目标（net472 + net8.0-windows），
+       ProjectReference 会自动为本工程（net472）挑 net472 产物，且 Debug/Release 配置
+       自动跟随；HintPath 写死 bin\Debug 会在 Release 构建时拿错产物。 -->
+  <ItemGroup>
+    <ProjectReference Include="..\ThirdParty\kaleidoscope\Kaleidoscope.UI.WinForms\Kaleidoscope.UI.WinForms.csproj">
+      <Project>{22222222-3333-4444-5555-666666666666}</Project>
+      <Name>Kaleidoscope.UI.WinForms</Name>
     </ProjectReference>
   </ItemGroup>
   <ItemGroup>
@@ -177,6 +213,8 @@
     <!-- SimpleXlsxWriter：零依赖极简 XLSX 生成器（V2.18.3，报表导出 Excel 用） -->
     <Compile Include="Utils\SimpleXlsxWriter.cs" />
     <Compile Include="Utils\S7SignalCodec.cs" />
+    <!-- V2.18.13：界面圆角/胶囊统一入口（封装库内 Kaleidoscope.UI.WinForms 的圆角控件族） -->
+    <Compile Include="Utils\UiRound.cs" />
     <Compile Include="Controls\CameraDisplayControl.cs">
       <SubType>UserControl</SubType>
     </Compile>

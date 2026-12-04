@@ -557,6 +557,7 @@ IrisVision/                    ← 工程根
 ├── Models/                    配置模型（AppConfig 全量配置 / WindowData 单轮数据）
 ├── Utils/                     ConfigStore（JSON 读写）/ SecurityUtil / LicenseRuntime
 │                              / LogHelper（按天日志）/ I18n 双语 / AppTheme 深浅主题 / AppIcon
+│                              / UiRound（圆角/胶囊统一入口，V2.18.13）
 ├── libs/                      本地第三方 DLL（NModbus / Newtonsoft.Json），离线可编译
 ├── Resources/                 app.ico（exe 内嵌图标，7 层多尺寸）+ hsl.dat（HSL 授权，不入库）
 ├── tools/                     内部工具（Obfuscar 混淆器 / Create-DesktopShortcut.ps1 /
@@ -564,11 +565,18 @@ IrisVision/                    ← 工程根
 ├── Config/                    运行时配置 appconfig.json（不入库，首次启动自动生成）
 └── bin/                       构建产物（不入库）
 ThirdParty/                    ← 公共库（git submodule，首次拉代码先 update --init）
-└── kaleidoscope/              自用 C# 公共库：HSL 授权 / SQLite 写线程 / 通讯封装 /
-                               软件授权（LicenseCodec / LicenseGate / LicenseIssuerCore）
-                               + Tools/LicenseIssuer 签发工具（私钥不入库）
-                               （本工程复用授权、HslAuthorization、KxSqliteStore；
-                                 业务强相关逻辑不进库）
+└── kaleidoscope/              自用 C# 公共库：**按需分层**（V2.18.13 体积治理）——
+    ├── Kaleidoscope.Core/     本工程引用：配置模型 / 日志 / 串口工具（70KB）
+    ├── Kaleidoscope.Stores/   本工程引用：SQLite 写线程（本地报表底座，15KB）
+    ├── Kaleidoscope.Security/ 本工程引用：软件授权 LicenseCodec/LicenseGate（28KB）
+    ├── Kaleidoscope.Hsl/      本工程引用：HSL 商业授权注册（S7-300 中转用，8KB）
+    ├── Kaleidoscope.Comms/    本工程**不引**：通讯栈（NModbus/HSL 通讯服务，343KB）
+    ├── Kaleidoscope.Cameras/  本工程**不引**：厂商相机 SDK（大恒/海康，38KB）
+    ├── Kaleidoscope.UI/       WPF 控件库（本工程不引——BAML 资源只对 WPF 宿主有意义）
+    ├── Kaleidoscope.UI.WinForms/ WinForms 圆角控件库（本工程引用，V1.1.0 圆角控件族）
+    ├── Kaleidoscope/          主库（老宿主仍引它；源码与上面各层**同一份**，不复制）
+    └── Tools/LicenseIssuer/   签发工具（私钥不入库）
+                                  业务强相关逻辑不进库）
 docs/                          文档中心（手册 + 图像，见下）
 ```
 

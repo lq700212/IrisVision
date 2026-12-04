@@ -23,7 +23,11 @@ $runnerPdb = Join-Path $binDir "cc_test_runner.pdb"
     /r:$exe `
     /r:"$(Join-Path $binDir 'Newtonsoft.Json.dll')" `
     /r:"$(Join-Path $binDir 'NModbus.dll')" `
-    /r:"$(Join-Path $binDir 'Kaleidoscope.dll')" `
+    /r:"$(Join-Path $binDir 'Kaleidoscope.Core.dll')" `
+    /r:"$(Join-Path $binDir 'Kaleidoscope.Stores.dll')" `
+    /r:"$(Join-Path $binDir 'Kaleidoscope.Security.dll')" `
+    /r:"$(Join-Path $binDir 'Kaleidoscope.Hsl.dll')" `
+    /r:"$(Join-Path $binDir 'Kaleidoscope.UI.WinForms.dll')" `
     /r:"$(Join-Path $binDir 'System.Data.SQLite.dll')" `
     /r:"$(Join-Path $binDir 'HslCommunication.dll')" `
     /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll `

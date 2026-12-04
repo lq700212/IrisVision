@@ -92,7 +92,7 @@ namespace IrisVision.Views
             this.btnModelConfig = new System.Windows.Forms.Button();
             this.btnS7Config = new System.Windows.Forms.Button();
             this.lblSnTarget = new System.Windows.Forms.Label();
-            this.cmbSnTarget = new System.Windows.Forms.ComboBox();
+            this.cmbSnTarget = new Kaleidoscope.UI.WinForms.KxPillComboBox();
             this.lblMesUrl = new System.Windows.Forms.Label();
             this.txtMesUrl = new System.Windows.Forms.TextBox();
             this.lblRows = new System.Windows.Forms.Label();
@@ -770,7 +770,7 @@ namespace IrisVision.Views
         // SN 去向下拉（存 sn.target，Plc/Mes 二选一）与 MES 接收地址框（存 sn.mesUrl）。
         // 放 PLC 区行尾（SN 写 PLC 的 40013~40024，属 PLC 通讯一部分）+ 显示窗口行尾。
         private Label lblSnTarget;
-        private ComboBox cmbSnTarget;
+        private Kaleidoscope.UI.WinForms.KxPillComboBox cmbSnTarget;
         private Label lblMesUrl;
         private TextBox txtMesUrl;
         private Label lblRows;

@@ -104,6 +104,8 @@ namespace IrisVision.Views
             FormClosed += (s, e) => UnsubscribeScanners();
             ApplyLanguage(); // V2.15.0 国际化：按当前语言初始化文本
             ApplyTheme();    // V2.16.2 深色模式：打开瞬间按当前主题上色（模态期间主题不变，无需订阅事件）
+            // V2.18.13：弹窗圆角化（已有蓝色横幅标题栏，补标题栏会自动跳过）。
+            UiRound.MakeFormRound(this);
         }
 
         /// <summary>

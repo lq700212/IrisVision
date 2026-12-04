@@ -115,6 +115,9 @@ namespace IrisVision.Views
             txtUser.SelectAll(); // 选中整个账号文本，用户若想改直接输入即覆盖
             ApplyLanguage();    // V2.15.0 国际化：按当前语言初始化全部文本
             ApplyTheme();       // V2.16.2 深色模式：打开瞬间按当前主题上色（模态期间主题不变，无需订阅事件）
+            // V2.18.13：弹窗圆角化（去系统边框 + 窗体圆角 + 内容按钮胶囊化）。
+            // 本窗已有蓝色横幅标题栏（pnlHeader），EnsureRoundDialogHeader 会跳过补标题栏。
+            UiRound.MakeFormRound(this);
         }
 
         /// <summary>ESC 键：改密码面板时先回登录面板；登录面板时直接关闭（同取消）。</summary>

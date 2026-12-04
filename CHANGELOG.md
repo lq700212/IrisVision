@@ -1,5 +1,328 @@
 # 版本改动记录
 
+## V2.18.15（2026-12-04）圆角口径定稿（Region 与绘制完全一致）+ 关闭钮贴最右 + 下拉框全面圆角 + 徽标真胶囊
+
+> **背景**：用户在**真实运行的软件**里逐页目检后提了 4 个问题（均有实拍图）：
+> ① **弹窗的整个关闭按钮要放在最右边**（之前右侧留了 16px 空隙）；
+> ② **关闭按钮左侧有一条白色竖线**；
+> ③ **下拉选项框（产品型号等）左侧有残缺**，且所有下拉框要统一圆角；
+> ④ **胶囊端头有锯齿、不圆润**，要求"丝滑"。
+>
+> **本次改动**：把圆角口径从"反复试"收敛成**一条铁律**——
+> **Region 与绘制路径必须完全一致（同尺寸、同半径、同圆心）**，
+> 描边则画在**内缩 1px 的路径**上（保证描边完整不被 1-bit 硬裁）；
+> 并把"纯色控件用 Region 裁出的假圆角"改为**库内自绘控件真圆角**。
+>
+> **初版（本条目上半部分）曾用"Region 外扩 1px / 内缩 3px"等口径**，
+> 经真实软件逐页目检发现仍会残缺（顶部一条淡线、端头只剩上半圆），
+> 最终由**离屏渲染四组对照**定案为下述"完全一致 + 描边内缩"口径。
+
+### 改动范围（最终定稿）
+
+- **库 `Kaleidoscope.UI.WinForms`（V1.3.0）**：
+  - **`KxRoundPath` 口径定稿**（离屏渲染四组对照定案）：
+    `OuterRegion`（裁剪区）与 `InnerPath`（绘制路径）**完全一致**；
+    新增 `StrokePath`（描边路径 = 内缩 1px）供各控件画描边；
+    `RoundRect` 的胶囊分支判定从 `d >= height` 改为"半径 == 短边一半"
+    （旧判定在 Region 与绘制尺寸差 1~2px 时会让两者走**不同分支** → 端头错位）。
+  - **新增 `KxPillLabel.cs`**：自绘圆角/胶囊色块标签（继承 Label）。
+    **为什么必须自绘**：原生 Label 的底色是**系统按矩形画的**，Region 只是把四角
+    "切掉"→ 切出来是"直线 + 一小段圆弧"，视觉上是**鼓包**而非圆角（用户实拍：
+    OK/NG 徽标端头像被挤过的胶囊）。
+  - **`KxPillApplier` 不再裁原生控件**（裁出来是假圆角）→ 宿主改用库内自绘控件。
+  - **`KxPillComboBox` 改为「外壳 Panel + 内嵌隐藏 ComboBox」**：外壳自绘圆角底/描边/
+    文字/箭头；内嵌原生 ComboBox 缩到 1×1 藏在 (-10,-10)，**只承担数据与事件**
+    （Items/SelectedIndex/SelectedItem/SelectedIndexChanged/DropDownWidth 等全部转发）。
+    **为什么必须换外壳**：原生 ComboBox 的编辑区/箭头/焦点框全是系统绘制，
+    Region 裁不动、UserPaint 也盖不住（实测：系统 WM_PAINT 会覆盖自绘、
+    焦点框画在非客户区、控件高度被系统钳制）。
+  - **新增 `KxDropList.cs`**：自绘圆角下拉列表（ToolStripDropDown + 全自绘行）。
+    **沉淀来源**：HJVision `SubClass/DropDownRound.cs` 的配方通用化。
+    **为什么不用系统弹出列表**：它自带直角边框且**绘制时重设自己的 Region**
+    （四组方案实测全失败：立刻套/延迟套/摘边框/子类化 WM_PAINT——后者 WM_PAINT 根本不触发）。
+  - **`KxPillInputConverter` 套壳修正**：内层 TextBox 左右各内缩"半径+2"，
+    不再盖住外壳的端头圆角（实拍：输入框左侧缺一段弧）。
+  - **`KxCloseButton`**：抗锯齿光栅化矩形边界的半透明混合 → 关闭钮左侧 1px 白线；
+    改用 `SmoothingMode.None` 铺底（矩形本不需要抗锯齿），画完再切回 AA 画 ✕。
+- **`IrisVision/Utils/UiRound.cs`**：关闭钮**贴最右**（`bar.Width - 40`），
+  顶部右角的圆角由标题栏 Panel 的 `KxTopCornerRegion` **统一裁**
+  （关闭钮自己不要裁——1-bit 硬裁会把抗锯齿弧线切成锯齿噪点）。
+- **`IrisVision/Views/MainForm.Designer.cs`**：`lblOk`/`lblNg`/`lblTotal` → `KxPillLabel`；
+  `btnManualSerial`/`btnSettlePiece`/`btnSettings`/`btnAbout` → `KxPillButton`。
+- **`IrisVision/Views/MainForm.cs`**：**标题栏排布的宽度口径修正**——
+  旧代码按 `c is Button` / `c is ComboBox` 判断宽度，而库内自绘控件换了基类
+  （`KxPillComboBox` 已是 Panel 外壳）→ 宽度漏算 → **后续控件全叠上来**
+  （实拍：型号下拉框被"序列号:"标签盖住，看起来像"下拉框消失"）。
+  改为**统一按控件自身 Width 算**（AutoSize 的普通 Label 才用 PreferredWidth）。
+- **`.opencode/skills/irisvision-test/scripts/TestRunner.cs`**：更新 4 组过期断言
+  （Region 口径变化、"原生控件不裁"新口径），新增"Region 与绘制逐像素一致"断言。
+- **`.opencode/skills/irisvision-test/scripts/UiProbe.cs`**：下拉框断言改用
+  `KxPillComboBox` 类型（该控件已不再继承 `ComboBox`）。
+
+### 为什么这么改
+
+- **Region 是 1-bit 硬裁剪**：它与绘制边界差 1px 就会把抗锯齿描边切成锯齿；
+  差 2px 就会让胶囊端头错位（"只剩上半圆"）。离屏渲染四组对照（半径差1/半圆分支/
+  完全一致/尺寸内缩）实测：**只有完全一致**的那组端头是完整半圆、无锯齿、无残缺。
+- **描边不能画在路径中线上**：1px Pen 会有一半落在 Region 外 → 被切。
+  故描边改画在**内缩 1px 的路径**上（`StrokePath`），整条描边都在区内。
+  （曾试过"外路径 - 内路径"的环带，但 `AddPath + Alternate` 的掏空**依赖路径绕向**，
+  胶囊路径与圆角矩形路径绕向不同 → 环带可能整个为空、描边完全不可见。）
+- **纯色控件的圆角必须自绘**：Region 只能"切"，不能"画"。
+
+### 优化点 / 效果
+
+- **真实启动软件 + 逐页目检全部通过**（11 个弹窗 + 主界面，真实屏幕截图）：
+  关闭钮贴最右且无白线、胶囊端头圆润无锯齿、徽标是真胶囊（不再是鼓包）、
+  下拉框本体与弹出列表都是圆角、输入框端头完整、勾选框保持方框。
+- **回归全绿**：**1010 条用例** + 136 条 UI 交互 + 两轮进程冒烟，零失败。
+
+### 遗留与后续
+
+- `NumericUpDown`（端口/保留天数）仍是直角（边框系统绘制，需自绘整套数字框）。
+- `KxPillInput` 的 Placeholder 在部分场景不显示（TextBox 的 Paint 时机问题）。
+- 主界面其余按钮仍是原生 Button（直角矩形，非圆角）——如需统一圆角，
+  按同样方式换成 `KxPillButton` 即可（74 个按钮，改动机械但需逐个核对配色）。
+
+## V2.18.15-初版（2026-12-04）关闭按钮贴最右 + 下拉框全面圆角（外壳化改造）+ 关闭钮白色竖线修复
+
+> **背景**：V2.18.14 之后用户提了三个问题（均有实拍图）：
+> ① **弹窗的整个关闭按钮要放在最右边**（之前右侧留了 16px 空隙）；
+> ② **关闭按钮左侧有一条白色竖线**；
+> ③ **产品型号等下拉选项框左侧有残缺**，且"其他下拉框也要统一圆角"。
+>
+> **本次改动**：① 关闭钮贴到最右（靠"标题栏 Region 统一裁圆角"解决，不再留空隙）；
+> ② 关闭钮左侧白线修复（抗锯齿光栅化矩形边界的半透明混合）；
+> ③ **下拉框改"外壳自绘"**（Panel 外壳 + 内嵌隐藏原生 ComboBox），
+>    并新增**自绘圆角下拉列表**（KxDropList）——系统弹出列表的圆角在 Win32 层面**不可控**，
+>    四组方案实测全部失败（详见库内 KxDropList 类注释）。
+
+### 改动范围
+
+- **库 `Kaleidoscope.UI.WinForms`（V1.3.0）**：
+  - **新增 `KxDropList.cs`**：自绘圆角下拉列表（ToolStripDropDown + 自绘 Panel + 全自绘行）。
+    **沉淀来源**：HJVision `SubClass/DropDownRound.cs` 的配方（ToolStripDropDown + 圆角 Region
+    + 面板内缩 1px 描边）通用化，圆角路径统一走 `KxRoundPath`。
+  - **`KxPillComboBox.cs` 改为「外壳 Panel + 内嵌隐藏 ComboBox」**：
+    外壳自绘圆角底 + 描边 + 文字 + 箭头；内嵌原生 ComboBox 只承担**数据与事件**
+    （Items / SelectedIndex / SelectedItem / SelectedIndexChanged / DropDownWidth 等全部转发）。
+    **原因**：原生 ComboBox 的编辑区、下拉箭头、焦点框**全是系统绘制**的，
+    Region 裁不动、UserPaint 也盖不住（实测四条硬伤，见库内类注释）。
+  - **`KxRoundPath.cs` 定稿"Region 外扩 + 绘制内缩"口径**：
+    `OuterRegion`（裁剪区，外扩 1px）与 `InnerPath`（绘制路径，内缩 3px）**同源**，
+    保证 1px 描边完整落在裁剪区内侧 → 圆弧平滑、无断口、无深色块。
+    新增 `StandardInset=3` / `StandardOutset=1` 两个口径常量。
+  - **新增"全胶囊分支"**：`RoundRect` 在 `d >= height` 时改用**左右两个 180° 半圆弧**
+    （HJVision 坑 53 的通用修法：四段 90° 弧在 d==高 时轮廓自重叠，FillPath 退化成实心矩形）。
+  - **`KxCloseButton.cs`**：① 抗锯齿光栅化矩形边界的半透明混合 → 关闭钮左侧 1px 白线
+    （根因：GDI+ 在 SmoothingMode=AntiAlias 下 FillRectangle 会混合边界像素），
+    改用 `SmoothingMode.None` 铺底、画完再切回 AA 画 ✕；
+    ② `TopRightCornerRadius` 属性（顶部右角自绘圆角，宿主**不要**设——
+    实测那样会让抗锯齿弧线被 1-bit 硬裁出锯齿噪点，正确做法是由标题栏 Panel 统一裁）。
+  - **`KxPillDisplay` / `KxPillInput` / `KxPillPanel` / `KxPillButton` / `KxPillShell`**：
+    统一改用 `KxRoundPath.InnerPath` + `OuterRegion` 同一口径。
+- **`IrisVision/Utils/UiRound.cs`**：关闭钮改为**贴最右**（`bar.Width - 40`），
+  顶部右角的圆角由标题栏 Panel 的 `KxTopCornerRegion` 统一裁（关闭钮自己不裁）。
+- **`.opencode/skills/irisvision-test/scripts/TestRunner.cs`**：新增 3 条断言
+  （Region 与绘制路径**逐像素一致**、Region 尺寸口径、关闭钮不自裁），
+  修正 2 条过期断言（Region 内缩口径变化）。
+- **`.opencode/skills/irisvision-test/scripts/UiProbe.cs`**：下拉框断言改用
+  `KxPillComboBox` 类型（该控件已不再继承 `ComboBox`）。
+
+### 为什么这么改
+
+- **关闭钮贴最右 vs 圆角冲突**：关闭钮贴到最右会伸进窗体圆角裁掉的角里 → 露出窗体底色。
+  解法不是"留空隙"，而是让**标题栏 Panel 自己套"顶部两角圆"的 Region**，
+  它会把连同关闭钮超出圆角的部分一起裁掉 → 关闭钮真正贴最右、且无色块。
+- **关闭钮白线**：`FillRectangle` 在抗锯齿模式下会混合边界像素 → 左边缘 1px 半透明。
+  矩形本不需要抗锯齿，铺底用 `SmoothingMode.None` 即可（实测像素从 RGB(143,197,235) 变回纯品牌蓝）。
+- **下拉框残缺**：ComboBox 的系统绘制会**覆盖**自绘（像素图：rel=0/1 白、rel=2 才有我们的描边），
+  且系统焦点框画在非客户区（摘边框还要 `SWP_FRAMECHANGED` 刷新才消失）。
+  与其继续与系统绘制搏斗，不如**换外壳模式**（与 `KxPillInput` 同一套路，已验证成熟）。
+- **下拉列表圆角**：系统弹出列表是独立系统窗口，四组方案实测全部失败
+  （立刻套→被抹 / 延迟套→被抹 / 摘边框→被抹 / 子类化 WM_PAINT→**根本不触发**），
+  只有自绘列表能拿到干净圆角。
+
+### 优化点 / 效果
+
+- **11 个弹窗 + 主界面逐页实拍目检全部通过**（真实屏幕截图，TOPMOST 置顶 + CopyFromScreen）：
+  关闭钮贴最右 + 白色 ✕ + 悬停整块变红 + 无白线 + 右上角圆角干净；
+  所有下拉框（型号/SN 传往/CPU/结果发送/相机/扫码枪/占位符）均为圆角胶囊、描边连续；
+  下拉列表为自绘圆角、选中项蓝色高亮、文字灰度渲染清晰。
+- **回归全绿**：**1007 条用例**（新增 3 条）+ 136 条 UI 交互 + 两轮进程冒烟，零失败。
+- **沉淀**：圆角控件族新增 `KxDropList`（可独立复用于其它 WinForms 项目的圆角下拉列表）。
+
+### 遗留与后续
+
+- `NumericUpDown`（端口/保留天数）仍是直角（边框系统绘制，需自绘整套数字框）。
+- `KxPillInput` 的 Placeholder 在部分场景不显示（TextBox 的 Paint 时机问题）。
+- `KxPillComboBox` 的内层原生 ComboBox 为隐藏态，**宿主若需读 `InnerComboBox` 的原生属性**
+  （如 `SelectedText` 之外的少数成员）需走 `InnerComboBox` 属性。
+
+## V2.18.14（2026-12-04）弹窗右上角关闭按钮（悬停变红）+ 圆角形状自动分档（修勾选框缺角/点位格子成椭圆）
+
+> **背景**：V2.18.13 圆角化之后，现场实拍验收发现四个问题：
+> ① **弹窗右上角没有关闭按钮**（无边框弹窗去掉系统标题栏后就没法关了）；
+> ② **勾选框被裁成胶囊**——方形的勾选方框被 Region 裁掉四角，左上右下各缺一块；
+> ③ **窗口点位格子被裁成椭圆**——92×72 的格子卡片硬裁胶囊，短边两端各切一个大弧；
+> ④ **补标题栏后顶部内容被盖住**（WindowPointForm 的说明文字被横幅压掉一半）。
+>
+> **本次改动**：① 全部弹窗右上角加自绘关闭钮（✕ 两条对角线自绘，**悬停整块变红**）；
+> ② 勾选框/单选钮**一律不裁**；③ 圆角形状改**自动分档**（按宽高比 + 高度上限，
+> 宽扁条与大块卡片走圆角矩形、只有细长控件走胶囊）；④ 补标题栏时把顶部绝对定位
+> 内容整体下移一个标题栏高度。
+
+### 改动范围
+
+- **新增 `ThirdParty/kaleidoscope/Kaleidoscope.UI.WinForms/KxCloseButton.cs`**：
+  自绘关闭按钮。**继承 Label 而非 Button/Control**（三次实拍踩坑后的结论）：
+  Button 有系统焦点框/边框（自绘横幅上露灰边、焦点框画成白方块）；
+  Control 的自绘 OnPaint 在部分 Dock 场景下不被稳定调用。
+  ✕ 用**两条对角线自绘**而非 "✕" 字符——U+2715 在部分微软雅黑版本里**没有字形**
+  （实拍：右上角只剩一个白方块）。常态底色由 `NormalBackColor` 传入横幅实际色，
+  避免"右上角一块颜色略深的方块"。
+- **新增 `ThirdParty/kaleidoscope/Kaleidoscope.UI.WinForms/KxTopCornerRegion.cs`**：
+  给标题栏套"**顶部两角圆**"的 Region（底边直角）。原因：窗体 Region 圆角会把右上角
+  一起裁掉，而标题栏是**子控件**（独立 HWND），画到被裁的角上会露出窗体底色。
+- **库 `KxPillApplier`**：① `ShouldProcess` 去掉 CheckBox/RadioButton（方形控件裁不得）；
+  ② 排除所有库内自绘件（含 `KxCloseButton`，否则它被裁成胶囊 → 右上角白方块）；
+  ③ 新增 `KxPillShape.Auto` 档 + `AutoShapeRatio`(2.2) / `AutoMaxPillHeight`(44)：
+  **只有"高度 ≤44px 且长宽比 ≤2.2"的控件走胶囊，其余走圆角矩形**。
+- **库 `KxPillShape` 枚举**：新增 `Auto` 档。
+- **`IrisVision/Utils/UiRound.cs`**：① 新增 `FindDialogHeader`（横幅识别，**靠 Tag 标记
+  不靠底色**——`ApplyTheme` 会把 Panel 刷成 Surface 色，底色判据会失效）；
+  ② 新增 `EnsureCloseButton`（给已有横幅的弹窗补关闭钮）；③ 补标题栏时调用
+  `KxTopCornerRegion` 并 `ShiftTopContentDown`（顶部绝对定位内容下移）；
+  ④ `ApplyDialog` 改用 `Auto` 档；⑤ 关闭钮用 **Dock=None + 绝对定位**（距右 16px
+  > 圆角半径 14，避开圆角区；Dock 布局忽略 Margin）。
+- **`IrisVision/Utils/AppTheme.cs`**：品牌蓝横幅改用 **Tag 标记**识别（原判据是"当前底色
+  是不是品牌蓝"，换肤过程中底色已被改过 → 横幅被刷成浅色，品牌蓝丢失）；
+  新增"库内圆角控件族自绘外观一律不碰"的跳过规则。
+- **`.opencode/skills/irisvision-test/scripts/TestRunner.cs`**：㉖ 组扩充 **23 条**断言
+  （形状自动分档 / CheckBox 不裁 / 关闭钮存在·悬停变红·不被裁）。
+
+### 为什么这么改
+
+- **勾选框是方形，不能裁成胶囊**：Region 裁剪是按"控件尺寸"算圆弧，
+  方形勾选框（13×13 的方框）被裁后四角全缺。
+- **胶囊的视觉本质是"细长控件"**：92×72 的格子卡片虽然长宽比只有 1.28，
+  但它是**大块**不是细长条，硬裁胶囊就是椭圆。所以判据要**两条**：
+  高度上限（≤44px）+ 长宽比（≤2.2）。
+- **关闭钮必须自己铺底色**：自绘控件若不在 OnPaint 里铺底，WinForms 会用 BackColor
+  兜底，而 BackColor 可能被换肤刷成白色 → "白方块浮在蓝横幅上"。
+- **关闭钮要绝对定位**：Dock=Right 会把它贴到最右、正好落在窗体圆角裁掉的区域里；
+  Dock 布局还忽略 Margin。绝对定位才能精确避开圆角。
+
+### 优化点 / 效果
+
+- **9 个弹窗实拍验收全部达标**：标题栏完整（品牌蓝不被换肤洗掉）+ 右上角白色 ✕ +
+  悬停整块变红 + 勾选框方框正常 + 输入框胶囊 + 点位格子圆角矩形卡片。
+- **回归全绿**：**1006 条用例**（新增 23 条）+ 136 条 UI 交互 + 两轮进程冒烟，零失败。
+
+### 遗留与后续
+
+- `NumericUpDown`（端口/保留天数）仍是直角（边框系统绘制，WinForms 无"只留内容层"的办法）。
+- `KxPillInput` 的 Placeholder 在部分场景不显示（TextBox 的 Paint 时机问题），待后续修。
+
+## V2.18.13（2026-12-04）界面圆角/胶囊化 + 库按需分层（体积治理）
+
+> **背景**：① 用户反馈界面"太锐利不好看"——标题栏的按钮/输入框/计数徽标全是直角矩形，
+> 现场观感不现代；② 复核发布包体积时发现**约 3MB 是纯死重量**——`GxIAPINET.dll`(2.9MB)、
+> `Mv3dLpNet`、`MvCameraControl`、`NModbus.Serial` 全被打进发布包，而本工程
+> **一个厂商相机、一个 Modbus RTU 设备都没用**；它们是被"整个 Kaleidoscope.dll 被引用"连带拖进来的。
+>
+> **本次改动**：① 界面全面圆角化（按钮/输入框/下拉/计数徽标 → 胶囊，弹窗 → 圆角）；
+> ② 库按需拆成五层，宿主只引用真正用到的那几层，用不到的一律不进发布包；
+> ③ 圆角控件族沉淀进 `Kaleidoscope.UI.WinForms`（WinForms 侧），供其它 WinForms 项目直接复用。
+
+### 改动范围
+
+- **新增 `ThirdParty/kaleidoscope/Kaleidoscope.UI.WinForms`（V1.1.0）圆角控件族**：
+  - `KxRoundPath`——圆角/胶囊路径构建唯一事实源（胶囊半径恒 = 短边一半；
+    圆角半径钳到短边/2，超过就是椭圆不是圆角）；
+  - `KxPillButton` / `KxPillPanel` / `KxPillDisplay` / `KxPillComboBox`——自绘胶囊控件族
+    （按钮 / 色块徽标 / 只读展示框 / 下拉框）；
+  - `KxPillInput`——自绘胶囊输入框（外壳自绘 + 内嵌原生 TextBox）；
+  - `KxPillApplier`——批量圆角应用器（纯色控件裁 Region；系统边框控件跳过）；
+  - `KxPillInputConverter`——运行时给原生 TextBox **套壳**（保持原控件在树上，
+    事件/数据绑定/焦点/密码/Tab 顺序全部不变）；
+  - `KxRoundForm`——圆角弹窗基类（无边框 + Region 圆角 + 自绘标题栏 + 三系统钮）；
+  - `KxThemeTokens` 增补胶囊控件族语义键（按钮三态 / 输入框描边 / 只读底）。
+- **新增 `IrisVision/Utils/UiRound.cs`**：本工程圆角口径统一入口
+  （`ApplyTitleBar` / `ApplyDialog` / `MakeFormRound` / `EnsureRoundDialogHeader`），
+  宿主代码不直接调库，杜绝"各窗体各写一套"。
+- **`IrisVision/Views/MainForm.Designer.cs`**：`lblSerial` 由 Label 换成库内 `KxPillDisplay`
+  （Label 的 FixedSingle 系统边框裁不圆）；`cmbModel` 换成库内 `KxPillComboBox`
+  （ComboBox 的系统箭头裁不圆）。
+- **五个弹窗的 ComboBox 换 `KxPillComboBox`**（字段名不变，业务代码零改动）：
+  `DeveloperModeForm` / `DirTreeEditForm` / `S7RelayConfigForm` / `SettingsForm` / `WindowPointForm`。
+- **十一个弹窗圆角化**：`LoginForm` / `SerialInputForm` / `ScannerFailForm` / `ModelIndexEditForm` /
+  `ActivationForm` / `S7RelayConfigForm` / `DirTreeEditForm` / `SettingsForm` / `WindowPointForm` /
+  `DeveloperModeForm` / `ReportForm`（构造末尾统一调 `UiRound.MakeFormRound(this)`）。
+- **库按需分层（拆库，源码只有一份）**——新增四个工程，全部用
+  `<Compile Include="..\Kaleidoscope\...">` **链接**主库目录的同一份 .cs（不是复制）：
+  - `Kaleidoscope.Core`（Utils + Threading + Models，70KB）；
+  - `Kaleidoscope.Stores`（SQLite 写入底座，15KB）；
+  - `Kaleidoscope.Security`（ECDsa 授权，28KB）；
+  - `Kaleidoscope.Hsl`（HSL 商业授权注册，8KB）；
+  - `Kaleidoscope.Comms`（通讯层，343KB）/ `Kaleidoscope.Cameras`（厂商相机 SDK，38KB）
+    —— **IrisVision 不引用**。
+  - 原 `Kaleidoscope.csproj` **保留**（老宿主引用它不受影响；两边编译同一份源文件，不会漂移）。
+- **`IrisVision/IrisVision.csproj`**：库引用从整个 `Kaleidoscope.dll` 改为按需引
+  `Core + Stores + Security + Hsl` 四层；新增 `Kaleidoscope.UI.WinForms` 的 ProjectReference。
+- **`IrisVision/build-obfuscated.ps1`**：补齐/打包四层库产物 + `Kaleidoscope.UI.WinForms.dll`；
+  包内清单同步更新（不再含厂商相机 SDK 与 Modbus RTU）。
+- **`IrisVision/tools/Check-ObfuscatedIl.ps1`**：区分"依赖缺失"（`FileNotFoundException`，
+  是拷贝漏了 dll 的**环境问题**，不计入 BAD_METHODS）与"IL 损坏"
+  （`InvalidProgramException`，真·事故，必须阻塞发布）——修掉误报阻塞发布的问题。
+- **`.opencode/skills/irisvision-test/scripts/`**：`tests.ps1` / `uitests.ps1` 的引用列表
+  随拆库更新；`TestRunner.cs` 新增 ㉖ 组（圆角路径 / 应用器 / 输入框套壳 三块）。
+
+### 为什么这么改
+
+- **圆角不是审美偏好，是"信息层级"**：直角矩形让人把每个控件都当成"独立方块"，
+  胶囊形把同类的按钮/徽标归成一组，界面读起来更轻。现场用户明确反馈"太锐利不好看"。
+- **输入框必须自绘，不能靠 Region 裁**：PoC 实测（2026-12-03）证明
+  TextBox 的 FixedSingle 边框、ComboBox 的下拉箭头都是**系统绘制**的，
+  Region 只裁控件自身的绘制区域，**裁不动它们**——裁完会留下半截直角的残线，
+  比不裁更难看。所以这两类必须换自绘控件。
+- **弹窗必须无边框 + 自绘标题栏**：PoC 实测证明给 FixedDialog 弹窗套 Region
+  会把**系统标题栏一起裁掉**（标题栏整条消失）。要圆角只能 FormBorderStyle=None
+  + 自绘标题栏；无标题栏的弹窗用 `EnsureRoundDialogHeader` 自动补一条。
+- **补标题栏必须"无损增高"**：去掉系统边框后窗体高度会缩一个标题栏的高度，
+  再插入 32px 标题栏会把客户区压矮，AutoScroll 容器内容溢出，
+  圆角 Region 一裁就"内容被切掉一块"（SettingsForm 实拍坐实）。
+  故 `EnsureRoundDialogHeader` 先把窗体高度补回去，保证客户区尺寸与改造前一致。
+- **大容器不能裁圆角**：`ApplyDialog` 误裁了 `pnlScroll`（铺满弹窗的 Panel），
+  裁成胶囊后整窗被一个巨大圆弧切开、内容被切——**布局容器一律不裁**，
+  这是 `KxPillApplier.ShouldProcess` 的硬规则。
+- **套壳而不是换控件**：换控件会让宿主代码里 `txtUser.TextChanged += ...` 这类
+  引用全部脱钩（C# 不允许"读取事件再转发"，CS0079），TextBox 的 DataBindings
+  也会失效（用户输入静默丢配置）。套壳方案让**原控件原地保留**，只去掉它的系统边框
+  并在下面垫一层自绘外壳——外观圆角了，行为一点没变（已用 10 条断言锁死）。
+- **拆库是"用不到就不打包"的正解**：单 dll 内无论怎么裁剪，宿主都得整个引用，
+  第三方 dll 也会被连带复制。拆成独立工程后，宿主只引自己用得到的层，
+  用不到的第三方 dll **一个字节都不进发布包**。
+
+### 优化点 / 效果
+
+- **发布包 13.5MB → 10.36MB（省约 3.1MB）**：`GxIAPINET`(2.9MB) / `Mv3dLpNet` /
+  `MvCameraControl` / `NModbus.Serial` 不再进包（实测确认）。
+  仍保留 `HslCommunication.dll`(4.8MB)——它是 S7-300/MES 中转的业务必需（HSL 商业库）。
+- **圆角控件族可跨项目复用**：其它 WinForms 项目引 `Kaleidoscope.UI.WinForms` 即可用同一套
+  胶囊按钮/输入框/圆角弹窗，视觉口径与 WPF 侧 `KxCapsuleBorder` 对齐。
+- **回归全绿**：**983 条用例**（新增 20 条圆角断言）+ 136 条 UI 交互 + 两轮进程冒烟，
+  零失败；混淆发布链实测跑通（`ILCHECK-OK BAD_METHODS=0` + 冒烟 + 打包 zip）。
+
+### 遗留与后续
+
+- `NumericUpDown`（端口/保留天数等）仍是直角——其边框同样是系统绘制，
+  WinForms 没有"只留内容层"的办法，要彻底圆角需自绘整套数字框（库侧后续可补）。
+- `HslCommunication.dll` 4.8MB 是业务必需；如需再瘦身，只能做"按需加载/延迟加载"
+  （现场无 S7 中转的机器可不解压），属深度优化，未在本版实施。
+- 库内 `Kaleidoscope.Comms` / `Kaleidoscope.Cameras` 两个新工程目前**无宿主消费**
+  （IrisVision 不需要）；待其它宿主迁移时验证，等同"有了真实宿主再扩面"的下沉纪律。
+
 ## V2.18.12（2026-12-03）【结算本件】改为标题栏常驻按钮，取消全部弹窗（现场高频测试操作）
 
 > **背景**：现场测试经常不会拍完所有点位——只测几个点位就要把结果传给 MES，所以【结算本件】

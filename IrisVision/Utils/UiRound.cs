@@ -1,0 +1,577 @@
+// =========================================================================
+// UiRound：IrisVision 圆角/胶囊外观统一入口（V2.18.13 新增）
+//
+// 【干什么】把"界面圆角化"收敛到本文件一处，宿主代码不直接调库的 KxPillApplier：
+//   ① ApplyTitleBar：主界面标题栏红框控件（按钮/下拉/序列号框/OK-NG 徽标）胶囊化；
+//   ② ApplyDialog(Form)：弹窗圆角 + 内容区控件胶囊化；
+//   ③ RefreshAfterTheme：换肤后重刷（圆角 Region 需按新尺寸重建）。
+//
+// 【为什么要有这层封装（不直接用库）】
+//   · 库控件族是"通用件"，本工程的圆角口径（哪些控件胶囊、哪些圆角、
+//     半径多少）是**现场视觉约定**，属工程层知识——各窗体自己写一遍必然漂移；
+//   · 弹窗圆角要求 FormBorderStyle=None + 自绘标题栏（PoC 实测：
+//     FixedDialog 套 Region 会把系统标题栏裁掉），这是**工程级改造决策**，
+//     不是库能替宿主决定的；
+//   · 换肤重刷时圆角要重建（Region 是按尺寸建的），需要一个统一触发点。
+//
+// 【实测结论（2026-12-03，PoC 截图坐实，勿推翻）】
+//   ① 原生 Button/Label + Region 裁剪 = **完美胶囊**（系统把整块矩形铺满，
+//      裁完四角是父底色、无黑角残影）——**这是主力方案**；
+//   ② 自绘控件（库内 KxPillButton/KxPillPanel/KxPillInput）必须**自带
+//      Region 裁剪**，否则四角外是"空洞"，会露出底层色块（黑角）；
+//   ③ TextBox 的 FixedSingle 边框、ComboBox 的下拉箭头是**系统绘制**的，
+//      Region 裁不动 → 这两类必须换成库的自绘控件（KxPillInput）；
+//   ④ FixedDialog 弹窗套 Region 会**裁掉系统标题栏** → 弹窗圆角必须
+//      FormBorderStyle=None + 自绘标题栏。
+//
+// 【线程】UI 线程调用（Region 是 GDI 句柄）。
+// =========================================================================
+
+using System;
+using System.Drawing;
+using System.Windows.Forms;
+using Kaleidoscope.UI.WinForms;
+
+namespace IrisVision.Utils
+{    /// <summary>
+    /// IrisVision 界面圆角/胶囊统一入口（V2.18.13）。
+    /// <para>口径来源：库 Kaleidoscope.UI.WinForms V1.1.0 圆角控件族 +
+    /// 本工程 2026-12-03 的 PoC 实测结论（见类注释"实测结论"）。</para>
+    /// </summary>
+    public static class UiRound
+    {
+        /// <summary>
+        /// 弹窗自绘标题栏的**识别标记**（V2.18.13）。
+        /// <para><b>为什么用 Tag 而不是"看底色是不是蓝色"</b>：弹窗的
+        /// <c>ApplyTheme()</c> 会调 <c>AppTheme.ApplyTo(this)</c> 递归上色，
+        /// 它会把所有 Panel 刷成 Surface 色（白/深灰）——<b>蓝色横幅会被刷掉</b>
+        /// （LoginForm 实拍：找横幅靠底色判断，结果 ApplyTheme 先把底色改了，
+        /// 导致关闭钮压根没被加上去，右上角空白）。
+        /// 所以"哪些 Panel 是标题栏"必须用<b>显式标记</b>，不能靠外观推断。</para>
+        /// </summary>
+        public const string HeaderTag = "IrisDialogHeader";
+
+        // ────────────── 拖动窗体用的 Win32（无边框窗体没有系统标题栏）──────────────
+        // 【混淆兼容】显式写 EntryPoint：混淆器会重命名本类的方法名，
+        // P/Invoke 默认按方法名找导出函数会"找不到入口点"直接抛 DllNotFoundException。
+        private const int WM_NCLBUTTONDOWN = 0xA1;
+        private const int HTCAPTION = 0x02;
+
+        [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "ReleaseCapture")]
+        private static extern bool ReleaseCapture();
+
+        [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "SendMessage")]
+        private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+        /// <summary>圆角矩形半径（px）——用于"不是胶囊、但要有圆角"的场合。</summary>
+        public const int CornerRadius = 8;
+
+        /// <summary>弹窗圆角半径（px）——与库 KxRoundForm 缺省一致。</summary>
+        public const int DialogCornerRadius = 14;
+
+        /// <summary>
+        /// 主界面标题栏胶囊化（V2.18.13）。
+        /// <para>处理范围（对应用户需求截图里的红框）：
+        /// ① 四个蓝色按钮（人工补录 / 结算本件 / 系统设置 / 选项）→ 胶囊；
+        /// ② 产品型号下拉（ComboBox）→ 圆角矩形（系统箭头裁不圆，只能裁外形）；
+        /// ③ 序列号显示框（Label + FixedSingle 边框）→ 圆角矩形；
+        /// ④ OK / NG 计数徽标 → 胶囊（现场 OK=绿、NG=红，色块更醒目）。</para>
+        /// </summary>
+        /// <param name="titleBar">标题栏容器（通常是 pnlTitleBar）。</param>
+        /// <param name="buttons">要胶囊化的按钮集合。</param>
+        /// <param name="badges">要胶囊化的色块标签（OK/NG 计数）。</param>
+        /// <param name="combo">要圆角化的下拉框（系统箭头裁不圆，只裁外形）。</param>
+        /// <param name="serialBox">要圆角化的序列号显示框（Label 形态）。</param>
+        public static void ApplyTitleBar(Control titleBar,
+                                         Control[] buttons,
+                                         Control[] badges,
+                                         Control combo,
+                                         Control serialBox)
+        {
+            if (titleBar == null) return;
+
+            // ① 按钮 → 胶囊（原生 Button + Region，系统铺满矩形，裁完无黑角）。
+            if (buttons != null)
+            {
+                foreach (var b in buttons)
+                {
+                    if (b == null) continue;
+                    KxPillApplier.ApplyToControl(b, KxPillApplierOptions.CapsuleDefault);
+                }
+            }
+
+            // ② OK/NG 徽标 → 胶囊（纯色 Label，裁完四角是标题栏底色）。
+            if (badges != null)
+            {
+                foreach (var lbl in badges)
+                {
+                    if (lbl == null) continue;
+                    KxPillApplier.ApplyToControl(lbl, KxPillApplierOptions.CapsuleDefault);
+                }
+            }
+
+            // ③ 下拉框 → 圆角矩形（不是胶囊：胶囊的半圆端头会显得太"鼓"）。
+            //    ⚠️ 主界面的 cmbModel 已是库内自绘 KxPillComboBox（自绘外壳+自绘箭头，
+            //    圆角自带），不能再套 Region（会把它自绘的抗锯齿边缘硬裁掉）。
+            //    这里只处理"仍是原生 ComboBox"的下拉框——那些只能裁外形，
+            //    箭头仍是直角（WinForms 固有限制，PoC 实测）。
+            if (combo != null && !(combo is Kaleidoscope.UI.WinForms.KxPillComboBox))
+            {
+                KxPillApplier.ApplyToControl(combo, KxPillApplierOptions.RoundedDefault);
+            }
+
+            // ④ 序列号框 → 圆角矩形（若是库内自绘 KxPillDisplay 则自带圆角，不重复裁）。
+            if (serialBox != null && !(serialBox is Kaleidoscope.UI.WinForms.KxPillDisplay))
+            {
+                KxPillApplier.ApplyToControl(serialBox, KxPillApplierOptions.RoundedDefault);
+            }
+        }
+
+        /// <summary>
+        /// 弹窗内容区控件胶囊化（V2.18.13）。
+        /// <para>对窗体内所有 Button（主/次按钮）套胶囊；Label 色块套胶囊；
+        /// Panel/GroupBox 不裁（它们是布局容器，裁了会在子控件间露出底色，
+        /// 大容器裁成胶囊还会把窗体切出一个大圆弧——SettingsForm 实拍踩过）。</para>
+        /// <para><b>输入框</b>：原生 TextBox 的系统边框裁不圆（PoC 实测），
+        /// 故走"套壳"方案——给 TextBox 套一个自绘圆角外壳、把它的系统边框去掉。
+        /// 原控件原地保留，<b>事件/绑定/焦点行为一点不变</b>。</para>
+        /// </summary>
+        /// <param name="form">弹窗窗体（其控件树会被遍历）。</param>
+        public static void ApplyDialog(Form form)
+        {
+            if (form == null || form.IsDisposed) return;
+            KxPillApplier.Apply(form, new KxPillApplierOptions
+            {
+                // 【Auto 档】按宽高比自动分档：接近方形/短扁条的（按钮、徽标）→ 胶囊；
+                // 宽远大于高的（点位格子卡片、长条）→ 圆角矩形。
+                // 硬裁胶囊会把宽扁控件裁成"椭圆"（WindowPointForm 实拍踩过）。
+                Shape = KxPillShape.Auto,
+                WatchResize = true,
+                // 系统绘制边框的输入控件一律跳过（裁不圆，裁了更难看）。
+                SkipSystemBorderedInputs = true,
+            });
+            // 输入框套壳（TextBox 的系统边框裁不掉，改用自绘外壳）。
+            KxPillInputConverter.ApplyAll(form, KxPillShape.Capsule);
+        }
+
+        /// <summary>
+        /// 换肤后重刷圆角（V2.18.13）。
+        /// <para>Region 是按控件尺寸建的，尺寸/主题变化后要重建，
+        /// 否则会出现"拉大后圆角没了"或"换了主题后形状不一致"。</para>
+        /// </summary>
+        /// <param name="root">根控件（窗体或面板）。</param>
+        public static void RefreshAfterTheme(Control root)
+        {
+            if (root == null || root.IsDisposed) return;
+            KxPillApplier.Apply(root, new KxPillApplierOptions
+            {
+                Shape = KxPillShape.Capsule,
+                WatchResize = true,
+                SkipSystemBorderedInputs = true,
+            });
+        }
+
+        /// <summary>
+        /// 弹窗圆角化（V2.18.13）：把窗体边框改为 None 并套圆角 Region。
+        /// <para><b>注意</b>：改 FormBorderStyle=None 会<b>连系统标题栏一起去掉</b>，
+        /// 所以必须在去掉边框的同时补一个自绘标题栏，否则弹窗没有标题、
+        /// 也没有关闭按钮——这是本工程各弹窗统一弹出的"标题栏面板"职责。
+        /// 本方法只负责"圆角 + 去掉系统边框"，标题栏由调用方补。</para>
+        /// <para><b>关键：Region 必须按"最终尺寸"建</b>。构造时 form.Width/Height
+        /// 可能还是设计器值（Show 时 WinForms 才按 ClientSize + 边框算最终尺寸），
+        /// 早建 Region 会导致"圆角裁剪位置对不上"，实测表现为窗体内容被切掉一块
+        /// （SettingsForm 实拍坐实）。所以这里在 <see cref="Form.Shown"/> 时
+        /// 用最终尺寸重建一次，并在 Resize 时跟随。</para>
+        /// </summary>
+        /// <param name="form">目标窗体。</param>
+        /// <param name="radius">圆角半径（px）。</param>
+        public static void MakeDialogRound(Form form, int radius = DialogCornerRadius)
+        {
+            if (form == null || form.IsDisposed) return;
+            try
+            {
+                form.FormBorderStyle = FormBorderStyle.None;
+
+                // 按最终尺寸重建 Region 的动作（可重复调用，幂等）。
+                Action rebuild = () =>
+                {
+                    var f2 = form;
+                    if (f2 == null || f2.IsDisposed) return;
+                    try
+                    {
+                        using (var path = KxRoundPath.RoundRect(f2.Width, f2.Height, radius))
+                        {
+                            Region old = null;
+                            try { old = f2.Region; } catch { }
+                            f2.Region = new Region(path);
+                            try { if (old != null) old.Dispose(); } catch { }
+                        }
+                    }
+                    catch { }
+                };
+
+                rebuild();
+                // Shown：尺寸最终确定后再建一次（这是"内容被切"的关键修复点）。
+                form.Shown += (s, e) => rebuild();
+                // Resize：拖动/缩放后跟随。
+                form.Resize += (s, e) => rebuild();
+            }
+            catch { /* 圆角失败只影响四角弧，不拦弹窗使用 */ }
+        }
+
+        /// <summary>
+        /// 给"没有自绘标题栏"的弹窗补一条自绘标题栏（V2.18.13 圆角化的前提）。
+        /// <para><b>为什么必须有</b>：WinForms 的 FixedDialog/Sizable 弹窗用的是
+        /// **系统标题栏**（画在非客户区），套 Region 裁圆角会把系统标题栏
+        /// **一起裁掉**（PoC 实测坐实：标题栏整条消失）。所以要圆角的弹窗
+        /// 必须：FormBorderStyle=None + 自绘标题栏（含关闭按钮）。</para>
+        /// <para><b>关键：必须同步把窗体增高</b>（本方法的"无损增高"）。
+        /// 去掉系统边框后，窗体高度会从"客户区+系统标题栏+边框"缩到"客户区"，
+        /// 此时再插入 32px 标题栏（Dock=Top）会把**客户区压矮 32px**——
+        /// 里面的 AutoScroll 容器（内容按原高度设计）就会溢出，
+        /// 圆角 Region 一裁，表现为"窗体内容被切掉一块"（SettingsForm 实拍坐实）。
+        /// 所以本方法在加标题栏前先把窗体 <b>Height 加上标题栏高度</b>，
+        /// 保证客户区高度与改造前一致，内容一像素都不动。</para>
+        /// <para>标题栏内容：左标题（取窗体 Text）+ 右上角关闭钮（悬停变红）+ 可拖动窗体。</para>
+        /// <para><b>已有 pnlHeader 的弹窗不要调本方法</b>（LoginForm 等）——
+        /// 它们本来就有横幅标题栏，只需调 <see cref="MakeDialogRound"/>。</para>
+        /// </summary>
+        /// <param name="form">目标窗体（会被改成 FormBorderStyle=None 并按需增高）。</param>
+        /// <param name="title">标题文字；null = 取 form.Text。</param>
+        /// <param name="barHeight">标题栏高（px，默认 32，与工程既有横幅接近）。</param>
+        /// <returns>
+        /// 标题栏面板：
+        /// · **null** = 本窗**已有**自绘横幅（本次没新建，跳过补标题栏）；
+        /// · **非 null** = 本次新建的标题栏（已自带关闭钮）。
+        /// 失败返回 null（调用方按"没有横幅"处理即可）。
+        /// </returns>
+        public static Panel EnsureRoundDialogHeader(Form form, string title = null, int barHeight = 32)
+        {
+            if (form == null || form.IsDisposed) return null;
+            try
+            {
+                // 已有自绘标题栏就不重复加。
+                // 【识别方式】优先看 Tag 标记（可靠）；回退看"蓝色横幅"（老代码兼容），
+                // 但**不能只靠底色**——ApplyTheme 会把横幅底色刷成 Surface 色。
+                if (FindDialogHeader(form) != null) return null;
+
+                string text = string.IsNullOrEmpty(title) ? form.Text : title;
+
+                // 【无损增高】去系统边框前先记住客户区尺寸：
+                // 改造前窗体高度 = 客户区 + 系统标题栏 + 边框；
+                // 去掉边框后若不补高度，插入 32px 标题栏会把客户区压矮 32px，
+                // AutoScroll 容器内容溢出 → 圆角 Region 一裁就"内容被切掉一块"
+                // （SettingsForm 实拍坐实过这个坑）。
+                // 口径：客户区高度保持不变，窗体总高 = 客户区高 + 标题栏高。
+                int originalClientH = form.ClientSize.Height;
+                int originalClientW = form.ClientSize.Width;
+
+                form.FormBorderStyle = FormBorderStyle.None;
+                // 去边框后把客户区恢复到原尺寸（WinForms 可能已按 ClientSize 重算过）。
+                form.ClientSize = new Size(originalClientW, originalClientH);
+                // 窗体整体增高一个标题栏的高度（补偿去掉的系统标题栏+边框）。
+                form.Height = originalClientH + barHeight;
+
+                var bar = new Panel
+                {
+                    Dock = DockStyle.Top,
+                    Height = barHeight,
+                    BackColor = Color.FromArgb(52, 152, 219),
+                };
+
+                var lbl = new Label
+                {
+                    Text = text,
+                    Dock = DockStyle.Fill,
+                    ForeColor = Color.White,
+                    Font = new Font("微软雅黑", 10F, FontStyle.Bold),
+                    TextAlign = ContentAlignment.MiddleLeft,
+                    Padding = new Padding(12, 0, 40, 0),
+                };
+
+                var btnClose = new Kaleidoscope.UI.WinForms.KxCloseButton
+                {
+                    // 常态底色 = 横幅的实际底色（不传则用默认品牌蓝，可能与横幅有色差 →
+                    // 右上角出现一块颜色略深的方块，实拍坐过）。
+                    NormalBackColor = bar.BackColor,
+                    // 【整个关闭按钮贴在最右边（V2.18.15 用户要求）】
+                    // 【为什么以前要留 16px 边距】旧做法是"距右 16px"，因为窗体
+                    // 右上角被圆角裁掉了，关闭钮贴到最右会伸进裁掉的角里 →
+                    // 露出窗体底色（实拍踩过：右上角一块颜色不对的方块）。
+                    // 【现在的解法】标题栏 Panel 自己套"顶部两角圆"Region
+                    // （KxTopCornerRegion，��面已调），它会把**连同关闭钮**
+                    // 超出圆角的那部分一起裁掉 → 关闭钮能真正贴到最右，
+                    // 且圆角之外是"空洞"（透出窗体已裁好的角），没有色块。
+                    // ⚠️ **关闭钮自己不要再套圆角 Region**——实测那样会让
+                    // 抗锯齿弧线被 1-bit 硬裁出锯齿噪点（对比实验 V1 vs V2 坐实：
+                    // V2=靠标题栏裁=弧线平滑无杂点，V1=钮自裁=右上角一列灰点）。
+                    // 【为什么用 Dock=None + 绝对定位，而不是 Dock=Right】
+                    // Dock=Right 会把关闭钮贴到最右、正好落在**窗体圆角**裁掉的那一块里；
+                    // Dock 布局还忽略 Margin（实测内缩 16px 无效）。
+                    // 绝对定位可精确控制：距右 0px（真正贴最右）。
+                    Dock = DockStyle.None,
+                    Size = new Size(40, barHeight),
+                    Location = new Point(Math.Max(0, bar.Width - 40), 0),
+                    Anchor = AnchorStyles.Top | AnchorStyles.Right,
+                };
+                btnClose.Click += (s, e) => { try { form.Close(); } catch { } };
+
+                bar.Controls.Add(lbl);
+                bar.Controls.Add(btnClose);
+                // 【Z 序红线】关闭钮必须索引**最小**（最上层）。
+                // 实测：Label(Dock=Fill) 索引 0、关闭钮索引 1 时，
+                // Fill 的 Label 铺满整条横幅，把关闭钮**盖住**（画面上只有一条蓝带，
+                // 关闭钮完全看不见——实拍坐实）。把关闭钮挪到索引 0 即置顶。
+                bar.Controls.SetChildIndex(btnClose, 0);
+
+                // 标题栏空白处拖动窗体（无边框窗体没有系统标题栏，必须自己实现）。
+                bar.MouseDown += (s, e) =>
+                {
+                    if (e.Button != MouseButtons.Left) return;
+                    if (e.X > bar.Width - 40) return;   // 关闭钮区域不触发拖动
+                    try
+                    {
+                        ReleaseCapture();
+                        SendMessage(form.Handle, WM_NCLBUTTONDOWN, new IntPtr(HTCAPTION), IntPtr.Zero);
+                    }
+                    catch { }
+                };
+
+                // 【标题栏自己也要圆角】窗体 Region 圆角会把**右上角**一起裁掉，
+                // 而标题栏是**子控件**（独立 HWND），它画到被裁掉的角上时会
+                // 露出窗体底色（淡蓝白）→ 右上角出现一块颜色不对的方块
+                // （实拍踩过：白方块 + 白 ✕ 盖住关闭钮）。
+                // 解法：给标题栏单独套一个"**顶部两角圆**"的 Region——
+                // 顶部两角与窗体圆角同半径，底边保持直角（与内容区无缝相接）。
+                Kaleidoscope.UI.WinForms.KxTopCornerRegion.Apply(bar, 14);
+
+                // 【Dock 布局插入顺序红线】WinForms 按 Controls 集合**索引从大到小**依次扣减边：
+                // 索引大的先处理（先扣边）。所以"后加的"控件反而先扣边——
+                // 标题栏要占顶部，必须让 pnlScroll(Dock=Fill) 与 pnlBottom(Dock=Bottom)
+                // **先**处理（它们索引更小），标题栏**后**处理（索引最大）。
+                // 正确做法：把标题栏 Add 到 Controls 末尾（索引最大），
+                // 且**不要**再 BringToFront（那会把索引提到 0，反而让它最后处理、
+                // 顶部不被扣掉，内容被切——SettingsForm 实拍坐实过这个坑）。
+                form.Controls.Add(bar);
+                // 标记为"这是弹窗标题栏"（供后续识别与补关闭钮用）。
+                bar.Tag = HeaderTag;
+
+                // 【内容整体下移一个标题栏高度】——补标题栏把顶部 32px 占了，
+                // 原本顶部就有绝对定位内容的窗（WindowPointForm 的 lblHint 在 Y=14）
+                // 会被标题栏**盖住**（文字被切一半，实拍坐实）。
+                // 这里把"顶部区域（y < 标题栏高）的绝对定位控件"整体下移，
+                // 保证它们落到标题栏下方、不被遮挡。
+                ShiftTopContentDown(form, barHeight);
+
+                return bar;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+        /// <summary>
+        /// 补标题栏后，把"原本贴在窗体顶部"的绝对定位控件整体下移一个标题栏高度。
+        /// <para><b>为什么需要</b>：补的标题栏是 Dock=Top，会占掉顶部 32px。
+        /// 而不少弹窗的顶部内容是**绝对定位**的（WindowPointForm 的 lblHint 在
+        /// Y=14），补完标题栏后它就落在标题栏**底下** → 被盖住、文字被切一半
+        /// （实拍坐实）。</para>
+        /// <para><b>处理范围</b>：只挪"Dock=None 且顶边在标题栏高度以内"的控件；
+        /// Dock=Fill/Top/Bottom 的容器自己会参与 Dock 布局，不用管。</para>
+        /// </summary>
+        /// <param name="form">目标窗体。</param>
+        /// <param name="barHeight">标题栏高度（px）。</param>
+        private static void ShiftTopContentDown(Form form, int barHeight)
+        {
+            if (form == null || form.IsDisposed || barHeight <= 0) return;
+            try
+            {
+                foreach (Control c in form.Controls)
+                {
+                    if (c.Dock != DockStyle.None) continue;      // Dock 容器自己会布局
+                    if (c.Top >= barHeight) continue;            // 本来就不在顶部区域
+                    c.Top += barHeight;                          // 下移，避开标题栏
+                }
+            }
+            catch { /* 下移失败只是内容被标题栏压住一点，不拦弹窗使用 */ }
+        }
+
+        /// <summary>
+        /// 找出弹窗的自绘标题栏（顶部 Dock 的横幅面板）。
+        /// <para><b>识别优先级</b>：① Tag 标记（<see cref="HeaderTag"/>，最可靠）；
+        /// ② 顶部 Dock + 高度合适（24~80px）的面板；
+        /// ③ 蓝色横幅（仅作补充）。</para>
+        /// <para><b>为什么不能只靠底色</b>：<c>ApplyTheme()</c> 会调
+        /// <c>AppTheme.ApplyTo(this)</c> 递归上色，把所有 Panel 刷成 Surface 色
+        /// （白/深灰）——蓝色横幅会被刷掉，靠底色判断就找不到横幅了
+        /// （LoginForm 实拍踩过：结果关闭钮压根没被加上去）。</para>
+        /// <para><b>为什么判据②也要</b>：TabControl 之类的容器也可能是顶部 Dock，
+        /// 但高度远大于 80px（对话框标题栏只有 32~56px），按高度即可区分。</para>
+        /// </summary>
+        /// <param name="form">弹窗窗体。</param>
+        /// <returns>标题栏面板；找不到返回 null。</returns>
+        public static Panel FindDialogHeader(Form form)
+        {
+            if (form == null || form.IsDisposed) return null;
+            try
+            {
+                Panel fallback = null;
+                Panel byHeight = null;
+                foreach (Control c in form.Controls)
+                {
+                    var p = c as Panel;
+                    if (p == null) continue;
+                    if (p.Dock != DockStyle.Top) continue;
+                    if (p.Height < 24 || p.Height > 80) continue;
+                    // ① Tag 标记（首选）
+                    if (p.Tag is string tag && tag.Contains(HeaderTag)) return p;
+                    // ② 顶部 Dock + 高度合适
+                    if (byHeight == null) byHeight = p;
+                    // ③ 蓝色横幅（补充）
+                    if (fallback == null
+                        && p.BackColor.ToArgb() == Color.FromArgb(52, 152, 219).ToArgb())
+                        fallback = p;
+                }
+                return byHeight ?? fallback;
+            }
+            catch { return null; }
+        }
+
+        /// <summary>
+        /// 给弹窗的**已有横幅标题栏**补一个右上角关闭按钮（V2.18.13）。
+        /// <para><b>为什么单独一个方法</b>：本工程 6 个弹窗（LoginForm / SerialInputForm /
+        /// ScannerFailForm / ModelIndexEditForm / ActivationForm / S7RelayConfigForm）
+        /// 自带蓝色横幅标题栏（pnlHeader），它们**不**走
+        /// <see cref="EnsureRoundDialogHeader"/>（那方法只给没横幅的弹窗补一条），
+        /// 所以关闭按钮要单独往已有横幅上加。</para>
+        /// <para><b>样式</b>：自绘 <c>KxCloseButton</c>（✕ 字符，默认透明底），
+        /// **鼠标悬停时整块变红**（Windows 惯例，一眼可知"这扇窗要关掉"）。
+        /// 不用原生 Button：它的系统边框裁不掉，在自绘横幅上会露一圈系统灰边。</para>
+        /// <para><b>幂等</b>：横幅里已有 KxCloseButton 则跳过（重复调用不叠加）。</para>
+        /// </summary>
+        /// <param name="form">弹窗窗体（点关闭钮时 Close 它）。</param>
+        /// <param name="header">横幅面板（pnlHeader）。</param>
+        public static void EnsureCloseButton(Form form, Panel header)
+        {
+            if (form == null || header == null) return;
+            try
+            {
+                // 幂等：已有就跳过。
+                foreach (Control c in header.Controls)
+                {
+                    if (c is Kaleidoscope.UI.WinForms.KxCloseButton) return;
+                }
+
+                // 标记横幅（供 FindDialogHeader / ApplyTheme 识别——不能靠底色猜：
+                // ApplyTheme 会把 Panel 刷成 Surface 色，底色判据会失效）。
+                header.Tag = (header.Tag as string ?? string.Empty) + "|" + HeaderTag;
+
+                // 【标题栏自己也要圆角】窗体 Region 圆角会把右上角裁掉，
+                // 标题栏是子控件（独立 HWND）画到那儿会露出窗体底色 →
+                // 右上角一块颜色不对的方块（实拍坐实）。
+                // 给标题栏单独套"顶部两角圆"，与窗体圆角对齐。
+                Kaleidoscope.UI.WinForms.KxTopCornerRegion.Apply(header, 14);
+
+                var btnClose = new Kaleidoscope.UI.WinForms.KxCloseButton
+                {
+                    // 常态底色 = 横幅的实际底色（不传则用默认品牌蓝，可能与横幅有色差 →
+                    // 右上角出现一块颜色略深的方块，实拍坐过）。
+                    NormalBackColor = header.BackColor,
+                    // 【整个关闭按钮贴在最右边（V2.18.15 用户要求）】
+                    // 标题栏 Panel 自己套"顶部两角圆"Region（下面已调），
+                    // 会把连同关闭钮超出圆角的部分一起裁掉 → 真正贴最右且无色块。
+                    // ⚠️ 关闭钮自己不要再套圆角 Region（会出锯齿噪点，实测坐实）。
+                    // 【为什么用 Dock=None + 绝对定位，而不是 Dock=Right】
+                    // Dock=Right 会把关闭钮贴到最右、正好落在**窗体圆角**裁掉的那一块里
+                    // → 右上角出现一块颜色不对的方块（实拍坐过：白方块 + 白 ✕）。
+                    // Dock 布局还忽略 Margin（实测内缩 16px 无效）。
+                    // 绝对定位可精确控制：距右 0px（真正贴最右）。
+                    Dock = DockStyle.None,
+                    Size = new Size(40, header.Height),
+                    Location = new Point(Math.Max(0, header.Width - 40), 0),
+                    Anchor = AnchorStyles.Top | AnchorStyles.Right,
+                };
+                btnClose.Click += (s, e) => { try { form.Close(); } catch { } };
+
+                // 【Dock 顺序红线 · 必须遵守】WinForms 按 Controls 集合**索引从大到小**
+                // 依次扣减边：索引大的**先**处理（先扣边）。
+                //   · Dock=Right/Fill 的先后：Dock=Fill 必须**索引最小**（最后处理、填剩余区），
+                //     关闭钮（Dock=Right）必须**索引更大**（先扣掉右边 40px）。
+                //   · 标题 Label 是 Dock=Fill → 它必须索引最小。
+                // 原实现"先 Add 关闭钮"会让标题 Label 变成索引更大者 → Fill 抢先把
+                // 整个区域占满，关闭钮被**盖住看不见**（实拍踩过：右上角空白）。
+                // 正确做法：把关闭钮 Add 到最后（索引最大），并把它 SetChildIndex 到
+                // 标题 Label 之后，确保 Fill 标签索引最小。
+                Control titleLabel = null;
+                foreach (Control c in header.Controls)
+                {
+                    if (c is Label lbl && lbl.Dock == DockStyle.Fill) { titleLabel = lbl; break; }
+                }
+                if (titleLabel != null)
+                {
+                    // 标题 Label 让出右侧 40px 给关闭钮（否则文字会压在钮下面）。
+                    titleLabel.Padding = new Padding(titleLabel.Padding.Left, titleLabel.Padding.Top,
+                        40, titleLabel.Padding.Bottom);
+                    // 标题 Label 必须索引最小（Fill 最后处理、填剩余区）。
+                    header.Controls.SetChildIndex(titleLabel, 0);
+                }
+                header.Controls.Add(btnClose);
+                // 【Z 序红线】关闭钮必须索引**最小**（最上层）——否则被
+                // Dock=Fill 的标题 Label 盖住（实拍坐过：看不见）。
+                header.Controls.SetChildIndex(btnClose, 0);
+            }
+            catch (Exception ex)
+            {
+                LogHelper.Warn("弹窗关闭按钮添加失败（不影响功能）：" + ex.Message);
+            }
+        }
+
+        /// <summary>
+        /// 弹窗圆角化总入口（V2.18.13）——各弹窗构造末尾统一调这一个方法。
+        /// <para>做四件事：
+        /// ① <b>补标题栏</b>：没有自绘横幅标题栏的弹窗补一条（蓝色 + 关闭钮 + 可拖动）；
+        ///    已有横幅的（LoginForm 等）跳过；
+        /// ② <b>给已有横幅加关闭钮</b>：悬停变红的自绘 ✕；
+        /// ③ <b>圆角裁剪</b>：FormBorderStyle=None + Region 圆角；
+        /// ④ <b>内容胶囊化</b>：窗内按钮/色块标签套圆角（按宽高比自动分档）。</para>
+        /// <para><b>调用时机</b>：弹窗构造函数末尾（InitializeComponent 之后）——
+        /// 控件树建完才知道有哪些控件可裁。</para>
+        /// <para><b>为什么圆角要等 Shown 再最终确定</b>：Region 是按窗体尺寸建的，
+        /// 构造时尺寸可能还没定（Show 时才按 ClientSize 算最终值），早建会裁错位置
+        /// （实测 SettingsForm 内容被切掉一块）。故本方法挂 Shown 回调做最终重建。</para>
+        /// </summary>
+        /// <param name="form">目标弹窗。</param>
+        /// <param name="title">标题文字；null = 取 form.Text。</param>
+        public static void MakeFormRound(Form form, string title = null)
+        {
+            if (form == null || form.IsDisposed) return;
+            try
+            {
+                // ① 标题栏（已有则跳过）
+                Panel header = EnsureRoundDialogHeader(form, title);
+                // ② 已有横幅的弹窗：补关闭钮（补出来的那条已自带关闭钮，跳过）
+                if (header == null)
+                {
+                    var existing = FindDialogHeader(form);
+                    if (existing != null) EnsureCloseButton(form, existing);
+                }
+                // ③ 窗体圆角（内部会在 Shown 时按最终尺寸重建）
+                MakeDialogRound(form);
+                // ④ 内容圆角化
+                ApplyDialog(form);
+
+                // Shown 时再刷一次内容圆角（此时布局完成，控件尺寸最终确定，
+                // 裁出来的形状才准；构造期控件尺寸可能还是 0 或默认值）。
+                form.Shown += (s, e) =>
+                {
+                    try { ApplyDialog(form); }
+                    catch { }
+                };
+            }
+            catch (Exception ex)
+            {
+                LogHelper.Warn("弹窗圆角化失败（不影响功能）：" + ex.Message);
+            }
+        }
+    }
+}

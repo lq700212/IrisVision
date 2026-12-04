@@ -63,7 +63,7 @@ namespace IrisVision.Views
             this.btnTriggerRead = new System.Windows.Forms.Button();
             this.btnTrigger = new System.Windows.Forms.Button();
             this.lblCamState = new System.Windows.Forms.Label();
-            this.cmbCamera = new System.Windows.Forms.ComboBox();
+            this.cmbCamera = new Kaleidoscope.UI.WinForms.KxPillComboBox();
             this.btnSwProg2 = new System.Windows.Forms.Button();
             this.btnSwProg1 = new System.Windows.Forms.Button();
             this.lblCurrentProgram = new System.Windows.Forms.Label();
@@ -76,7 +76,7 @@ namespace IrisVision.Views
             this.lblScannerCode = new System.Windows.Forms.Label();
             this.lblScannerHint = new System.Windows.Forms.Label();
             this.lblScannerState = new System.Windows.Forms.Label();
-            this.cmbScanner = new System.Windows.Forms.ComboBox();
+            this.cmbScanner = new Kaleidoscope.UI.WinForms.KxPillComboBox();
             this.grpPlc = new System.Windows.Forms.GroupBox();
             this.lblOffsetTip = new System.Windows.Forms.Label();
             this.txtOffset = new System.Windows.Forms.TextBox();
@@ -1366,7 +1366,7 @@ namespace IrisVision.Views
         private TextBox txtNewPwd2;
         private Button btnChangePwd;
         private GroupBox grpCamera;
-        private ComboBox cmbCamera;
+        private Kaleidoscope.UI.WinForms.KxPillComboBox cmbCamera;
         private Label lblCamState;
         private Button btnTrigger;
         private Button btnTriggerRead;
@@ -1376,7 +1376,7 @@ namespace IrisVision.Views
         private Button btnSwProg1;
         private Button btnSwProg2;
         private GroupBox grpScanner;
-        private ComboBox cmbScanner;
+        private Kaleidoscope.UI.WinForms.KxPillComboBox cmbScanner;
         private Label lblScannerState;
         private Label lblScannerCode;
         private Button btnScannerTrigger;

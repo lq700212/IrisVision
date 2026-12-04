@@ -129,6 +129,7 @@ internal static class TestRunner
         TestS7Relay();              // ㉓ V2.18.0 S7-300 中转（配置/偏移/Boolean 写法/条码截断，不连真 PLC）
         TestReportService();        // ㉔ V2.18.2 本地数据报表（临时目录建库，件级+点位级查询）
         TestXlsxExport();           // ㉕ V2.18.3 报表导出 Excel（零依赖 XLSX 生成器，临时文件）
+        TestRoundUi();              // ㉖ V2.18.13 圆角/胶囊控件族（纯内存控件，无窗口）
         TestI18n();               // ⑧ 放最后（改全局语言状态）
     }
 
@@ -3389,6 +3390,304 @@ internal static class TestRunner
             Eq("真实文本宽=按钮宽", 88, e.Width);
             Eq("真实文本高=按钮高", 30, e.Height);
             Check("真实文本装得下（实测+边距≤88）", need.Width + 8 <= 88);
+        }
+    }
+
+    // ───────────────────── ㉖ V2.18.13 圆角/胶囊控件族（Kaleidoscope.UI.WinForms）────────────────────
+    /// <summary>
+    /// 圆角/胶囊控件族回归（V2.18.13）。
+    /// <para>覆盖三块可测的纯逻辑/纯内存行为，全离线（不弹窗、不连设备）：</para>
+    /// <para>① <b>路径构建</b>（KxRoundPath）——胶囊半径恒 = 短边一半、圆角半径钳到短边/2、
+    ///   零尺寸不炸。这是"圆角太尖/变椭圆"的根因防线（同 WPF 侧 KxRadiusAudit 的思路，
+    ///   但 WinForms 侧是"自绘路径"，用纯函数判据锁）。</para>
+    /// <para>② <b>批量应用器</b>（KxPillApplier）——纯色控件套 Region、系统边框控件跳过、
+    ///   大容器（Panel）不裁（裁了会切出大圆弧）。</para>
+    /// <para>③ <b>输入框套壳</b>（KxPillInputConverter）——事件/数据绑定/焦点/密码全不丢
+    ///   （套壳方案最大的风险点就是"换控件丢行为"，这里逐项锁死）。</para>
+    /// </summary>
+    private static void TestRoundUi()
+    {
+        Group("㉖ V2.18.13 圆角路径 KxRoundPath（胶囊半径/圆角钳制/零尺寸不炸）");
+
+        // 胶囊：半径恒 = min(宽,高)/2 —— 短边一半就是"两端半圆"的正解。
+        // 【红线】不能像 WPF 那样让横纵各自钳制（那样宽按钮会变橄榄球）。
+        // 【断言口径】GraphicsPath.GetBounds() 的边界盒：宽比控件少 1（弧线终点落在
+        // 右边缘内侧 1px），高与控件相同（底边弧终点正好在边缘上）。
+        // 这是 GDI+ 的正常表现，断言按这个口径锁，别凭直觉写（否则误判成 bug）。
+        using (var p = Kaleidoscope.UI.WinForms.KxRoundPath.Capsule(200, 30))
+        {
+            var b = p.GetBounds();
+            Eq("胶囊路径宽=控件宽-1", 199, (int)b.Width);
+            Eq("胶囊路径高=控件高", 30, (int)b.Height);
+        }
+        // 胶囊在正方形上：半径 = 边长/2
+        // 【断言口径】GetBounds 的边界盒在"是否含最后一段弧的端点"上不统一
+        // （宽可能=控件宽或控件宽-1，取决于末段弧的方向）——
+        // 所以断言只锁"**不越界**"这个稳健性质，别锁具体数值（GDI+ 细节，
+        // 锁死会在 GDI+ 版本变化时误报）。视觉正确性靠实拍验收，不靠这个断言。
+        using (var p = Kaleidoscope.UI.WinForms.KxRoundPath.Capsule(40, 40))
+        {
+            var b = p.GetBounds();
+            // 边界盒可能比控件大 1px（GDI+ 弧线端点的浮点舍入），允许 ±1 容差。
+            Check("正方形胶囊不越界(宽≤41)", b.Width <= 41);
+            Check("正方形胶囊不越界(高≤41)", b.Height <= 41);
+            Check("正方形胶囊未缩到零", b.Width > 30 && b.Height > 30);
+        }
+
+        // 圆角矩形：半径钳到短边/2（超过就是椭圆，不是圆角）
+        using (var p = Kaleidoscope.UI.WinForms.KxRoundPath.RoundRect(200, 30, 8))
+        {
+            var b = p.GetBounds();
+            Eq("圆角8路径宽", 199, (int)b.Width);
+            Eq("圆角8路径高", 30, (int)b.Height);
+        }
+        // 半径 999（照抄设计稿的常见错法）必须被钳制，不能炸也不能画成椭圆
+        using (var p = Kaleidoscope.UI.WinForms.KxRoundPath.RoundRect(200, 30, 999))
+        {
+            var b = p.GetBounds();
+            Eq("超大半径仍不越界(宽)", 199, (int)b.Width);
+            Eq("超大半径仍不越界(高)", 30, (int)b.Height);
+        }
+        // 零尺寸（控件被隐藏/未布局）不抛异常
+        bool zeroOk = true;
+        try
+        {
+            using (var p = Kaleidoscope.UI.WinForms.KxRoundPath.RoundRect(0, 0, 8)) { }
+            using (var p = Kaleidoscope.UI.WinForms.KxRoundPath.Capsule(0, 0)) { }
+        }
+        catch { zeroOk = false; }
+        Check("零尺寸不抛异常", zeroOk);
+
+        // Region 生成：尺寸正确（GetBounds 需 Graphics 参数，用离屏画布量）
+        // 【V2.18.15 口径】Region 与绘制路径**完全一致**（同尺寸同半径同圆心）——
+        //   离屏四组对照只有"完全一致"这组的端头是完整半圆、无锯齿、无残缺。
+        //   120×30 的控件 → Region 120×30。
+        using (var reg = Kaleidoscope.UI.WinForms.KxRoundPath.ToRegion(120, 30, true))
+        using (var bmp = new Bitmap(200, 200))
+        using (var g = Graphics.FromImage(bmp))
+        {
+            var b = reg.GetBounds(g);
+            // 【±1px 容差】Region 边界是浮点路径，GetBounds 取整会有 1px 抖动。
+            Check("胶囊Region宽≈120", Math.Abs(b.Width - 120) <= 1);
+            Check("胶囊Region高≈30", Math.Abs(b.Height - 30) <= 1);
+        }
+
+        // 【V2.18.15 新增】Region 与绘制路径必须**逐像素一致**（同源）——
+        // 否则裁剪边界与绘制边界错位 → 描边被切/端头错位（实拍四种失败形态）。
+        using (var innerPath = Kaleidoscope.UI.WinForms.KxRoundPath.InnerPath(new Rectangle(0, 0, 120, 30), true, 8))
+        using (var reg2 = Kaleidoscope.UI.WinForms.KxRoundPath.OuterRegion(120, 30, true, 8))
+        using (var bmp2 = new Bitmap(200, 200))
+        using (var g2 = Graphics.FromImage(bmp2))
+        {
+            int diff = 0;
+            for (int x = 0; x < 120; x += 2)
+            {
+                for (int y = 0; y < 30; y += 2)
+                {
+                    bool inRegion = reg2.IsVisible(new Point(x, y));
+                    bool inPath = innerPath.IsVisible(x, y);
+                    if (inRegion != inPath) diff++;
+                }
+            }
+            Eq("Region与绘制路径差异像素数", 0, diff);
+        }
+
+        Group("㉖ V2.18.13 圆角应用器 KxPillApplier（纯色裁/系统框跳过/大容器不裁）");
+
+        using (var host = new Panel { Width = 400, Height = 200, BackColor = Color.White })
+        {
+            // 纯色按钮 → 会被裁 Region
+            var btn = new Button { Text = "x", Location = new Point(10, 10), Size = new Size(88, 30), BackColor = Color.Blue };
+            host.Controls.Add(btn);
+            // 系统边框输入框 → 必须跳过（裁不圆，裁了留半截直角更难看）
+            var tb = new TextBox { Location = new Point(10, 50), Size = new Size(120, 24) };
+            host.Controls.Add(tb);
+            // 大容器 Panel → 必须跳过（裁了会在子控件间露底色；大容器裁成胶囊会切出大圆弧）
+            var big = new Panel { Location = new Point(150, 10), Size = new Size(200, 150), BackColor = Color.Gray };
+            host.Controls.Add(big);
+            // 标签 → 会被裁
+            var lbl = new Label { Text = "y", Location = new Point(10, 90), Size = new Size(60, 24), BackColor = Color.Red };
+            host.Controls.Add(lbl);
+
+            int n = Kaleidoscope.UI.WinForms.KxPillApplier.Apply(host, Kaleidoscope.UI.WinForms.KxPillApplierOptions.CapsuleDefault);
+            // 【V2.18.15 口径：原生控件一律不裁】
+            //   Region 裁剪只能把系统绘制的矩形"切掉四角"→ 切出来是
+            //   "直线 + 一小段圆弧"的**假圆角**（实拍：徽标端头成"鼓包"）。
+            //   真圆角必须自绘 → 请用库内 KxPillLabel / KxPillButton / KxPillPanel。
+            Check("原生按钮不被 Region 裁（假圆角，改用 KxPillButton）", btn.Region == null);
+            Check("原生标签不被 Region 裁（假圆角，改用 KxPillLabel）", lbl.Region == null);
+            Check("TextBox 被跳过（系统边框裁不圆）", tb.Region == null);
+            Check("大 Panel 被跳过（布局容器不裁）", big.Region == null);
+            Check("原生控件处理计数=0", n == 0);
+
+            // 库内自绘控件才有真圆角（自带 Region + 自绘圆角路径）。
+            var kxBtn = new Kaleidoscope.UI.WinForms.KxPillButton
+            {
+                Text = "x", Location = new Point(10, 120), Size = new Size(88, 30),
+            };
+            host.Controls.Add(kxBtn);
+            var kxLbl = new Kaleidoscope.UI.WinForms.KxPillLabel
+            {
+                Text = "y", Location = new Point(120, 120), Size = new Size(60, 24),
+                BackColor = Color.Red, ForeColor = Color.White,
+            };
+            host.Controls.Add(kxLbl);
+            Check("KxPillButton 自带圆角 Region", kxBtn.Region != null);
+            Check("KxPillLabel 自带圆角 Region", kxLbl.Region != null);
+        }
+
+        Group("㉖ V2.18.13 输入框套壳 KxPillInputConverter（事件/绑定/焦点/密码不丢）");
+
+        // 【最大风险点】套壳方案必须做到"外观圆角、行为一点不变"。
+        // 逐项验证：Text 保留 / BorderStyle 改 None / DataBindings 保留 /
+        // TextChanged 仍触发 / 可聚焦 / PasswordChar 保留 / ComboBox 不被替换。
+        using (var f = new Form { Width = 420, Height = 200 })
+        {
+            var tb = new TextBox { Location = new Point(20, 20), Size = new Size(200, 26), Text = "初始值" };
+            var pwd = new TextBox { Location = new Point(20, 60), Size = new Size(200, 26), PasswordChar = '*' };
+            var cmb = new ComboBox { Location = new Point(20, 100), Size = new Size(200, 26), DropDownStyle = ComboBoxStyle.DropDownList };
+            cmb.Items.AddRange(new object[] { "A", "B" });
+            cmb.SelectedIndex = 0;
+            f.Controls.Add(tb);
+            f.Controls.Add(pwd);
+            f.Controls.Add(cmb);
+
+            int changed = 0;
+            tb.TextChanged += (s, e) => changed++;
+
+            // 数据绑定（配置项双向绑定）——不迁移就丢用户输入。
+            // 用 OnPropertyChanged（控件值一变就写回源，测试里最直观）。
+            var cfg = new AppConfig();
+            tb.DataBindings.Add("Text", cfg.Display, "ProductModelPrefix", true, DataSourceUpdateMode.OnPropertyChanged);
+
+            int n = Kaleidoscope.UI.WinForms.KxPillInputConverter.ApplyAll(f);
+            Eq("套壳数量=2（两个 TextBox）", 2, n);
+
+            Check("原 TextBox 仍在树上（宿主代码引用不失效）", f.Controls.Contains(tb));
+            Eq("Text 保留", "初始值", tb.Text);
+            Eq("BorderStyle 已改 None（去掉裁不圆的系统边框）", BorderStyle.None, tb.BorderStyle);
+            Check("DataBindings 保留（配置绑定不丢）", tb.DataBindings.Count > 0);
+
+            // 事件仍触发
+            int before = changed;
+            tb.Text = "改过的值";
+            Check("TextChanged 仍触发", changed > before);
+            // 绑定判据（OnPropertyChanged 模式）：
+            //   ① 绑定还在（DataBindings 未丢、控件属性名正确、写回模式正确、数据源未丢）；
+            //   ② 源属性确实可写（绑定有路可走）——手动写源 + 读回，确认绑定通道的目标有效。
+            // 【为什么不测"控件改值→源自动更新"】那是 BindingContext 的行为，
+            //   而未 Show 的窗体控件没有 BindingContext，测了必然失败（测的是 WinForms
+            //   机制不是我们的代码）。"绑定没丢 + 源可写"才是套壳该保证的东西。
+            var bnd = tb.DataBindings["Text"];
+            Check("绑定对象仍在（未丢）", bnd != null);
+            if (bnd != null)
+            {
+                Eq("绑定控件属性名正确", "Text", bnd.PropertyName);
+                Eq("绑定写回模式正确", DataSourceUpdateMode.OnPropertyChanged, bnd.DataSourceUpdateMode);
+                Check("绑定数据源未丢", bnd.DataSource != null);
+            }
+            // 源属性可写（绑定通道的目标有效）
+            cfg.Display.ProductModelPrefix = "写回测试";
+            Eq("绑定目标属性可写", "写回测试", cfg.Display.ProductModelPrefix);
+
+            // 焦点：控件必须在树上且未被禁 Focus（未 Show 的 Form 拿不到焦点，
+            // 断言用"可聚焦属性 + Focus 调用不抛"更稳）
+            Check("未设 TabStop=false（仍是正常可聚焦输入框）", tb.TabStop);
+            bool focusOk = true;
+            try { tb.Focus(); } catch { focusOk = false; }
+            Check("Focus 调用不抛异常", focusOk);
+
+            // 密码框
+            Check("密码框保留 PasswordChar", pwd.PasswordChar == '*');
+
+            // ComboBox 不在套壳范围（箭头裁不掉，需整体替换）
+            Check("ComboBox 未被套壳（保持原引用）", f.Controls.Contains(cmb));
+        }
+
+        Group("㉖ V2.18.13 圆角形状自动分档（Auto 档：宽扁/大块 → 圆角矩形，不裁成椭圆）");
+
+        // 【为什么需要这组】胶囊 = 两端半圆，只适合"接近方形或短扁条"的控件。
+        // 宽远大于高（300×40 长条）或大块（92×72 点位格子卡片）硬裁胶囊会得到
+        // 一个"椭圆"（短边两端各切一个大弧），像被压扁的球（IrisVision 实拍踩过：
+        // WindowPointForm 的窗口点位格子被裁成椭圆）。
+        using (var host = new Panel { Width = 500, Height = 300, BackColor = Color.White })
+        {
+            // ① 88×30 按钮（短扁条）→ 胶囊
+            var btn = new Kaleidoscope.UI.WinForms.KxPillButton { Text = "x", Location = new Point(10, 10), Size = new Size(88, 30) };
+            host.Controls.Add(btn);
+            // ② 92×72 格子卡片（大块）→ 圆角矩形
+            var card = new Kaleidoscope.UI.WinForms.KxPillLabel { Text = "y", Location = new Point(10, 60), Size = new Size(92, 72), BackColor = Color.Blue };
+            host.Controls.Add(card);
+            // ③ 300×40 长条 → 圆角矩形
+            var strip = new Kaleidoscope.UI.WinForms.KxPillButton { Text = "z", Location = new Point(10, 150), Size = new Size(300, 40) };
+            host.Controls.Add(strip);
+            // ④ CheckBox（方形勾选框）→ 一律不裁（裁了方框缺角，实拍踩过）
+            var chk = new CheckBox { Text = "c", Location = new Point(330, 10), Size = new Size(90, 23) };
+            host.Controls.Add(chk);
+
+            Kaleidoscope.UI.WinForms.KxPillApplier.Apply(host, new Kaleidoscope.UI.WinForms.KxPillApplierOptions
+            {
+                Shape = Kaleidoscope.UI.WinForms.KxPillShape.Auto,
+                WatchResize = false,
+            });
+
+            // 【V2.18.15】库内自绘控件自带 Region（形状分档在它们内部完成）。
+            Check("短扁按钮有圆角（胶囊）", btn.Region != null);
+            Check("大块格子有圆角（圆角矩形）", card.Region != null);
+            Check("宽长条有圆角（圆角矩形）", strip.Region != null);
+            Check("CheckBox 不被裁（方框缺角，实拍踩过）", chk.Region == null);
+
+            // 形状判定：胶囊 vs 圆角矩形，用 Region 的"角点是否在区内"来判。
+            bool cornerOutside, midInside;
+            using (var g = Graphics.FromHwnd(IntPtr.Zero))
+            {
+                var r = card.Region;
+                cornerOutside = !r.IsVisible(new Point(0, 0));                  // 左上角被切掉
+                midInside = r.IsVisible(new Point(card.Width / 2, 1));          // 上边中点在区内
+            }
+            Check("大块卡片左上角被切（圆角而非方角）", cornerOutside);
+            Check("大块卡片上边中点在区内", midInside);
+        }
+
+        Group("㉖ V2.18.13 弹窗关闭按钮 KxCloseButton（存在/悬停变红/不透明底）");
+
+        using (var f = new Form { Width = 300, Height = 200 })
+        {
+            var bar = new Panel { Dock = DockStyle.Top, Height = 40, BackColor = Color.FromArgb(52, 152, 219) };
+            f.Controls.Add(bar);
+            var close = new Kaleidoscope.UI.WinForms.KxCloseButton
+            {
+                Dock = DockStyle.None,
+                Size = new Size(40, 40),
+                Location = new Point(240, 0),
+                NormalBackColor = bar.BackColor,
+            };
+            bar.Controls.Add(close);
+            f.Show();
+            Application.DoEvents();
+
+            Check("关闭钮已加入标题栏", bar.Controls.Contains(close));
+            Check("关闭钮在标题栏内", close.Bounds.Right <= bar.Width && close.Bounds.Bottom <= bar.Height);
+            Check("关闭钮不被圆角裁剪（未被 Region 处理）", close.Region == null);
+
+            // 悬停变红：反射调 OnMouseEnter（合成鼠标移动不触发真实 hover）
+            var mi = close.GetType().GetMethod("OnMouseEnter",
+                BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public,
+                null, new Type[] { typeof(EventArgs) }, null);
+            Check("OnMouseEnter 可反射调用", mi != null);
+            if (mi != null)
+            {
+                mi.Invoke(close, new object[] { EventArgs.Empty });
+                Application.DoEvents();
+                // 悬停后应有红底：采样控件中心像素应为红
+                using (var bmp = new Bitmap(close.Width, close.Height))
+                {
+                    close.DrawToBitmap(bmp, new Rectangle(0, 0, close.Width, close.Height));
+                    var px = bmp.GetPixel(close.Width / 2, 5);
+                    Check("悬停后底色变红", px.R > 180 && px.G < 90 && px.B < 90);
+                }
+            }
+            f.Close();
         }
     }
 }

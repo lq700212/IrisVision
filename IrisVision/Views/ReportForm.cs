@@ -116,6 +116,8 @@ namespace IrisVision.Views
             BuildLayout();
             ApplyLanguage();
             ApplyTheme();
+            // V2.18.13：弹窗圆角化（本窗已是无边框+自绘标题栏，只需补圆角裁剪）。
+            UiRound.MakeFormRound(this);
             // 打开即查最近 24 小时（现场最常看的范围），避免空窗口让人以为"没数据"。
             _dtpFrom.Value = DateTime.Today.AddDays(-1);
             _dtpTo.Value = DateTime.Now;
