@@ -6,7 +6,7 @@
 它派两台基恩士相机切程序开拍，每张图一个 OK/NG 徽标落进大屏窗口矩阵，
 判定立刻写回 PLC 放行，图片按 SN 全量归档。**
 
-![version](https://img.shields.io/badge/version-V2.18.18-blue)
+![version](https://img.shields.io/badge/version-V2.18.20-blue)
 ![framework](https://img.shields.io/badge/-.NET%20Framework%204.7.2%20WinForms-5C2D91?logo=dotnet)
 ![language](https://img.shields.io/badge/language-C%23%207.3-239120?logo=csharp)
 ![platform](https://img.shields.io/badge/platform-Windows-0078D6?logo=windows)
@@ -114,7 +114,7 @@ PLC 写 40001=1（扫码请求）
 │   DirTreeEditForm         存图目录结构可视化配置                 │
 │   ModelIndexEditForm      型号↔PLC 序号配置                     │
 │   LoginForm               账号登录 + 改密码 + 会话保持           │
-│   DeveloperModeForm       开发者模式（通讯验证 + 账号管理）        │
+│   DeveloperModeForm       软件调试：通讯验证 + 账号管理              │
 │   UserManagerForm         用户管理（新增/重置/删除账号）          │
 │   CameraDisplayControl    单窗口控件：显示图 + OK/NG 徽标          │
 ├───────────────────────────────────────────────────────────────┤
@@ -378,7 +378,7 @@ modelStationPrograms:
 ### 现场联调：开发者模式【西门子 PLC（MES 中转）】页（V2.18.6 引入 / V2.18.7 改按位）
 
 不用改代码、不用等节拍，**单点发信号**确认 MES 侧能否读到。入口：主界面【登录】登录开发者账号
-（默认 `dev`/`dev123`）→ 开发者模式窗体顶部 Tab 切到【西门子 PLC（MES 中转）】。
+（默认 `dev`/`dev123`）→ 【设置 ▾】→【软件调试】进开发者模式窗体顶部 Tab 切到【西门子 PLC（MES 中转）】。
 
 | 区域 | 能做什么 |
 | --- | --- |
@@ -447,7 +447,7 @@ modelStationPrograms:
 | `windowToolTipVisible` | true | 悬停"双击放大/还原"气泡 |
 | `titleOkNgHighlight` | true | 标题栏 OK/NG 计数用实心色块高亮 |
 | `showProductModel` / `showSerialNumber` / `showTotalCount` / `showOkCount` / `showNgCount` | true | 标题栏各项显隐 |
-| `showSettingsButton` | true | 【设置】下拉里是否显示【系统配置】项（生产现场可关防误改）；**【设置】按钮本身永不隐藏**，否则进不去语言/主题/授权 |
+| `showSettingsButton` | true | 【设置】下拉里是否显示【系统配置】项（生产现场可关防误改；还要求账号权限 ≥ 普通账号，见用户系统）；**【设置】按钮本身永不隐藏**，否则进不去语言/主题/授权 |
 
 ### 图像归档（image{}）
 
@@ -505,7 +505,7 @@ E:\Images\                        ← saveRootDir（存图根目录）
 
 | 角色 | 内置账号 | 权限 |
 | --- | --- | --- |
-| `dev` | `dev` | 开发者：系统配置 + 开发者模式 + **用户管理**（增删账号 / 重置任意密码） |
+| `dev` | `dev` | 开发者：系统配置 + **软件调试**（【设置】下拉，进开发者模式窗体）+ **用户管理**（增删账号 / 重置任意密码） |
 | `user` | — | 普通账号：可登录、可进系统配置（自定义账号一律此角色） |
 | `operator` | `Operator` | 操作员：只能登录标识身份，不进配置 |
 
@@ -517,6 +517,9 @@ E:\Images\                        ← saveRootDir（存图根目录）
 
 - **登录入口**：标题栏【登录】按钮。未登录点击弹登录框；已登录显示账号名（超 6 字符截断加 …），
   点击弹小菜单（切换账号 / 用户管理〔仅开发者〕/ 退出登录）。
+- **【设置】菜单按权限出项（V2.18.19）**：【系统配置】普通账号/开发者且会话有效时出现（未启用登录校验时
+  按旧行为恒开），点击**直接弹系统配置窗体**；【软件调试】**只认开发者角色、不看登录校验开关**——关闭校验时
+  以 dev 登录同样出现，点击进开发者模式窗体（PLC/相机/扫码枪/S7 通讯验证）。操作员与未登录看不到这两个入口。
 - **密码只存 SHA-256 哈希、不存明文**；登录框内置【修改密码】（验证原密码 → 新密码两次一致且 ≥6 位）。
 - **用户管理**（开发者）：账号表格 + 新增 / 重置密码 / 删除；`admin` / `dev` / `Operator` 三个内置账号
   与当前登录账号禁删；自定义账号一律 `user` 角色。
@@ -588,7 +591,7 @@ ThirdParty/                    ← 公共库（git submodule，首次拉代码�
     ├── Kaleidoscope.Comms/    本工程**不引**：通讯栈（NModbus/HSL 通讯服务，343KB）
     ├── Kaleidoscope.Cameras/  本工程**不引**：厂商相机 SDK（大恒/海康，38KB）
     ├── Kaleidoscope.UI/       跨平台 UI 控件库总目录（V1.6.0 起按平台分层）
-    │   ├── WinForms/          WinForms 圆角控件族（本工程引用，当前 V1.6.1）
+    │   ├── WinForms/          WinForms 圆角控件族（本工程引用，当前 V1.6.2）
     │   └── WPF/               WPF 控件库（本工程不引——BAML 资源只对 WPF 宿主有意义）
     ├── Kaleidoscope/          主库（老宿主仍引它；源码与上面各层**同一份**，不复制）
     └── Tools/LicenseIssuer/   签发工具（私钥不入库）

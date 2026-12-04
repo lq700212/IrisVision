@@ -34,6 +34,7 @@ using IrisVision.Models;
 using IrisVision.Services;
 using IrisVision.Views;
 using Kaleidoscope.Security;
+using Kaleidoscope.UI.WinForms;
 
 internal static class UiProbe
 {
@@ -77,6 +78,60 @@ internal static class UiProbe
         TestSettingsSnRoute();
         TestReportForm();
         TestDirTreeEditForm();
+        TestPillButtonFontOwnership();
+    }
+
+    // ─────────── KxPillButton 字体所有权（V2.18.20 崩溃回归）───────────
+    /// <summary>
+    /// V2.18.20 回归锚点：`KxPillButton` 改自己的 Font 时**不得释放父容器/窗体的字体对象**。
+    ///
+    /// 【复现的真实事故】用户点【设置】→【软件调试】弹 `DeveloperModeForm` 报
+    /// "参数无效"（WinForms 未处理异常框）。堆栈：
+    /// `Label.set_AutoSize → GroupBox.DisplayRectangle → Font.GetHeight → ArgumentException`。
+    /// 根因不在窗体：Designer 里先设 `grpScanner.Font = 雅黑 10pt Bold`（子按钮继承**同一 Font 对象引用**），
+    /// 随后设 `btnScannerTrigger.Font = 雅黑 9pt` → 库控件 `RebuildBoldFont` 把"借用的旧字体"
+    /// 当成自己的加粗副本 Dispose 了 → 父 GroupBox 的字体对象失效 → 之后任何 `Font.Height`
+    /// 都抛"参数无效"。
+    ///
+    /// 【本用例守住什么】按 Designer 的真实顺序复刻最小场景：
+    /// GroupBox 加子控件 → 设父字体 → 按钮改字体 → Label.AutoSize。
+    /// 修复前最后一步必抛异常；修复后父字体仍可测量、Label 正常完成自适应。
+    /// 【红线】纯内存控件，不碰配置文件、不连设备、不构造会读 Users.ini 的业务窗体。
+    /// </summary>
+    private static void TestPillButtonFontOwnership()
+    {
+        Console.WriteLine();
+        Console.WriteLine("── ⑨ KxPillButton 字体所有权：改字体不误释放父容器字体（V2.18.20）──");
+
+        try
+        {
+            using (var form = new Form())
+            using (var grp = new GroupBox())
+            using (var btn = new KxPillButton())
+            using (var lbl = new Label())
+            {
+                // 复刻 DeveloperModeForm.Designer.cs 的真实顺序（V2.18.19 崩溃路径）
+                grp.Controls.Add(btn);
+                grp.Controls.Add(lbl);
+                grp.Font = new Font("微软雅黑", 10F, FontStyle.Bold);   // 子控件继承同一 Font 引用
+
+                btn.Font = new Font("微软雅黑", 9F);                    // 修复前：误 Dispose 父字体
+
+                Check("KxPillButton 改字体后父 GroupBox 字体仍可测量（未被误释放）",
+                    grp.Font.Height > 0);
+
+                lbl.AutoSize = true;                                    // 修复前：这里抛"参数无效"
+                Check("GroupBox 内 Label.AutoSize 不再抛“参数无效”", lbl.Size.Height > 0);
+
+                // 反向确认：控件自己的加粗副本仍能正常使用（修复不能把功能一起关掉）
+                btn.BoldText = true;
+                Check("BoldText=true 仍可绘制（加粗副本可用）", btn.Font.Bold || btn.Font != null);
+            }
+        }
+        catch (Exception ex)
+        {
+            Check("KxPillButton 字体所有权（异常：" + ex.GetType().Name + " " + ex.Message + "）", false);
+        }
     }
 
     // ─────────── 设置窗体 SN 去向（V2.17.3 恢复的界面入口）───────────

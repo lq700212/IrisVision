@@ -26,6 +26,7 @@
 //       MES在途上限与空URL/AppTheme剩余分支/I18n事件）
 //   ㉑ 软件授权（V2.18.4 ECDsa：产品身份/设备码/payload/签发核心临时密钥验签/门禁隔离）
 //   ㉒ 选项下拉尺寸（V2.17.1：ComputePopupItemSize下限/撑开/钳制/真实文本，纯函数）
+//   ㉘ 设置菜单权限（V2.18.19：系统配置 ≥ admin / 软件调试仅开发者，纯函数）
 //
 // 【红线】禁止调用 ConfigStore.Load()/Save()——无参版本固定读写 bin\Debug\Config\
 //   appconfig.json，会覆盖开发机现有配置。配置测试只做内存序列化往返。
@@ -131,6 +132,7 @@ internal static class TestRunner
         TestXlsxExport();           // ㉕ V2.18.3 报表导出 Excel（零依赖 XLSX 生成器，临时文件）
         TestRoundUi();              // ㉖ V2.18.13 圆角/胶囊控件族（纯内存控件，无窗口）
         TestUserSystem();           // ㉗ V2.18.16 正式用户系统（临时文件隔离，不碰生产账号表）
+        TestMenuPermission();       // ㉘ V2.18.19 设置菜单权限（系统配置 ≥ admin / 软件调试仅开发者）
         TestI18n();               // ⑧ 放最后（改全局语言状态）
     }
 
@@ -3392,6 +3394,53 @@ internal static class TestRunner
             Eq("真实文本高=按钮高", 30, e.Height);
             Check("真实文本装得下（实测+边距≤88）", need.Width + 8 <= 88);
         }
+    }
+
+    // ───────────────────── ㉘ 设置菜单权限（V2.18.19）────────────────────
+    /// <summary>
+    /// 【设置】下拉菜单项可见性纯函数（V2.18.19 用户明确要求）：
+    /// "系统配置"必须账号权限 ≥ admin（普通账号 / 开发者）才出现；
+    /// "软件调试"仅开发者账号出现（点击进开发者模式窗体）。
+    /// <para>为什么测纯函数：菜单是运行时现建的无常驻控件（ShowDropdownPopup），
+    /// 直接断言 UI 很脆；把规则收口成 MainForm.CanOpenSystemConfig / CanOpenDeveloperTools
+    /// 后，边界（未登录/操作员/未启用登录校验）在这里一次锁死，改规则漏改一侧会立刻报红。</para>
+    /// </summary>
+    private static void TestMenuPermission()
+    {
+        Group("㉘ 设置菜单权限 CanOpenSystemConfig / CanOpenDeveloperTools（V2.18.19）");
+
+        // 未启用登录校验（security.adminEnabled=false，旧配置）：系统配置按历史行为开放；
+        // 软件调试只认角色（此时未登录 role=None → 不出现；手动登录 dev 后照常出现）。
+        Check("未启用登录校验 → 系统配置开放（旧行为）",
+            MainForm.CanOpenSystemConfig(LoginRole.None, false));
+        Check("未启用登录校验 + 未登录 → 软件调试不出现",
+            !MainForm.CanOpenDeveloperTools(LoginRole.None, false));
+        Check("未启用登录校验 + 登录 dev → 软件调试照常出现（调试常在校验关闭环境做）",
+            MainForm.CanOpenDeveloperTools(LoginRole.Developer, false));
+
+        // 启用登录校验：未登录 / 会话过期（调用方传 None）两个入口都不出现
+        Check("启用校验 + 未登录 → 系统配置不出现",
+            !MainForm.CanOpenSystemConfig(LoginRole.None, true));
+        Check("启用校验 + 未登录 → 软件调试不出现",
+            !MainForm.CanOpenDeveloperTools(LoginRole.None, true));
+
+        // 普通账号（user / admin）：可进系统配置，不可进软件调试
+        Check("启用校验 + 普通账号 → 系统配置出现",
+            MainForm.CanOpenSystemConfig(LoginRole.Admin, true));
+        Check("启用校验 + 普通账号 → 软件调试不出现",
+            !MainForm.CanOpenDeveloperTools(LoginRole.Admin, true));
+
+        // 开发者（dev）：系统配置 + 软件调试都出现
+        Check("启用校验 + 开发者 → 系统配置出现",
+            MainForm.CanOpenSystemConfig(LoginRole.Developer, true));
+        Check("启用校验 + 开发者 → 软件调试出现",
+            MainForm.CanOpenDeveloperTools(LoginRole.Developer, true));
+
+        // 操作员：两个入口都不出现（只登录标识身份）
+        Check("启用校验 + 操作员 → 系统配置不出现",
+            !MainForm.CanOpenSystemConfig(LoginRole.Operator, true));
+        Check("启用校验 + 操作员 → 软件调试不出现",
+            !MainForm.CanOpenDeveloperTools(LoginRole.Operator, true));
     }
 
     // ───────────────────── ㉖ V2.18.13 圆角/胶囊控件族（Kaleidoscope.UI.WinForms）────────────────────

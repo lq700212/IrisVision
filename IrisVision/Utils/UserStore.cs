@@ -11,7 +11,7 @@
 //   旧版（V1.9.0/V1.12.0）只有 admin / dev 两个账号，哈希直接写在 appconfig.json 的
 //   SecurityConfig 里，既不能加账号，也不能删账号，现场多人轮班只能共用一个账号，
 //   出了误操作无法追溯是谁。参考 HJVision 的做法改成“一张账号表 + 三种角色”：
-//     · dev      —— 开发者（最高权限：系统配置 + 开发者模式 + 用户管理）；
+//     · dev      —— 开发者（最高权限：系统配置 + 软件调试（开发者模式）+ 用户管理）；
 //     · user     —— 普通账号（管理员/自定义账号，可进系统配置，不能进用户管理）；
 //     · operator —— 操作员（保留角色，只能登录标识身份，不能改配置）。
 //   账号表是**独立文件**：改密码/加账号不用碰 appconfig.json，也不会被“恢复默认配置”冲掉。
@@ -27,7 +27,7 @@
 //   之后账号表就是唯一事实来源，appconfig.json 里的旧字段只保留给旧配置读取（不再参与登录）。
 //
 // 【怎么改】
-//   · 新增/删除/改密 → UserManagerForm（开发者模式 → 用户管理）；
+//   · 新增/删除/改密 → UserManagerForm（【设置】→【软件调试】→ 用户管理，或【登录】菜单）；
 //   · 登录校验 → LoginForm 调 UserStore.Verify（不要各处自己比哈希）；
 //   · 角色判断 → 统一走 UserRoles 常量 + UserAccount.IsDev/IsOperator，禁止散落字符串比较。
 //
@@ -51,7 +51,7 @@ namespace IrisVision.Utils
     /// </summary>
     public static class UserRoles
     {
-        /// <summary>开发者：最高权限（系统配置 + 开发者模式 + 用户管理）。</summary>
+        /// <summary>开发者：最高权限（系统配置 + 软件调试（开发者模式）+ 用户管理）。</summary>
         public const string Dev = "dev";
 
         /// <summary>操作员：保留角色，仅用于登录标识身份（本工程暂不放配置写权限）。</summary>

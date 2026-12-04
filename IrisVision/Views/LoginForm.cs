@@ -6,11 +6,11 @@ using IrisVision.Utils;
 namespace IrisVision.Views
 {
     /// <summary>
-    /// 登录角色（V1.12.0 双账号；V2.18.16 起接统一账号表，新增操作员档）：
-    /// LoginForm 校验通过后置入 Role 属性，MainForm.OpenSettings 据此决定权限：
-    ///   Admin → 系统配置窗体 SettingsForm（普通账号/管理员，可改配置）；
-    ///   Developer → 开发者模式窗体 DeveloperModeForm（dev，最高权限 + 用户管理）；
-    ///   Operator → 只登录标识身份，不允许进系统配置（只读角色）。
+    /// 登录角色（V1.12.0 双账号；V2.18.16 起接统一账号表，新增操作员档；V2.18.19 菜单权限口径）：
+    /// LoginForm 校验通过后置入 Role 属性，MainForm 据此决定【设置】下拉哪些菜单项出现：
+    ///   Admin → 显示【系统配置】（点击进 SettingsForm）；
+    ///   Developer → 显示【系统配置】+【软件调试】（后者进 DeveloperModeForm）；
+    ///   Operator → 两个入口都不显示（只登录标识身份）。
     /// </summary>
     public enum LoginRole
     {
@@ -20,10 +20,10 @@ namespace IrisVision.Views
         /// <summary>普通账号（含 admin 与自定义账号）：可进系统配置</summary>
         Admin,
 
-        /// <summary>开发者账号：开发者模式 + 用户管理（最高权限）</summary>
+        /// <summary>开发者账号：系统配置 + 软件调试（开发者模式）+ 用户管理（最高权限）</summary>
         Developer,
 
-        /// <summary>操作员账号（V2.18.16）：只登录标识身份，不允许改配置</summary>
+        /// <summary>操作员账号（V2.18.16）：只登录标识身份，不允许改配置，也不显示调试入口</summary>
         Operator
     }
 
@@ -33,9 +33,9 @@ namespace IrisVision.Views
     ///
     /// 【V2.18.16 账号体系变更（重要）】旧版只认 appconfig.json 里的 admin/dev 两个固定账号；
     /// 现改为统一账号表 Config/Users.ini（UserStore），支持任意数量账号、三种角色：
-    ///   - dev（开发者）→ 开发者模式窗体（用户管理/通讯验证，最高权限）；
-    ///   - user（普通账号，含 admin）→ 系统配置窗体；
-    ///   - operator（操作员）→ 只登录标识身份，不允许进系统配置。
+    ///   - dev（开发者）→ 系统配置 + 【设置】下拉里的"软件调试"（开发者模式，用户管理/通讯验证）；
+    ///   - user（普通账号，含 admin）→ 系统配置；
+    ///   - operator（操作员）→ 只登录标识身份，【设置】下拉不出现配置/调试入口。
     /// 首次创建账号表时用旧配置里的 admin/dev 账号与哈希播种（现场改过的密码不会失效）。
     ///
     /// 【界面布局】

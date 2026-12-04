@@ -1,5 +1,84 @@
 # 版本改动记录
 
+## V2.18.20（2026-12-04）修复【软件调试】弹窗崩溃：KxPillButton 误释放父容器字体
+
+> **背景**：用户点击【设置】→【软件调试】时弹出 WinForms 未处理异常框（标题「光阑视界」，
+> 消息「参数无效」），开发者模式窗体完全打不开。截图与临时探针均复现，异常堆栈：
+> `Label.set_AutoSize → GroupBox.DisplayRectangle → Font.GetHeight → ArgumentException: 参数无效`，
+> 位置在 `DeveloperModeForm.InitializeComponent()` 的 `lblScannerCode.AutoSize = true`。
+> 该入口对应改版前 dev 登录后自动弹出的同一个窗体，属于既有窗体，与 V2.18.19 菜单改动无关。
+
+### 根因（库控件字体所有权 Bug，IrisVision 侧仅被触发）
+
+- `DeveloperModeForm.Designer.cs` 先给 `grpScanner` 设 `微软雅黑 10pt Bold`（子按钮**继承同一个
+  Font 对象引用**），随后给 `btnScannerTrigger` 设 `微软雅黑 9pt`。
+- 库控件 `KxPillButton.RebuildBoldFont()` 在 Font 本身为粗体时，把**借用的父容器 Font 引用**
+  缓存为自己的加粗副本（`_boldFont = Font`）；下一次字体变化时执行 `_boldFont.Dispose()`
+  ——**把 GroupBox 的字体对象释放掉了**。
+- 之后 `Label.AutoSize` 触发父容器布局，`GroupBox.DisplayRectangle` 需要 `Font.Height`，
+  已释放的字体直接抛「参数无效」，窗体构造中断。
+- 它是全局性隐患：任何「GroupBox/窗体设粗体字体 + 内部 KxPillButton 再改字体」的窗体都会踩，
+  只是 `DeveloperModeForm` 的控件顺序恰好把崩溃点落在 AutoSize 上。
+
+### 改动范围（库 + 宿主测试/文档）
+
+- **`ThirdParty/kaleidoscope`（库 V1.6.1 → V1.6.2）**
+  - `Kaleidoscope.UI/WinForms/KxPillButton.cs`：新增 `_boldFontOwned` 所有权标志；
+    `RebuildBoldFont` / `Dispose` 只释放**自己 new 的加粗副本**，`Font.Bold == true` 时借用的
+    `Font` 引用一律不碰。公开 API 与加粗显示行为不变。
+  - `Kaleidoscope.UI/WinForms/README.md`：新增「字体所有权：借用引用绝不 Dispose」铁律小节
+    （借用 vs 自建对照表 + 本次事故背景），供所有引用库的宿主（含 HuaJiVision）接入时对照。
+  - `CHANGELOG.md`（库内）：新增 V1.6.2 小节；`Kaleidoscope.UI.WinForms.csproj` 版本号同步。
+- **`IrisVision`（宿主代码无功能改动）**
+  - 无需改窗体代码：引用库新版本即修复（`DeveloperModeForm` 构造已实测通过）。
+
+### 验证与测试沉淀
+
+- 最小探针：GroupBox + KxPillButton + Label.AutoSize 复刻 Designer 顺序，修复前父字体被释放、
+  `Font.Height` 抛异常；修复后正常（父字体 18px）。
+- 完整窗体探针：`DeveloperModeForm` 构造成功（`ClientSize=820×1032`，含圆角标题栏 32px）。
+- **UiProbe 新增 ⑨ 组**：`TestPillButtonFontOwnership` 把上述崩溃路径固化为回归锚点
+  （父字体可测量 + Label.AutoSize 不抛异常 + BoldText 仍可用）。
+- 库侧独立构建：`Kaleidoscope.UI.WinForms.csproj` 双目标（net472 + net8.0-windows）均通过。
+- 全量 `run-all.ps1`：构建 OK + 回归用例 **1095/1095** + UI 交互回归 **153/153**（含新增 ⑨ 组 3 条）
+  + 两轮进程冒烟，全部通过（28.3s）。
+
+## V2.18.19（2026-12-04）设置菜单按账号权限出项：【系统配置】直弹配置窗 + 【软件调试】独立入口
+
+> **背景**：用户提出两条菜单交互要求——
+> ① 【设置 ▾】→【系统配置】点下去必须**直接弹系统配置窗体**（此前开发者 dev 账号点它会跳去开发者模式窗体，
+>    与菜单文字不符）；
+> ② 【系统配置】项必须**账号权限 ≥ admin**（普通账号 user / 开发者 dev）才出现；开发者账号还应多出一个
+>    **【软件调试】**项，点击进入开发者测试页面（DeveloperModeForm）。
+> 另：用户截图显示当前以 admin 账号登录，设置菜单里有系统配置——本次把 dev 的调试入口显式化成独立菜单项，
+> 不再靠"点系统配置按身份分流"藏入口。
+
+### 改动范围（`IrisVision`，无库变更）
+
+- **`Views/MainForm.cs`**
+  - `ShowAboutMenu` 改为按权限动态出项，显示顺序：**系统配置**〔权限 ≥ admin〕→ **软件调试**〔仅 dev〕→
+    语言 → 主题 → 数据报表 → 软件授权。
+  - 新增权限判定纯函数 `CanOpenSystemConfig(LoginRole role, bool securityEnabled)` /
+    `CanOpenDeveloperTools(...)`（public，供回归用例直测）+ 实例包装
+    `HasSystemConfigPermission` / `HasDeveloperToolsPermission`：
+    · `security.adminEnabled=false`（未启用登录校验）→ 系统配置按旧行为开放；软件调试只认角色
+      （未登录看不到，但开发者手动登录 dev 后照常出现——调试常在校验关闭的环境做）；
+    · 已启用 → 必须登录且会话未超时：普通账号/开发者显示系统配置，仅开发者额外显示软件调试；
+    · 操作员/未登录/会话过期 → 两个入口都不出现。
+  - `OpenSettingsCore`：普通账号与开发者**统一进 `SettingsForm`**（不再跳开发者模式）；
+    操作员/None 统一提示"权限不足"。
+  - 新增 `OpenDeveloperMode()`：仅开发者可进 `DeveloperModeForm`，复用主窗体 PLC/相机/扫码枪/S7 实例，
+    点击前二次校验权限（防"菜单弹出后会话过期/切换账号"绕过）。
+  - 同步类头 ASCII 布局图与【设置】按钮悬停提示文案。
+- **`Views/LoginForm.cs`**：`LoginRole` 枚举与类头注释同步新权限口径（Admin → 系统配置；
+  Developer → 系统配置 + 软件调试；Operator → 两个入口都不显示）。
+
+### 验证与测试沉淀
+
+- `TestRunner` 新增 **㉘ 设置菜单权限** 组（11 条）：未启用登录校验 / 未登录 / 普通账号 / 开发者 / 操作员
+  的边界组合（含"关闭校验 + 登录 dev 仍出现软件调试"），防止后续改规则漏改一侧。
+- 构建通过；回归用例 **1095/1095**；全量 `run-all.ps1`（UI 探针 + 两轮进程冒烟）全绿。
+
 ## V2.18.18（2026-12-04）界面收尾：报表窗多余关闭钮 + 存图目录配置窗顶部重叠
 
 > **背景**：用户发来两张实拍截图——

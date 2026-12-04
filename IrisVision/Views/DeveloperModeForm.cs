@@ -73,7 +73,8 @@ namespace IrisVision.Views
     /// 完成后用 SafeInvoke 回到 UI 线程更新控件，绝不在 UI 线程同步读写。
     /// 扫码枪事件本身在工作线程触发，响应也统一用 SafeInvoke 回 UI。
     ///
-    /// 【安全】本窗体只能由开发者账号登录进入（MainForm.OpenSettings 按角色分流）。
+    /// 【安全】本窗体只能由开发者账号登录后从【设置】→【软件调试】进入
+    ///   （V2.18.19 起独立菜单项，MainForm.OpenDeveloperMode 二次校验角色）。
     ///   本窗体除【账号管理】区外【不产生任何配置改动】（只做通讯验证，联调误操作不
     ///   污染现场配置）；【账号管理】是唯一例外——开发者可用它重置管理员/开发者密码
     ///   （改的是 SecurityConfig 的密码哈希 + ConfigStore.Save 写盘），防"管理员现场

@@ -20,7 +20,7 @@ namespace IrisVision.Views
     /// │ 产品型号:[cmbModel▾] 序列号:[框·只读][人工补录] 总数:0 OK:0 NG:0    │
     /// │        [结算本件] [登录] [设置 ▾]      ●PLC ●扫码枪 ●上相机 ●下相机 │
     /// │（标题栏实际为单行，受注释宽度限制拆两行示意；                        │
-    /// │  【设置 ▾】下拉：系统配置/语言/主题/数据报表/软件授权真按钮列表，    │
+    /// │  【设置 ▾】下拉：系统配置/软件调试/语言/主题/数据报表/软件授权，      │
     /// │  V2.17.1 对齐 AgingTestSystem、V2.18.16 按钮改名；                    │
     /// │  相机灯/下拉显示配置名称：有名称显名称，无名称回退"相机N"即序号；    │
     /// │  ≤2台相机名限长10字符超出"…"截断、灯宽自适应，悬停看完整名/IP/状态；│
@@ -50,7 +50,7 @@ namespace IrisVision.Views
 /// 标题栏：左起信息字段（按配置开关）→ 产品型号下拉（V2.8，可直接切型号）→ 【结算本件】常驻按钮
 ///   （V2.18.12，从原【选项】下拉移出常驻，测试只拍几个点位就要传 MES 的高频操作）
 ///   → 【登录】（V2.18.16：未登录弹登录框、已登录弹账号菜单）
-///   → 【设置 ▾】（系统配置/语言/主题/数据报表/软件授权）→ 连接指示灯；
+///   → 【设置 ▾】（系统配置/软件调试[仅开发者]/语言/主题/数据报表/软件授权）→ 连接指示灯；
     ///   - 连接指示灯从右到左：●相机N..●相机1 → ●扫码枪 → ●PLC（Dock.Right 先 Add 靠左）。
     ///     扫码枪灯显示"扫码枪：已连接/未连接"，绿=已连接、红=未连接（V1.12.6，聚合刷新）；
     ///     PLC 灯三态（V1.12.11 从站模式）：绿=主站已连入 / 黄=监听就绪等待主站 / 红=监听失败
@@ -287,7 +287,7 @@ namespace IrisVision.Views
             btnLogin.Click += (s, e) => ShowLoginMenu();
 
             // ③' 设置按钮（V2.17.0 引入为「选项」，V2.18.16 更名「设置」）：
-            // 点它弹下拉（系统配置/语言/主题/数据报表/软件授权，见 ShowAboutMenu）。
+            // 点它弹下拉（系统配置/软件调试[仅开发者]/语言/主题/数据报表/软件授权，见 ShowAboutMenu）。
             // 此前 V2.15.1/V2.16.2 是标题栏两个独立切换按钮，现收进下拉，标题栏更干净。
             btnAbout.Click += (s, e) => ShowAboutMenu();
 
@@ -1748,14 +1748,15 @@ namespace IrisVision.Views
             RefreshLoginButtonText();
             _loginTip = _loginTip ?? new ToolTip();
             _loginTip.SetToolTip(btnLogin, LoginButtonTipText());
-            // 设置按钮（V2.17.0 引入为「选项」，V2.18.16 更名「设置」）：下拉含系统配置/语言/
-            // 主题/数据报表/软件授权。下拉项文本每次打开现拼（见 ShowAboutMenu），
+            // 设置按钮（V2.17.0 引入为「选项」，V2.18.16 更名「设置」）：下拉含系统配置/软件调试/
+            // 语言/主题/数据报表/软件授权。下拉项文本每次打开现拼（见 ShowAboutMenu），
             // 切语言/切主题都不用同步菜单文字。带 ▾ 箭头明确"这是下拉按钮"，
             // 否则操作员会以为点一下直接进配置、不知道里面还有语言/主题/报表。
             btnAbout.Text = I18n.T("设置 ▾", "Settings ▾");
             _aboutTip = _aboutTip ?? new ToolTip();
-            _aboutTip.SetToolTip(btnAbout, I18n.T("系统配置 / 语言 / 主题 / 数据报表 / 软件授权",
-                "System config / Language / Theme / Report / Activation"));
+            _aboutTip.SetToolTip(btnAbout, I18n.T(
+                "系统配置 / 软件调试（仅开发者） / 语言 / 主题 / 数据报表 / 软件授权",
+                "Config / Debug (dev only) / Language / Theme / Report / Activation"));
             btnManualSerial.Text = I18n.T("人工补录", "Manual");
             // 结算本件按钮（V2.18.12 从选项下拉移出）：文本必须装得下 88px 宽按钮
             // （英文 "Settle piece" 实测约 63px）；悬停提示写明"点击即生效、无确认"。
@@ -1956,14 +1957,20 @@ namespace IrisVision.Views
 
         /// <summary>
         /// 点【设置】按钮 → 在按钮下方弹出下拉（V2.17.0 引入；V2.17.1 起改真按钮列表；
-        /// V2.18.16 更名【设置】并收拢"系统配置"）。
-        /// <para><b>菜单项（固定顺序）</b>：系统配置 / 语言 / 主题 / 数据报表 / 软件授权。
-        /// 文本每次打开现拼——只显示"目标名"，点一下去哪一目了然（对照 AgingTestSystem
-        /// "关于"下拉：文字永远表示下一次去哪）。选项宽恒＝按钮宽（88），
+        /// V2.18.16 更名【设置】并收拢"系统配置"；V2.18.19 按账号权限动态出项）。
+        /// <para><b>菜单项（按显示顺序）</b>：系统配置〔权限 ≥ admin〕/ 软件调试〔仅开发者〕/
+        /// 语言 / 主题 / 数据报表 / 软件授权。文本每次打开现拼——只显示"目标名"，点一下去哪一目了然
+        /// （对照 AgingTestSystem"关于"下拉：文字永远表示下一次去哪）。选项宽恒＝按钮宽（88），
         /// 文本必须短到装得下，加长前先跑 AboutProbe harness 看裁字。</para>
-        /// <para><b>系统配置项的两重开关</b>：① <c>DisplayConfig.ShowSettingsButton=false</c>
-        /// 时整项不出现（现场想藏配置入口）；② 软件授权不可用时该项置灰（_menuSettingsEnabled，
-        /// 见 RefreshActivationPermissionState），但【软件授权】入口永不置灰——否则进不去授权=死锁。</para>
+        /// <para><b>【系统配置】的显示规则（V2.18.19，用户明确要求）</b>：
+        /// 账号权限 ≥ admin（普通账号 user / 开发者 dev）且会话有效时才出现；操作员/未登录/会话过期
+        /// 不出现（请先用标题栏【登录】按钮登录）。旧行为 <c>DisplayConfig.ShowSettingsButton=false</c>
+        /// 时整项不出现（现场想藏配置入口）；软件授权不可用时该项显示但置灰
+        /// （_menuSettingsEnabled，见 RefreshActivationPermissionState）——
+        /// 但【软件授权】入口永不置灰，否则进不去授权=死锁。</para>
+        /// <para><b>【软件调试】的显示规则（V2.18.19）</b>：只认角色=开发者（dev），不看登录校验开关
+        /// （关闭校验时开发者手动登录 dev 也应有入口）；点击进入开发者模式窗体（原"开发者点系统配置
+        /// 直进"的入口独立出来；系统配置项现在对 dev 也一律打开 SettingsForm）。</para>
         /// <para>【V2.18.12】原【结算本件】已移到标题栏常驻；【V2.18.16】原常驻【系统设置】
         /// 收进本菜单并更名【系统配置】，标题栏原位置改为【登录】按钮。</para>
         /// </summary>
@@ -1977,20 +1984,77 @@ namespace IrisVision.Views
             string licenseText = I18n.T("软件授权", "Activation");
             string reportText = I18n.T("数据报表", "Report");
             string configText = I18n.T("系统配置", "Configure");
+            string debugText = I18n.T("软件调试", "Debug");
             // 各项直拼（文本/可用性/点击处理一一对应，顺序=显示顺序），一次调用弹出。
             var items = new List<(string Text, EventHandler ClickHandler, bool Enabled)>();
-            // ① 系统配置（V2.18.16）：受"是否显示配置入口"与"软件授权"两重开关控制。
-            if (_config.Display.ShowSettingsButton)
+            // ① 系统配置（V2.18.16 收进菜单；V2.18.19 起按权限决定是否出现）：
+            //    - 未启用登录校验（security.adminEnabled=false）→ 按旧行为直接开放；
+            //    - 已启用 → 必须已登录且会话未超时，角色为普通账号或开发者（≥ admin）；
+            //    - 授权门禁 _menuSettingsEnabled 为 false（未激活/到期）时显示但置灰。
+            if (_config.Display.ShowSettingsButton && HasSystemConfigPermission())
                 items.Add((configText, (s, e) => OpenSettings(), _menuSettingsEnabled));
-            // ② 语言（点一下切到另一种语言）
+            // ② 软件调试（V2.18.19）：只认角色=开发者（不看登录校验开关——关闭校验时
+            //    开发者手动登录 dev 也应有调试入口）；点击进开发者模式窗体
+            //    （账号管理 / 相机扫码枪 PLC 通讯验证 / Siemens S7 测试页）。
+            if (HasDeveloperToolsPermission())
+                items.Add((debugText, (s, e) => OpenDeveloperMode(), true));
+            // ③ 语言（点一下切到另一种语言）
             items.Add((langText, (s, e) => ToggleLanguage(), true));
-            // ③ 主题（点一下切到另一种主题）
+            // ④ 主题（点一下切到另一种主题）
             items.Add((themeText, (s, e) => ToggleTheme(), true));
-            // ④ 数据报表
+            // ⑤ 数据报表
             items.Add((reportText, (s, e) => OpenReport(), true));
-            // ⑤ 软件授权（永不置灰，见方法注释）
+            // ⑥ 软件授权（永不置灰，见方法注释）
             items.Add((licenseText, (s, e) => OpenActivation(), true));
             ShowDropdownPopup(btnAbout, items.ToArray());
+        }
+
+        // ────────────── 菜单项权限判定（V2.18.19）──────────────
+        // 【为什么独立成 static 纯函数】"哪个账号该看到哪个菜单项"是业务规则，
+        // 回归用例（TestRunner）要能直接测边界，不允许把判断散落在 ShowAboutMenu/点击处理两处；
+        // 实例方法只负责取"当前会话 + 是否启用登录校验"两个入参。
+
+        /// <summary>
+        /// 【系统配置】菜单项可见性纯函数（V2.18.19，public 供回归用例直测）。
+        /// <para>规则：未启用登录校验（旧配置 adminEnabled=false）→ 一律开放（历史行为）；
+        /// 已启用 → 仅普通账号（Admin，含自定义 user 账号）与开发者（Developer）可见；
+        /// 操作员（Operator）/未登录（None）→ 不可见（用户要求"权限 ≥ admin 才出现"）。</para>
+        /// <para>改规则只改这里，菜单构建与点击处理都读它，禁止另写一套角色比较。</para>
+        /// </summary>
+        public static bool CanOpenSystemConfig(LoginRole role, bool securityEnabled)
+        {
+            if (!securityEnabled) return true;
+            return role == LoginRole.Admin || role == LoginRole.Developer;
+        }
+
+        /// <summary>
+        /// 【软件调试】菜单项可见性纯函数（V2.18.19，public 供回归用例直测）。
+        /// <para>规则：只认角色 = 开发者（Developer），**不看登录校验开关**。</para>
+        /// <para>为什么不像系统配置那样特判 <paramref name="securityEnabled"/>=false：关闭登录校验时
+        /// 进系统配置本来就不需要权限，多给一个"调试窗"入口不降低安全性；而现场调试恰恰常在
+        /// 关闭校验的环境做——若这里恒 false，开发者点【登录】登进 dev 后仍看不到入口，等于功能缺失。
+        /// 未登录时 role=None 自然不出现，故 <paramref name="securityEnabled"/> 参数保留只为与
+        /// <see cref="CanOpenSystemConfig"/> 签名对称、将来若需收紧可直接用。</para>
+        /// </summary>
+        public static bool CanOpenDeveloperTools(LoginRole role, bool securityEnabled)
+        {
+            return role == LoginRole.Developer;
+        }
+
+        /// <summary>当前会话是否具备【系统配置】菜单项权限（取配置开关 + 有效会话后交给纯函数）。</summary>
+        private bool HasSystemConfigPermission()
+        {
+            bool securityEnabled = _config != null && _config.Security != null && _config.Security.AdminEnabled;
+            LoginRole role = HasValidSession() ? _currentRole : LoginRole.None;
+            return CanOpenSystemConfig(role, securityEnabled);
+        }
+
+        /// <summary>当前会话是否具备【软件调试】菜单项权限（取配置开关 + 有效会话后交给纯函数）。</summary>
+        private bool HasDeveloperToolsPermission()
+        {
+            bool securityEnabled = _config != null && _config.Security != null && _config.Security.AdminEnabled;
+            LoginRole role = HasValidSession() ? _currentRole : LoginRole.None;
+            return CanOpenDeveloperTools(role, securityEnabled);
         }
 
         /// <summary>
@@ -2342,15 +2406,16 @@ namespace IrisVision.Views
         }
 
         /// <summary>
-        /// 打开【设置】→【系统配置】（V2.18.16 从标题栏常驻按钮收进菜单）。
+        /// 打开【设置】→【系统配置】（V2.18.16 从标题栏常驻按钮收进菜单；V2.18.19 权限口径收紧）。
         /// <para><b>会话判定</b>：① <c>SecurityConfig.AdminEnabled=false</c> → 直接开放（旧版行为）；
-        /// ② 已有登录会话且未超时 → 直接按当前角色分流；③ 否则弹 LoginForm 登录。</para>
-        /// <para><b>角色分流</b>：Developer → 开发者模式窗体（用户管理/通讯验证）；
-        /// 普通账号（Admin）→ 系统配置窗体 SettingsForm；Operator → 提示无权限（只读角色）。</para>
-        /// <para>【为什么从"每次点都登录"改成"会话保持"（V2.18.16）】现场一人一天要进几十次配置，
-        /// 每次都输密码会逼着操作员把密码写在显示器上——反而降低安全性。现改为登录一次、
-        /// 默认 30 分钟空闲超时（<see cref="Models.SecurityConfig.SessionTimeoutMinutes"/>，
-        /// 0=本次运行不过期），超时或点【退出登录】后必须重新登录；会话只存内存，重启不保留。</para>
+        /// ② 已有登录会话且未超时 → 按当前角色做权限校验后进配置窗体；
+        /// ③ 否则弹 LoginForm 登录。</para>
+        /// <para><b>为什么菜单项已按权限出现、这里还要判</b>：菜单弹出后到点击之间可能发生
+        /// "会话刚好超时/切换账号"，此处再走一遍登录+角色校验，避免用过期会话绕过权限。</para>
+        /// <para><b>界面去向（V2.18.19 用户明确要求）</b>：菜单一点"系统配置"就直接弹
+        /// 系统配置窗体 SettingsForm——普通账号（Admin/user）与开发者（Developer）一视同仁，
+        /// 不再因 dev 身份跳去开发者模式；操作员（Operator）提示无权限。
+        /// 开发者专属的调试入口独立为【设置】→【软件调试】（见 OpenDeveloperMode）。</para>
         /// <para>未激活置灰说明：未激活/试用到期/指纹不符时授权巡检把"系统配置"菜单项置灰
         /// （_menuSettingsEnabled=false），生产检测不受影响；【设置】入口与【软件授权】永不置灰。</para>
         /// </summary>
@@ -2381,36 +2446,29 @@ namespace IrisVision.Views
         }
 
         /// <summary>
-        /// 按角色打开对应界面（OpenSettings 通过会话校验后调用，不再做登录判定）。
-        /// <para>Developer → DeveloperModeForm（复用主窗体已有 PLC/相机/扫码枪连接，绝不新建）；
-        /// Admin（普通账号）→ SettingsForm（保存后热更）；Operator → 只提示无权限。</para>
+        /// 按角色打开系统配置（OpenSettings 通过会话校验后调用，不再做登录判定）。
+        /// <para>Admin（普通账号）/ Developer（开发者）→ SettingsForm（保存后热更）；
+        /// 其他（Operator / None）→ 只提示无权限。</para>
+        /// <para>V2.18.19：开发者不再从本入口进开发者模式窗体——调试入口独立为
+        /// 【设置】→【软件调试】（见 OpenDeveloperMode），保证"点系统配置就是配置弹窗"。</para>
         /// </summary>
         private void OpenSettingsCore(LoginRole role)
         {
             if (IsDisposed) return;
 
-            // 操作员：保留角色但不开放配置写权限（现场只用于标识"谁在操作"）
-            if (role == LoginRole.Operator)
+            // 操作员/未登录：不开放配置写权限（操作员仅标识身份；None 是防御兜底）。
+            // 判据复用公开纯函数（CanOpenSystemConfig），与菜单项可见性同一套规则。
+            if (!CanOpenSystemConfig(role, true))
             {
                 MessageBox.Show(I18n.T(
-                    "当前账号为操作员（operator），没有系统配置权限。\n如需修改配置，请用管理员或开发者账号登录。",
-                    "The current account is an operator and has no permission to change the configuration.\nSign in with an admin or developer account to modify settings."),
+                    "当前账号没有系统配置权限（需要普通账号或开发者账号）。\n如需修改配置，请用相应账号登录。",
+                    "The current account has no permission to change the configuration (a user or developer account is required).\nSign in with an appropriate account to modify settings."),
                     I18n.T("权限不足", "Permission denied"),
                     MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
 
-            // 开发者 → 开发者模式窗体（原名 DevTestForm，V2.15.10 更名）：复用主窗体已有连接，不新建；
-            // 传整个 _config 供账号管理区/用户管理写盘（账号表与配置分开存，见 UserStore）
-            if (role == LoginRole.Developer)
-            {
-                using (var test = new DeveloperModeForm(_plc, _cameras, _scanners, _config.Scanners,
-                    _imageStore, _config.Cameras, _coordinator?.LatestSerialNumber ?? "", _config, _s7Relay))
-                    test.ShowDialog(this);
-                return; // 开发者模式窗体关闭后不触发保存/热更（除账号管理外不产生配置改动）
-            }
-
-            // 其余（Admin/普通账号）→ 系统配置窗体。
+            // 普通账号 + 开发者统一进系统配置窗体。
             // V2.10.1：把主窗体标题栏型号下拉的"当前选中值"传给设置窗体，作为它的"当前型号"快照。
             // 不传 _config.ProductModel 的原因：标题栏下拉在配置型号为空时会默认选第一个候选，
             // 但 _config.ProductModel 仍是空，设置页直接读配置会得到空型号。
@@ -2422,6 +2480,36 @@ namespace IrisVision.Views
                 // V2.14.3：保存后静默热更，不再弹"配置已保存并即时生效"提示
                 // （现场操作时弹窗打断刷新观察；界面矩阵/标题栏/状态自行刷新即可感知，成败看日志）。
             }
+        }
+
+        /// <summary>
+        /// 打开【设置】→【软件调试】（V2.18.19，仅开发者账号可见/可进）：
+        /// 进入开发者模式窗体 DeveloperModeForm（账号管理 / 相机扫码枪 PLC 通讯验证 /
+        /// 西门子 S7 测试页）。
+        /// <para><b>红线（沿用 V1.12.0 起约定）</b>：复用主窗体传入的 _plc / _cameras /
+        /// _scanners / _imageStore / _s7Relay 实例，绝不新建 TcpClient/串口/连接；
+        /// 窗体除账号管理外不产生配置改动，关闭后不触发保存/热更。</para>
+        /// <para><b>再校验一次权限</b>：菜单条目创建后到点击之间可能发生会话超时或切换账号，
+        /// 这里只认"已登录且角色=Developer"（与 CanOpenDeveloperTools 同一判据，
+        /// 禁止另写一套角色比较；该纯函数不看登录校验开关，原因见其注释）。</para>
+        /// </summary>
+        private void OpenDeveloperMode()
+        {
+            if (IsDisposed) return;
+            bool securityEnabled = _config != null && _config.Security != null && _config.Security.AdminEnabled;
+            if (!CanOpenDeveloperTools(HasValidSession() ? _currentRole : LoginRole.None, securityEnabled))
+            {
+                MessageBox.Show(I18n.T(
+                    "软件调试仅开发者（dev）账号可用。\n请用开发者账号登录后再试。",
+                    "Debug tools are available to developer (dev) accounts only.\nSign in with a developer account and try again."),
+                    I18n.T("权限不足", "Permission denied"),
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
+            using (var test = new DeveloperModeForm(_plc, _cameras, _scanners, _config.Scanners,
+                _imageStore, _config.Cameras, _coordinator?.LatestSerialNumber ?? "", _config, _s7Relay))
+                test.ShowDialog(this);
         }
 
         // ────────────── 登录会话（V2.18.16 正式用户系统）──────────────
