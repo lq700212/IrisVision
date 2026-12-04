@@ -1,5 +1,93 @@
 # 版本改动记录
 
+## V2.18.16（2026-12-04）标题栏改版（登录 / 设置下拉 / 系统配置）+ 正式用户系统 + 全量按钮圆角
+
+> **背景**：本轮用户提了三件事（附界面截图与明确描述）：
+> ① 「系统设置」太占地方，要**改名「系统配置」并收进下拉选择框**；原来的「选项」按钮**改名「设置」**；
+> ② 主界面新增**「登录」按钮**，并做一套**正式用户系统**（参考 `E:\Project\HJVision` 的账号体系）；
+> ③ **所有按钮和下拉选项框都要圆角**——之前只做了部分窗体，这次要全部做完并**实际截图目检**。
+
+### 改动范围
+
+- **主界面标题栏**（`MainForm.cs` / `MainForm.Designer.cs`）：
+  - 常驻按钮从 `[人工补录][系统设置][选项]` 改为 `[人工补录] | [结算本件][登录][设置 ▾]`；
+    `btnSettings` 删除，`btnAbout` 文本改「设置 ▾」，新增 `btnLogin`。
+  - 【设置】下拉（`ShowAboutMenu` → `ShowDropdownPopup`）：系统配置（受授权/开关控制）/ 语言 / 主题 /
+    数据报表 / 软件授权；下拉项全部用库内 `KxPillButton` 自绘，弹出卡片用主题 Surface 底 +
+    `KxRoundPath.OuterRegion` 圆角 + 1px 描边 + 6px 内边距。
+  - 【系统配置】受 `_menuSettingsEnabled`（授权巡检）控制；**【设置】入口与【软件授权】永不置灰**
+    （否则未激活就进不去授权=死锁）。
+  - `SettingsForm` 窗体标题同步由「系统设置 / System Settings」改为「系统配置 / System Configuration」
+    （Designer 中文与 `ApplyLanguage` 双语两处），注释里指当前功能的"系统设置"一并更正。
+- **正式用户系统**（新增 `Utils/UserStore.cs`）：
+  - 账号表 `Config/Users.ini`（gitignore）：`[Accounts] Count=N` + 每账号 Name/Hash/Role；
+    首次播种沿用 `appconfig.json` 的 `SecurityConfig.AdminUser/AdminPasswordHash`、
+    `DevUser/DevPasswordHash`——**现场改过的旧密码不会因升级失效**；之后账号表为唯一事实来源。
+  - 三角色收敛到 `UserRoles`：`dev`（开发者：系统配置 + 开发者模式 + 用户管理）、
+    `user`（普通账号：可进系统配置）、`operator`（操作员：只能登录标识身份）。
+    `UserStore.Verify` 返回 **1/2/3**，登录窗体只认这个返回码，不再各处自己比哈希。
+  - 登录改为**会话保持**：默认 30 分钟空闲超时（`security.sessionTimeoutMinutes`，0=本次运行不过期），
+    只存内存、重启必须重新登录。时间比较收口到 `SessionPolicy.IsExpired` 纯函数
+    （含"从未登录=过期、时钟回拨不踢人"边界）。
+  - `LoginStore`：按账号分文件的 DPAPI 记住密码（`remembered_{账号}.dat`）、上次账号/历史/上次登录时间
+    （`login.json`，均在 `%LOCALAPPDATA%\IrisVision\`）；登录任一账号会清掉**另一角色**的记住文件，
+    防跨角色免密残留。
+  - 主界面【登录】：未登录点击直接弹 `LoginForm`；已登录显示账号名（>6 字符截断加 …），
+    点击弹小菜单（切换账号 / 用户管理〔仅开发者〕 / 退出登录）。
+  - 新增 `Views/UserManagerForm.cs`（开发者模式账号区双击进入）：账号表格 + 新增/重置/删除；
+    **admin/dev/Operator 三个内置账号禁删**，当前账号禁删；自定义账号一律 user 角色。
+  - `DeveloperModeForm` 账号区改读 `UserStore`：改密走 `UserStore.SetPassword` +
+    `LoginStore.ClearPassword`，不再直接改 `SecurityConfig` 哈希。
+- **全量按钮圆角（V2.18.16 口径）**：
+  - **所有原生 `Button`（设计器 + 代码式创建）一律替换为库内 `KxPillButton`**，
+    不再用 `KxPillApplier` 套 Region（V1.3.0 起 `ShouldProcess` 恒 false；
+    Region 裁原生控件只能切出"直线+一小段弧"的假圆角，实拍是鼓包）。
+  - 11 个 `Views/*.Designer.cs` + `ReportForm`（3 个）+ `UserManagerForm`（4 个）+
+    `WindowPointForm` 格子按钮（三态高亮）/编辑弹窗按钮全部换完；
+    全局 `new Button` 仅剩 `WindowPointForm` 的数组声明（元素实际是 `KxPillButton`）。
+  - 配色语义靠设计器保留的 `BackColor` 当标记：品牌蓝 (52,152,219)→主按钮
+    `Accent=PrimaryBlue`+白字；危险红（R>150 且 R−G/R−B>40）→红底白字；
+    其余→次按钮 `Accent=SecondaryButtonBackground`+TextPrimary+1px 描边。
+    形状按 Auto 档分：高≤44 且长宽比≤2.2→胶囊，否则圆角矩形（半径 8）。
+  - `KxPillButton` 库升级 **V1.4.0**：新增 `UseBackColorAsAccent`（常态底色取宿主 `BackColor`，
+    供 WindowPointForm 三态高亮复用）、禁用态保留宿主底色/字色、多行文字 `WordBreak`。
+  - `OkNgBadge`（相机窗右下角 OK/NG 徽标）由自绘直角矩形改**自绘圆角**（半径 6、白底+彩边+彩字；
+    只画圆角路径、不设 Region，四角露父容器深灰底）。
+- **测试与工具**：
+  - `TestRunner.cs` 新增 ㉗ 组 **127 条**用例（角色归一 / 账号名合法性 / 历史纯函数 / 会话时效 /
+    播种 / 校验 / 改密 / 增删 / 旧配置种子 / 坏行容错 / Count 钳制），总用例 **957 → 1084**。
+  - `UserStore` 新增路径版 `DeleteUserIn`（临时文件隔离直测）；会话超时抽 `SessionPolicy` 纯函数。
+  - `DocShot` 修两处：非空校验阈值放宽（空白窗体约 7 色，真图 ≥25 色；消除偶发误报）；
+    跑完 `Environment.Exit` 收尾（设备监控线程导致进程不退）。
+  - `docs/images/` 12 张培训配图全部重拍（标题栏 / 登录页 / 圆角按钮均为新版）。
+
+### 为什么这么改
+
+- **账号表独立成文件**：改密码/加账号不用碰 `appconfig.json`，也不会被"恢复默认配置"冲掉；
+  升级覆盖程序文件时账号不丢（`Config` 目录已被 gitignore）。
+- **登录一次、会话保持**：现场一人一天要进几十次配置，每次输密码会逼操作员把密码写在显示器上，
+  反而降低安全性；30 分钟空闲超时 +【退出登录】在安全与效率之间取平衡。
+- **按钮必须用库内自绘控件**：原生 Button 的圆角/边框/焦点框都是系统绘制，Region 只能"切角"，
+  切出来是假圆角；自绘控件才能画出抗锯齿、描边完整的真圆角。
+- **配色靠 `BackColor` 标记而不是逐个手写**：几十个按钮手写配色必错漏；
+  保留设计器原有 `BackColor` 作语义标记，`UiRound.StyleButtons` 统一映射三档，
+  新增窗体自动继承同一口径。
+
+### 优化点 / 效果
+
+- 标题栏常驻按钮从 4 个压到 3 个（结算 / 登录 / 设置），系统配置、语言、主题、报表、授权
+  收进一个下拉，界面更干净。
+- 现场旧密码（`appconfig.json` 里改过的 admin/dev）升级后照常可登录；
+  新增账号 / 删账号 / 重置密码全在用户管理里完成。
+- **真实截图目检**：DocShot 12 张 + 登录 / 补录 / 开发者 / 报表 / 用户管理 / S7 配置 / 授权
+  逐张确认，蓝/红/灰三档按钮、输入框、下拉框、窗口徽标全部圆角正常。
+- 回归全绿：**1084 条用例** + 136 条 UI 交互 + 两轮进程冒烟。
+
+### 遗留与后续
+
+- `NumericUpDown`（端口 / 保留天数 / S7 偏移）仍是直角（系统自绘边框，需整套自绘数字框，本轮未做）。
+- `KxPillInput` 的 Placeholder 在部分场景不显示（库内 TextBox 的 Paint 时机问题）。
+
 ## V2.18.15（2026-12-04）圆角口径定稿（Region 与绘制完全一致）+ 关闭钮贴最右 + 下拉框全面圆角 + 徽标真胶囊
 
 > **背景**：用户在**真实运行的软件**里逐页目检后提了 4 个问题（均有实拍图）：

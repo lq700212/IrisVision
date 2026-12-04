@@ -468,12 +468,20 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
             {
                 int r = idx / _cols, c = idx % _cols;
                 int cur = idx; // 闭包锁定当前序号，避免循环变量被所有事件共享
-                var b = new Button
+                // V2.18.16：格子改用库内自绘圆角按钮。它是"会点击的状态色卡片"
+                // （浅黄=选中 / 天蓝=交换起点 / 绿=交换完成 / 灰=禁用），
+                // 故开 UseBackColorAsAccent，让下面 RefreshCells 里的
+                // `b.BackColor = 状态色` 原样生效（换成普通模式会全部变灰）。
+                var b = new Kaleidoscope.UI.WinForms.KxPillButton
                 {
                     Dock = DockStyle.Fill,
                     Margin = new Padding(4),
-                    FlatStyle = FlatStyle.Flat,
                     Font = new Font("Microsoft YaHei", 8F, FontStyle.Bold),
+                    // 格子接近方形（1/7 宽 × 1/4 高），用圆角矩形而不是胶囊：
+                    // 宽扁格子硬裁胶囊会成椭圆（V2.14.21 实拍踩过）。
+                    PillShape = Kaleidoscope.UI.WinForms.KxPillShape.Rounded,
+                    PillRadius = 6,
+                    UseBackColorAsAccent = true,
                     Tag = cur
                 };
                 b.Click += (s, e) => OnCellClick(cur);
@@ -1165,11 +1173,37 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
             })
             {
                 var lbl = new Label { Text = I18n.T("请为该窗口选择一个相机点位：", "Select a camera point for this window:"), Location = new Point(12, 12), AutoSize = true };
-                var cmb = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Location = new Point(12, 36), Width = 306 };
+                // V2.18.16：临时弹窗也不留直角——下拉走库内自绘圆角框、按钮走自绘圆角按钮。
+                var cmb = new Kaleidoscope.UI.WinForms.KxPillComboBox
+                {
+                    DropDownStyle = ComboBoxStyle.DropDownList,
+                    Location = new Point(12, 36),
+                    Width = 306
+                };
                 foreach (var o in options) cmb.Items.Add(o.Item2);
                 cmb.SelectedIndex = defIdx < options.Count ? defIdx : 0;   // 默认当前点位；不在候选则选第一个
-                var ok = new Button { Text = I18n.T("确定", "OK"), DialogResult = DialogResult.OK, Location = new Point(236, 70), Width = 82 };
-                var cancel = new Button { Text = I18n.T("取消", "Cancel"), DialogResult = DialogResult.Cancel, Location = new Point(148, 70), Width = 82 };
+                var ok = new Kaleidoscope.UI.WinForms.KxPillButton
+                {
+                    Text = I18n.T("确定", "OK"),
+                    DialogResult = DialogResult.OK,
+                    Location = new Point(236, 70),
+                    Width = 82,
+                    Height = 26,
+                    Accent = AppTheme.PrimaryBlue,
+                    ForeColor = Color.White
+                };
+                var cancel = new Kaleidoscope.UI.WinForms.KxPillButton
+                {
+                    Text = I18n.T("取消", "Cancel"),
+                    DialogResult = DialogResult.Cancel,
+                    Location = new Point(148, 70),
+                    Width = 82,
+                    Height = 26,
+                    Accent = AppTheme.SecondaryButtonBackground,
+                    ForeColor = AppTheme.TextPrimary,
+                    BorderColor = AppTheme.Border,
+                    BorderWidth = 1
+                };
                 f.Controls.Add(lbl); f.Controls.Add(cmb); f.Controls.Add(ok); f.Controls.Add(cancel);
                 f.AcceptButton = ok; f.CancelButton = cancel;
                 if (f.ShowDialog(this) == DialogResult.OK && cmb.SelectedIndex >= 0)
@@ -1352,12 +1386,11 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
                 if (disabled)
                 {
                     // 禁用：灰底 + 灰字，醒目区分于普通格子；处于高亮状态时用同色粗边框提示
+                    // （不能换底色，否则丢失"已禁用"的视觉语义——V2.14.21 约定）。
                     b.Text = I18n.T($"窗口 {i + 1}\r\n已禁用", $"Windows {i + 1}\r\nDisabled");
                     b.BackColor = Color.FromArgb(222, 222, 222);
                     b.ForeColor = Color.FromArgb(150, 150, 150);
-                    b.UseVisualStyleBackColor = true;
-                    b.FlatAppearance.BorderColor = hl ?? Color.FromArgb(180, 180, 180);
-                    b.FlatAppearance.BorderSize = hl.HasValue ? 3 : 1;
+                    ApplyCellBorderOnly(b, hl);
                 }
                 else if (empty)
                 {
@@ -1393,23 +1426,66 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
             return null;
         }
 
+        /// <summary>
+        /// 只改格子边框、不动底色（禁用格子的高亮语义：保持灰底 + 同色粗边框）。
+        /// <para>V2.18.16：格子是库内自绘 KxPillButton 时走 BorderColor/BorderWidth；
+        /// 原生 Button 走 FlatAppearance（保留兼容分支，防有人把格子换回原生控件）。</para>
+        /// </summary>
+        private static void ApplyCellBorderOnly(Button b, Color? hl)
+        {
+            Color border = hl.HasValue ? ControlPaint.Dark(hl.Value, 0.2f) : Color.FromArgb(180, 180, 180);
+            int width = hl.HasValue ? 3 : 1;
+            var pill = b as Kaleidoscope.UI.WinForms.KxPillButton;
+            if (pill != null)
+            {
+                pill.BorderColor = border;
+                pill.BorderWidth = width;
+            }
+            else
+            {
+                b.UseVisualStyleBackColor = false;
+                b.FlatAppearance.BorderColor = border;
+                b.FlatAppearance.BorderSize = width;
+            }
+        }
+
         /// <summary>统一应用格子的"高亮/普通"底色与边框（V2.14.21）：高亮时换高亮底色 +
         /// 同色系加深粗边框（更醒目）；无高亮时恢复 fallbackBack 普通底色 + 细灰边。</summary>
         private static void ApplyCellHighlight(Button b, Color? hl, Color fallbackBack)
         {
+            // V2.18.16：格子是库内自绘 KxPillButton 时，边框走它自己的
+            // BorderColor/BorderWidth（FlatAppearance 是系统 Button 的属性，自绘不读）。
+            var pill = b as Kaleidoscope.UI.WinForms.KxPillButton;
             if (hl.HasValue)
             {
+                Color border = ControlPaint.Dark(hl.Value, 0.2f);
                 b.BackColor = hl.Value;
-                b.UseVisualStyleBackColor = false;
-                b.FlatAppearance.BorderColor = ControlPaint.Dark(hl.Value, 0.2f);
-                b.FlatAppearance.BorderSize = 3;
+                if (pill != null)
+                {
+                    pill.BorderColor = border;
+                    pill.BorderWidth = 3;
+                }
+                else
+                {
+                    b.UseVisualStyleBackColor = false;
+                    b.FlatAppearance.BorderColor = border;
+                    b.FlatAppearance.BorderSize = 3;
+                }
             }
             else
             {
                 b.BackColor = fallbackBack;
-                b.UseVisualStyleBackColor = false;
-                b.FlatAppearance.BorderColor = Color.FromArgb(180, 180, 180);
-                b.FlatAppearance.BorderSize = 1;
+                if (pill != null)
+                {
+                    pill.BorderColor = Color.FromArgb(180, 180, 180);
+                    pill.BorderWidth = 1;
+                }
+                else
+                {
+                    b.UseVisualStyleBackColor = false;
+                    b.FlatAppearance.BorderColor = Color.FromArgb(180, 180, 180);
+                    b.FlatAppearance.BorderSize = 1;
+                }
             }
         }
 

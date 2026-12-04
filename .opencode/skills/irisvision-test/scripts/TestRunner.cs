@@ -130,6 +130,7 @@ internal static class TestRunner
         TestReportService();        // ㉔ V2.18.2 本地数据报表（临时目录建库，件级+点位级查询）
         TestXlsxExport();           // ㉕ V2.18.3 报表导出 Excel（零依赖 XLSX 生成器，临时文件）
         TestRoundUi();              // ㉖ V2.18.13 圆角/胶囊控件族（纯内存控件，无窗口）
+        TestUserSystem();           // ㉗ V2.18.16 正式用户系统（临时文件隔离，不碰生产账号表）
         TestI18n();               // ⑧ 放最后（改全局语言状态）
     }
 
@@ -3688,6 +3689,174 @@ internal static class TestRunner
                 }
             }
             f.Close();
+        }
+    }
+
+    // ───────────────────────── ㉗ 正式用户系统（V2.18.16）─────────────────────────
+    /// <summary>
+    /// 账号体系纯逻辑 + 临时文件落盘直测（不碰生产 Config/Users.ini、不碰真实登录记录）。
+    /// <para>【为什么必须路径版】UserStore 的生产方法固定读写 Config/Users.ini，
+    /// 测试里直接调用会覆盖开发机账号表（与"禁止 ConfigStore.Load"同一红线）；
+    /// 故播种/校验/改密/增删全部走 *In 路径版，落盘到临时目录、测完整目录删除。</para>
+    /// </summary>
+    private static void TestUserSystem()
+    {
+        Group("㉗ V2.18.16 正式用户系统 UserStore/LoginStore（临时文件隔离，不碰生产账号表）");
+
+        // ① 角色归一：落盘统一小写，读取忽略大小写/空白，空/非法一律回落 user。
+        Eq("角色 DEV→dev", UserRoles.Dev, UserRoles.Normalize("DEV"));
+        Eq("角色 ' Operator '→operator", UserRoles.Operator, UserRoles.Normalize(" Operator "));
+        Eq("角色 User→user", UserRoles.User, UserRoles.Normalize("User"));
+        Eq("角色 空→user", UserRoles.User, UserRoles.Normalize(""));
+        Eq("角色 非法 root→user", UserRoles.User, UserRoles.Normalize("root"));
+
+        // ② 账号名合法性（路径穿越 / INI 注入 / 空白都在这里挡）
+        Check("合法账号 zhangsan_01", LoginStore.IsValidAccountName("zhangsan_01"));
+        Check("合法账号 a.b-c", LoginStore.IsValidAccountName("a.b-c"));
+        Check("32 位账号合法（上限）", LoginStore.IsValidAccountName(new string('a', 32)));
+        Check("33 位账号非法（上限 32）", !LoginStore.IsValidAccountName(new string('a', 33)));
+        Check("空账号非法", !LoginStore.IsValidAccountName(""));
+        Check("含空格非法", !LoginStore.IsValidAccountName("zhang san"));
+        Check("含分号非法（INI 注入）", !LoginStore.IsValidAccountName("a;b"));
+        Check("含路径符非法（文件名穿越）", !LoginStore.IsValidAccountName("..\\admin"));
+        Check("内置 admin 判定（忽略大小写）", UserStore.IsBuiltInUser("ADMIN"));
+        Check("内置 Operator 判定", UserStore.IsBuiltInUser("Operator"));
+        Check("自定义账号非内置", !UserStore.IsBuiltInUser("worker"));
+
+        // ③ 账号历史纯函数：置顶去重、上限 10、非法名丢弃
+        var h = LoginStore.AddToHistory(new List<string> { "admin", "dev" }, "operator");
+        Eq("历史新增置顶", "operator", h[0]);
+        Eq("历史长度 3", 3, h.Count);
+        var h2 = LoginStore.AddToHistory(new List<string> { "Admin", "dev" }, "admin");
+        Eq("历史去重后长度 2", 2, h2.Count);
+        Eq("历史去重后置顶 admin", "admin", h2[0]);
+        var h3 = new List<string>();
+        for (int i = 0; i < 15; i++) h3 = LoginStore.AddToHistory(h3, "u" + i);
+        Eq("历史上限=MaxHistory", LoginStore.MaxHistory, h3.Count);
+        Eq("历史最新在顶", "u14", h3[0]);
+        Eq("历史最老被截", "u5", h3[h3.Count - 1]);
+        Eq("非法账号不进历史", 0, LoginStore.AddToHistory(null, "带 空格").Count);
+
+        // ④ 会话时效（纯函数）：≤0 不过期、从未登录过期、恰好边界不早踢、时钟回拨不踢人
+        var now = new DateTime(2026, 12, 4, 12, 0, 0, DateTimeKind.Utc);
+        Check("会话：从未登录=过期", SessionPolicy.IsExpired(DateTime.MinValue, 30, now));
+        Check("会话：0 分钟=本次运行不过期", !SessionPolicy.IsExpired(now.AddHours(-10), 0, now));
+        Check("会话：负数=本次运行不过期", !SessionPolicy.IsExpired(now.AddHours(-10), -5, now));
+        Check("会话：29 分钟=有效", !SessionPolicy.IsExpired(now.AddMinutes(-29), 30, now));
+        Check("会话：恰好 30 分钟=有效（超过才过期）", !SessionPolicy.IsExpired(now.AddMinutes(-30), 30, now));
+        Check("会话：31 分钟=过期", SessionPolicy.IsExpired(now.AddMinutes(-31), 30, now));
+        Check("会话：时钟回拨不踢人", !SessionPolicy.IsExpired(now.AddMinutes(5), 30, now));
+
+        // ⑤ 落盘直测（临时目录；与生产 Config/Users.ini 完全隔离）
+        string dir = Path.Combine(Path.GetTempPath(), "irisvision_usertest_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        string ini = Path.Combine(dir, "Users.ini");
+        try
+        {
+            // ── 空表播种：出厂三行 + 角色正确 ──
+            UserStore.EnsureSeededIn(ini, null);
+            var acc = UserStore.LoadAccountsFrom(ini);
+            Eq("播种账号数 3", 3, acc.Count);
+            Check("播种 admin 角色=user", acc.Exists(a => a.Name == "admin" && a.Role == UserRoles.User));
+            Check("播种 dev 角色=dev", acc.Exists(a => a.Name == "dev" && a.Role == UserRoles.Dev));
+            Check("播种 Operator 角色=operator", acc.Exists(a => a.Name == "Operator" && a.Role == UserRoles.Operator));
+
+            // ── 登录校验：三角色返回码 + 错误密码/不存在/空密码 ──
+            Eq("admin/admin123 → 1", 1, UserStore.VerifyIn(ini, "admin", "admin123"));
+            Eq("dev/dev123 → 2", 2, UserStore.VerifyIn(ini, "dev", "dev123"));
+            Eq("Operator/123456 → 3", 3, UserStore.VerifyIn(ini, "Operator", "123456"));
+            Eq("用户名忽略大小写（ADMIN）", 1, UserStore.VerifyIn(ini, "ADMIN", "admin123"));
+            Eq("错误密码 → 0", 0, UserStore.VerifyIn(ini, "admin", "wrong"));
+            Eq("不存在账号 → 0", 0, UserStore.VerifyIn(ini, "nobody", "admin123"));
+            Eq("空密码 → 0", 0, UserStore.VerifyIn(ini, "admin", ""));
+            Check("ExistsIn 忽略大小写（DEV）", UserStore.ExistsIn(ini, "DEV"));
+            Check("ExistsIn 不存在返回 false", !UserStore.ExistsIn(ini, "nobody"));
+
+            // ── 旧配置种子：升级不丢现场改过的密码 ──
+            string ini2 = Path.Combine(dir, "Users2.ini");
+            var seed = new AppConfig();
+            seed.Security.AdminUser = "boss";
+            seed.Security.AdminPasswordHash = SecurityUtil.HashPassword("site-secret");
+            seed.Security.DevUser = "engineer";
+            seed.Security.DevPasswordHash = SecurityUtil.HashPassword("eng-secret");
+            UserStore.EnsureSeededIn(ini2, seed);
+            Eq("旧配置种子 admin 密码可登录", 1, UserStore.VerifyIn(ini2, "boss", "site-secret"));
+            Eq("旧配置种子 dev 密码可登录", 2, UserStore.VerifyIn(ini2, "engineer", "eng-secret"));
+            Eq("旧配置种子不出现默认 admin", 0, UserStore.VerifyIn(ini2, "admin", "admin123"));
+
+            // ── 改密码：长度校验、不存在拒、成功即生效且旧密码失效 ──
+            Check("改密<6位被拒", !UserStore.SetPasswordIn(ini, "admin", "12345"));
+            Check("改密不存在账号被拒", !UserStore.SetPasswordIn(ini, "nobody", "123456"));
+            Check("改密成功", UserStore.SetPasswordIn(ini, "admin", "newpass123"));
+            Eq("新密码可登录", 1, UserStore.VerifyIn(ini, "admin", "newpass123"));
+            Eq("旧密码失效", 0, UserStore.VerifyIn(ini, "admin", "admin123"));
+
+            // ── 加账号：非法名/短密码/重名都拒，成功一律 user 角色 ──
+            Check("加账号-中文名被拒", !UserStore.AddUserIn(ini, "张三", "123456"));
+            Check("加账号-短密码被拒", !UserStore.AddUserIn(ini, "worker", "12345"));
+            Check("加账号-重名被拒（忽略大小写）", !UserStore.AddUserIn(ini, "ADMIN", "123456"));
+            Check("加账号成功", UserStore.AddUserIn(ini, "worker", "123456"));
+            var acc2 = UserStore.LoadAccountsFrom(ini);
+            var worker = acc2.Find(a => a.Name == "worker");
+            Check("新账号已落盘", worker != null);
+            if (worker != null) Eq("新账号角色=user", UserRoles.User, worker.Role);
+            Eq("新账号可登录（返回 1）", 1, UserStore.VerifyIn(ini, "worker", "123456"));
+            Check("重复添加同名被拒", !UserStore.AddUserIn(ini, "worker", "654321"));
+
+            // ── 删除：内置三账号拒删；自定义删除后登录失败且再删返回 false ──
+            Check("删内置 admin 被拒", !UserStore.DeleteUserIn(ini, "admin"));
+            Check("删内置 dev 被拒", !UserStore.DeleteUserIn(ini, "dev"));
+            Check("删内置 Operator 被拒", !UserStore.DeleteUserIn(ini, "OPERATOR"));
+            Check("删自定义账号成功", UserStore.DeleteUserIn(ini, "worker"));
+            Eq("删后登录失败", 0, UserStore.VerifyIn(ini, "worker", "123456"));
+            Check("重复删除返回 false", !UserStore.DeleteUserIn(ini, "worker"));
+
+            // ── 播种补行：老表缺 dev/Operator 自动补，已有密码不被覆盖 ──
+            string ini3 = Path.Combine(dir, "Users3.ini");
+            File.WriteAllLines(ini3, new string[]
+            {
+                "[Accounts]", "Count=1", "[Account1]", "Name=admin",
+                "Hash=" + SecurityUtil.HashPassword("keep-me"), "Role=user",
+            }, new UTF8Encoding(false));
+            UserStore.EnsureSeededIn(ini3, null);
+            var acc3 = UserStore.LoadAccountsFrom(ini3);
+            Eq("补行后账号数 3", 3, acc3.Count);
+            Eq("补行后 admin 旧密码仍有效", 1, UserStore.VerifyIn(ini3, "admin", "keep-me"));
+            Check("补行后 dev 已补", acc3.Exists(a => a.Name == "dev"));
+            Check("补行后 Operator 已补", acc3.Exists(a => a.Name == "Operator"));
+
+            // ── admin 缺失不复活（与 HJVision 同口径：删了就是删了）──
+            string ini4 = Path.Combine(dir, "Users4.ini");
+            File.WriteAllLines(ini4, new string[]
+            {
+                "[Accounts]", "Count=1", "[Account1]", "Name=dev",
+                "Hash=" + SecurityUtil.HashPassword("devpass"), "Role=dev",
+            }, new UTF8Encoding(false));
+            UserStore.EnsureSeededIn(ini4, null);
+            Check("admin 缺失不复活", !UserStore.ExistsIn(ini4, "admin"));
+            Eq("admin 缺失时 dev 仍在", 2, UserStore.VerifyIn(ini4, "dev", "devpass"));
+
+            // ── 坏行容错：空哈希/非法名/重名丢弃；Count 超大被钳制不炸 ──
+            string ini5 = Path.Combine(dir, "Users5.ini");
+            File.WriteAllLines(ini5, new string[]
+            {
+                "[Accounts]", "Count=4",
+                "[Account1]", "Name=admin", "Hash=" + SecurityUtil.HashPassword("ok-pass"), "Role=user",
+                "[Account2]", "Name=emptyhash", "Hash=", "Role=user",
+                "[Account3]", "Name=bad name", "Hash=" + SecurityUtil.HashPassword("xxx"), "Role=user",
+                "[Account4]", "Name=ADMIN", "Hash=" + SecurityUtil.HashPassword("dup"), "Role=user",
+            }, new UTF8Encoding(false));
+            var acc5 = UserStore.LoadAccountsFrom(ini5);
+            Eq("坏行只保留合法 1 行", 1, acc5.Count);
+            Eq("坏行不影响合法行登录", 1, UserStore.VerifyIn(ini5, "admin", "ok-pass"));
+
+            string ini6 = Path.Combine(dir, "Users6.ini");
+            File.WriteAllLines(ini6, new string[] { "[Accounts]", "Count=99999" }, new UTF8Encoding(false));
+            Eq("Count 超大被钳制且不抛", 0, UserStore.LoadAccountsFrom(ini6).Count);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { }
         }
     }
 }

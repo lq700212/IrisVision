@@ -147,7 +147,14 @@ public static class DocShot
                 colors.Add((c.R >> 4) << 8 | (c.G >> 4) << 4 | (c.B >> 4));
                 if (c.R + c.G + c.B < 240) dark++;
             }
-        bool pass = colors.Count >= 12 && dark >= 15;
+        // 判定口径（V2.18.16 修）：
+        //   distinct（颜色种类）>=12 拦住"完全空白/纯色"的假图；
+        //   dark（深色采样点数）原本固定 >=15，但登录框、串口输入框这类**小尺寸白底窗体**
+        //   控件本来就少、文字笔画细，按 7px 步长采样很容易只扫到 0~7 个深色点——
+        //   实拍图明明正常（圆角按钮/输入框都在），却被判 FAIL。
+        //   故放宽为"深色点够多 **或** 颜色种类足够丰富（>=25）"：空白窗体颜色种类约 7，
+        //   有内容的小窗体通常 >=25（文字/按钮/描边/横幅各不同色）。
+        bool pass = colors.Count >= 12 && (dark >= 15 || colors.Count >= 25);
         Console.WriteLine((pass ? "[PASS] " : "[FAIL] ") + name
             + " distinct=" + colors.Count + " dark=" + dark);
         return pass;
@@ -436,6 +443,10 @@ public static class DocShot
                 }
             }
             catch (Exception ex) { Console.WriteLine("WARN 日志还原失败：" + ex.Message); }
+
+            // 防"截图跑完进程不退"（V2.18.16）：窗体里创建的设备监控/定时器/后台线程
+            // 不是后台线程，会阻止进程自然退出——显式 Exit 收尾，脚本才能拿到退出码。
+            Environment.Exit(failCount == 0 ? 0 : 1);
         }
     }
 

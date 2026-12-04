@@ -89,8 +89,8 @@ namespace IrisVision.Views
             this.txtPlcIp = new System.Windows.Forms.TextBox();
             this.lblPlcPort = new System.Windows.Forms.Label();
             this.nudPlcPort = new System.Windows.Forms.NumericUpDown();
-            this.btnModelConfig = new System.Windows.Forms.Button();
-            this.btnS7Config = new System.Windows.Forms.Button();
+            this.btnModelConfig = new Kaleidoscope.UI.WinForms.KxPillButton();
+            this.btnS7Config = new Kaleidoscope.UI.WinForms.KxPillButton();
             this.lblSnTarget = new System.Windows.Forms.Label();
             this.cmbSnTarget = new Kaleidoscope.UI.WinForms.KxPillComboBox();
             this.lblMesUrl = new System.Windows.Forms.Label();
@@ -101,11 +101,11 @@ namespace IrisVision.Views
             this.nudCols = new System.Windows.Forms.NumericUpDown();
             this.lblDir = new System.Windows.Forms.Label();
             this.txtSaveDir = new System.Windows.Forms.TextBox();
-            this.btnEditDirs = new System.Windows.Forms.Button();
+            this.btnEditDirs = new Kaleidoscope.UI.WinForms.KxPillButton();
             this.lblFile = new System.Windows.Forms.Label();
             this.txtFileNameTpl = new System.Windows.Forms.TextBox();
             this.lblPoints = new System.Windows.Forms.Label();
-            this.btnEditPoints = new System.Windows.Forms.Button();
+            this.btnEditPoints = new Kaleidoscope.UI.WinForms.KxPillButton();
             this.lblOkNg = new System.Windows.Forms.Label();
             this.chkTitleOkNg = new System.Windows.Forms.CheckBox();
             this.chkWindowOkNg = new System.Windows.Forms.CheckBox();
@@ -114,18 +114,18 @@ namespace IrisVision.Views
             this.chkAutoFit = new System.Windows.Forms.CheckBox();
             this.lblCams = new System.Windows.Forms.Label();
             this.gridCameras = new System.Windows.Forms.DataGridView();
-            this.btnAddCam = new System.Windows.Forms.Button();
-            this.btnDelCam = new System.Windows.Forms.Button();
+            this.btnAddCam = new Kaleidoscope.UI.WinForms.KxPillButton();
+            this.btnDelCam = new Kaleidoscope.UI.WinForms.KxPillButton();
             this.lblScannersTcp = new System.Windows.Forms.Label();
             this.gridScannersTcp = new System.Windows.Forms.DataGridView();
-            this.btnAddScannerTcp = new System.Windows.Forms.Button();
-            this.btnDelScannerTcp = new System.Windows.Forms.Button();
+            this.btnAddScannerTcp = new Kaleidoscope.UI.WinForms.KxPillButton();
+            this.btnDelScannerTcp = new Kaleidoscope.UI.WinForms.KxPillButton();
             this.lblScannersSerial = new System.Windows.Forms.Label();
             this.gridScannersSerial = new System.Windows.Forms.DataGridView();
-            this.btnAddScannerSerial = new System.Windows.Forms.Button();
-            this.btnDelScannerSerial = new System.Windows.Forms.Button();
-            this.btnSave = new System.Windows.Forms.Button();
-            this.btnCancel = new System.Windows.Forms.Button();
+            this.btnAddScannerSerial = new Kaleidoscope.UI.WinForms.KxPillButton();
+            this.btnDelScannerSerial = new Kaleidoscope.UI.WinForms.KxPillButton();
+            this.btnSave = new Kaleidoscope.UI.WinForms.KxPillButton();
+            this.btnCancel = new Kaleidoscope.UI.WinForms.KxPillButton();
             this.pnlScroll = new System.Windows.Forms.Panel();
             this.pnlBottom = new System.Windows.Forms.Panel();
             this.tip = new System.Windows.Forms.ToolTip(this.components);
@@ -742,7 +742,7 @@ namespace IrisVision.Views
             this.MinimizeBox = false;
             this.Name = "SettingsForm";
             this.StartPosition = System.Windows.Forms.FormStartPosition.CenterParent;
-            this.Text = "系统设置";
+            this.Text = "系统配置";
             ((System.ComponentModel.ISupportInitialize)(this.nudPlcPort)).EndInit();
             ((System.ComponentModel.ISupportInitialize)(this.nudRows)).EndInit();
             ((System.ComponentModel.ISupportInitialize)(this.nudCols)).EndInit();
@@ -763,9 +763,9 @@ namespace IrisVision.Views
         private TextBox txtPlcIp;
         private Label lblPlcPort;
         private NumericUpDown nudPlcPort;
-        private Button btnModelConfig;
+        private Kaleidoscope.UI.WinForms.KxPillButton btnModelConfig;
         // V2.18.0：S7-300 / MES 中转配置入口（弹窗编辑 s7Relay 段：IP/Rack/Slot/DB/偏移/周期）
-        private Button btnS7Config;
+        private Kaleidoscope.UI.WinForms.KxPillButton btnS7Config;
         // V2.17.3 恢复（V2.15.19 加过、V2.15.20 删除、V2.17.3 因现场"PLC 要扫码信息"再恢复）：
         // SN 去向下拉（存 sn.target，Plc/Mes 二选一）与 MES 接收地址框（存 sn.mesUrl）。
         // 放 PLC 区行尾（SN 写 PLC 的 40013~40024，属 PLC 通讯一部分）+ 显示窗口行尾。
@@ -779,11 +779,11 @@ namespace IrisVision.Views
         private NumericUpDown nudCols;
         private Label lblDir;
         private TextBox txtSaveDir;
-        private Button btnEditDirs;
+        private Kaleidoscope.UI.WinForms.KxPillButton btnEditDirs;
         private Label lblFile;
         private TextBox txtFileNameTpl;
         private Label lblPoints;
-        private Button btnEditPoints;
+        private Kaleidoscope.UI.WinForms.KxPillButton btnEditPoints;
         private Label lblOkNg;
         private CheckBox chkTitleOkNg;
         private CheckBox chkWindowOkNg;
@@ -792,18 +792,18 @@ namespace IrisVision.Views
         private CheckBox chkAutoFit;
         private Label lblCams;
         private DataGridView gridCameras;
-        private Button btnAddCam;
-        private Button btnDelCam;
+        private Kaleidoscope.UI.WinForms.KxPillButton btnAddCam;
+        private Kaleidoscope.UI.WinForms.KxPillButton btnDelCam;
         private Label lblScannersTcp;
         private DataGridView gridScannersTcp;
-        private Button btnAddScannerTcp;
-        private Button btnDelScannerTcp;
+        private Kaleidoscope.UI.WinForms.KxPillButton btnAddScannerTcp;
+        private Kaleidoscope.UI.WinForms.KxPillButton btnDelScannerTcp;
         private Label lblScannersSerial;
         private DataGridView gridScannersSerial;
-        private Button btnAddScannerSerial;
-        private Button btnDelScannerSerial;
-        private Button btnSave;
-        private Button btnCancel;
+        private Kaleidoscope.UI.WinForms.KxPillButton btnAddScannerSerial;
+        private Kaleidoscope.UI.WinForms.KxPillButton btnDelScannerSerial;
+        private Kaleidoscope.UI.WinForms.KxPillButton btnSave;
+        private Kaleidoscope.UI.WinForms.KxPillButton btnCancel;
         private Panel pnlScroll;
         private Panel pnlBottom;
         private ToolTip tip;

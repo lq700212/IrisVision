@@ -36,16 +36,16 @@ namespace IrisVision.Views
             this.lblBanner = new System.Windows.Forms.Label();
             this.pnlLogin = new System.Windows.Forms.Panel();
             this.chkRemember = new System.Windows.Forms.CheckBox();
-            this.btnChangePwd = new System.Windows.Forms.Button();
-            this.btnLogin = new System.Windows.Forms.Button();
+            this.btnChangePwd = new Kaleidoscope.UI.WinForms.KxPillButton();
+            this.btnLogin = new Kaleidoscope.UI.WinForms.KxPillButton();
             this.txtPwd = new System.Windows.Forms.TextBox();
             this.txtUser = new System.Windows.Forms.TextBox();
             this.lblUser = new System.Windows.Forms.Label();
             this.lblPwd = new System.Windows.Forms.Label();
             this.pnlChangePwd = new System.Windows.Forms.Panel();
             this.lblPwdHint = new System.Windows.Forms.Label();
-            this.btnBack = new System.Windows.Forms.Button();
-            this.btnSavePwd = new System.Windows.Forms.Button();
+            this.btnBack = new Kaleidoscope.UI.WinForms.KxPillButton();
+            this.btnSavePwd = new Kaleidoscope.UI.WinForms.KxPillButton();
             this.txtNewPwd2 = new System.Windows.Forms.TextBox();
             this.txtNewPwd = new System.Windows.Forms.TextBox();
             this.txtOldPwd = new System.Windows.Forms.TextBox();
@@ -352,8 +352,8 @@ namespace IrisVision.Views
         private Label lblPwd;
         private TextBox txtPwd;
         private CheckBox chkRemember;
-        private Button btnChangePwd;
-        private Button btnLogin;
+        private Kaleidoscope.UI.WinForms.KxPillButton btnChangePwd;
+        private Kaleidoscope.UI.WinForms.KxPillButton btnLogin;
         private Panel pnlChangePwd;
         private Label lblOldPwd;
         private TextBox txtOldPwd;
@@ -362,7 +362,7 @@ namespace IrisVision.Views
         private Label lblNewPwd2;
         private TextBox txtNewPwd2;
         private Label lblPwdHint;
-        private Button btnBack;
-        private Button btnSavePwd;
+        private Kaleidoscope.UI.WinForms.KxPillButton btnBack;
+        private Kaleidoscope.UI.WinForms.KxPillButton btnSavePwd;
     }
 }

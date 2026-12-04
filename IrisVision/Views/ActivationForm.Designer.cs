@@ -50,8 +50,8 @@ namespace IrisVision.Views
             this.lblActCode = new System.Windows.Forms.Label();
             this.txtActivationCode = new System.Windows.Forms.TextBox();
             this.lblHint = new System.Windows.Forms.Label();
-            this.btnActivate = new System.Windows.Forms.Button();
-            this.btnClose = new System.Windows.Forms.Button();
+            this.btnActivate = new Kaleidoscope.UI.WinForms.KxPillButton();
+            this.btnClose = new Kaleidoscope.UI.WinForms.KxPillButton();
             this.pnlHeader.SuspendLayout();
             this.pnlBody.SuspendLayout();
             this.SuspendLayout();
@@ -258,7 +258,7 @@ namespace IrisVision.Views
         private System.Windows.Forms.Label lblActCode;
         private System.Windows.Forms.TextBox txtActivationCode;
         private System.Windows.Forms.Label lblHint;
-        private System.Windows.Forms.Button btnActivate;
-        private System.Windows.Forms.Button btnClose;
+        private Kaleidoscope.UI.WinForms.KxPillButton btnActivate;
+        private Kaleidoscope.UI.WinForms.KxPillButton btnClose;
     }
 }

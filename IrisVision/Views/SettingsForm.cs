@@ -8,7 +8,7 @@ using IrisVision.Utils;
 namespace IrisVision.Views
 {
     /// <summary>
-    /// 系统设置窗体：直接编辑 AppConfig（引用同一实例，保存由上层 ConfigStore 完成）。
+    /// 系统配置窗体：直接编辑 AppConfig（引用同一实例，保存由上层 ConfigStore 完成）。
     ///
     ///     ┌─────────────────────────────────────────────────────────────┐
     /// │ PLC IP:  [19.87.6.1]  端口:[502] [产品型号配置…]  SN 传往:[▾]     │
@@ -781,7 +781,7 @@ namespace IrisVision.Views
         private void ApplyLanguage()
         {
             // ---- 窗体标题与静态标签/按钮（Designer 里是中文，运行时按语言覆盖）----
-            this.Text = I18n.T("系统设置", "System Settings");
+            this.Text = I18n.T("系统配置", "System Configuration");
             lblPlcIp.Text = I18n.T("PLC IP:", "PLC IP:");
             lblPlcPort.Text = I18n.T("端口:", "Port:");
             btnModelConfig.Text = I18n.T("产品型号配置…", "Model Config…");

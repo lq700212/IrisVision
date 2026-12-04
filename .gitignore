@@ -10,6 +10,12 @@ debug.log
 Config/*.json
 *.tmp
 
+# 正式用户系统账号表（V2.18.16：Config/Users.ini 存账号名 + SHA-256 哈希 + 角色，
+# 属于现场运行状态/凭据，绝不入库；首次运行 LoginForm 打开时自动播种）
+# 用 **/ 前缀同时覆盖仓库根与子目录（工程实际落在 bin/Debug/Config，已被 bin/ 兜住；
+# 这里防将来把 Config 目录搬到源码树或发布目录入库）
+**/Config/*.ini
+
 # HSL 商业授权文件（V2.18.2，商业授权码不入库；现场部署放 exe 同目录）
 hsl.dat
 

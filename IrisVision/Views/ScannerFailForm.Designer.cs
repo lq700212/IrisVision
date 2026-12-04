@@ -46,8 +46,8 @@ namespace IrisVision.Views
             this.lblMessage = new System.Windows.Forms.Label();
             this.lblFailText = new System.Windows.Forms.Label();
             this.chkMuteToday = new System.Windows.Forms.CheckBox();
-            this.btnLater = new System.Windows.Forms.Button();
-            this.btnManual = new System.Windows.Forms.Button();
+            this.btnLater = new Kaleidoscope.UI.WinForms.KxPillButton();
+            this.btnManual = new Kaleidoscope.UI.WinForms.KxPillButton();
             this.pnlHeader.SuspendLayout();
             this.SuspendLayout();
             // 
@@ -169,7 +169,7 @@ private Panel pnlHeader;
         private Label lblMessage;
         private Label lblFailText;
         private CheckBox chkMuteToday;
-        private Button btnLater;
-        private Button btnManual;
+        private Kaleidoscope.UI.WinForms.KxPillButton btnLater;
+        private Kaleidoscope.UI.WinForms.KxPillButton btnManual;
     }
 }

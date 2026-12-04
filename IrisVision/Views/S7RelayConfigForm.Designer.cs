@@ -92,8 +92,8 @@ namespace IrisVision.Views
             this.lblAggregateIdle = new System.Windows.Forms.Label();
             this.nudAggregateIdle = new System.Windows.Forms.NumericUpDown();
             this.lblHint = new System.Windows.Forms.Label();
-            this.btnOk = new System.Windows.Forms.Button();
-            this.btnCancel = new System.Windows.Forms.Button();
+            this.btnOk = new Kaleidoscope.UI.WinForms.KxPillButton();
+            this.btnCancel = new Kaleidoscope.UI.WinForms.KxPillButton();
             this.tip = new System.Windows.Forms.ToolTip(this.components);
             ((System.ComponentModel.ISupportInitialize)(this.nudRack)).BeginInit();
             ((System.ComponentModel.ISupportInitialize)(this.nudSlot)).BeginInit();
@@ -720,8 +720,8 @@ namespace IrisVision.Views
         private Label lblAggregateIdle;
         private NumericUpDown nudAggregateIdle;
         private Label lblHint;
-        private Button btnOk;
-        private Button btnCancel;
+        private Kaleidoscope.UI.WinForms.KxPillButton btnOk;
+        private Kaleidoscope.UI.WinForms.KxPillButton btnCancel;
         private ToolTip tip;
     }
 }

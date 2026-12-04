@@ -196,8 +196,17 @@ namespace IrisVision.Views
             };
             _lblSn = new Label { AutoSize = true, Text = "SN", Location = new Point(420, 15), ForeColor = AppTheme.TextPrimary };
             _txtSn = new TextBox { Width = 200, Location = new Point(446, 11) };
-            _btnQuery = new Button { Text = "查询", Width = 76, Height = 28, Location = new Point(658, 9) };
-            _btnExport = new Button { Text = "导出 Excel", Width = 100, Height = 28, Location = new Point(742, 9) };
+            // V2.18.16：自绘按钮不读系统 BackColor，配色走 Accent/ForeColor/BorderColor。
+            _btnQuery = new Kaleidoscope.UI.WinForms.KxPillButton
+            {
+                Text = "查询", Width = 76, Height = 28, Location = new Point(658, 9),
+                Accent = AppTheme.PrimaryBlue, ForeColor = Color.White
+            };
+            _btnExport = new Kaleidoscope.UI.WinForms.KxPillButton
+            {
+                Text = "导出 Excel", Width = 100, Height = 28, Location = new Point(742, 9),
+                Accent = AppTheme.PrimaryBlue, ForeColor = Color.White
+            };
             _btnQuery.Click += (s, e) => DoQuery();
             _btnExport.Click += (s, e) => DoExport();
             _txtSn.KeyDown += (s, e) => { if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; DoQuery(); } };
@@ -221,7 +230,14 @@ namespace IrisVision.Views
                 AutoSize = true, Location = new Point(12, 14), ForeColor = AppTheme.TextSecondary,
                 Text = "提示：选中件级行查看点位明细；双击明细行打开图片。"
             };
-            _btnClose = new Button { Text = "关闭", Width = 88, Height = 28, Anchor = AnchorStyles.Top | AnchorStyles.Right };
+            _btnClose = new Kaleidoscope.UI.WinForms.KxPillButton
+            {
+                Text = "关闭", Width = 88, Height = 28, Anchor = AnchorStyles.Top | AnchorStyles.Right,
+                Accent = AppTheme.SecondaryButtonBackground,
+                ForeColor = AppTheme.TextPrimary,
+                BorderColor = AppTheme.Border,
+                BorderWidth = 1
+            };
             _btnClose.Click += (s, e) => Close();
             _bottomPanel.Controls.Add(_lblStatus);
             _bottomPanel.Controls.Add(_btnClose);

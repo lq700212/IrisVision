@@ -1,5 +1,7 @@
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.Windows.Forms;
+using Kaleidoscope.UI.WinForms;
 
 namespace IrisVision.Controls
 {
@@ -51,7 +53,10 @@ namespace IrisVision.Controls
         }
 
         /// <summary>
-        /// 自绘：先画白底 + 彩色矩形框，再居中画彩色文字。
+        /// 自绘：先画白底圆角 + 彩色圆角框，再居中画彩色文字。
+        /// <para>V2.18.16：徽标由直角改为**圆角**，与标题栏 OK/NG 胶囊、各按钮同一视觉口径。
+        /// 只画圆角路径、不设 Region——四角外不填充，露出父容器深灰底，天然是圆角；
+        /// 描边走 KxRoundPath.StrokePath（内缩 1px），2px 边不会被控件边界裁掉半截。</para>
         /// </summary>
         protected override void OnPaint(PaintEventArgs e)
         {
@@ -61,14 +66,31 @@ namespace IrisVision.Controls
 
             Graphics g = e.Graphics;
             Rectangle rect = ClientRectangle;
+            if (rect.Width <= 4 || rect.Height <= 4) return;
 
-            // 白底，避免与相机深灰底混色，突出徽标
-            using (var white = new SolidBrush(Color.White))
-                g.FillRectangle(white, rect);
+            SmoothingMode oldMode = g.SmoothingMode;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            try
+            {
+                // 白底圆角，避免与相机深灰底混色，突出徽标
+                using (GraphicsPath path = KxRoundPath.RoundRectPath(rect, BadgeCornerRadius))
+                using (var white = new SolidBrush(Color.White))
+                {
+                    g.FillPath(white, path);
+                }
 
-            // 矩形框线（2px，让边框醒目）
-            using (var pen = new Pen(accent, 2f))
-                g.DrawRectangle(pen, rect.X + 1, rect.Y + 1, rect.Width - 3, rect.Height - 3);
+                // 彩色圆角框（2px，让边框醒目）
+                using (GraphicsPath stroke = KxRoundPath.StrokePath(
+                    rect.Width, rect.Height, false, BadgeCornerRadius))
+                using (var pen = new Pen(accent, 2f))
+                {
+                    g.DrawPath(pen, stroke);
+                }
+            }
+            finally
+            {
+                g.SmoothingMode = oldMode;
+            }
 
             // 框内文字：与框同色（OK 绿字 / NG 红字），垂直水平居中
             TextRenderer.DrawText(g,
@@ -79,5 +101,8 @@ namespace IrisVision.Controls
                 Color.White,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
         }
+
+        /// <summary>徽标圆角半径（px）。52x24 的小徽标用 6 已足够圆润，再大就成胶囊。</summary>
+        private const int BadgeCornerRadius = 6;
     }
 }

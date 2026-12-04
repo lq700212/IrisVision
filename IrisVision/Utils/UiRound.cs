@@ -152,6 +152,144 @@ namespace IrisVision.Utils
             });
             // 输入框套壳（TextBox 的系统边框裁不掉，改用自绘外壳）。
             KxPillInputConverter.ApplyAll(form, KxPillShape.Capsule);
+            // 自绘按钮按语义上色 + 定形状（V2.18.16）。
+            // 【为什么不靠 AppTheme.ApplyOne 上色】主题应用器会**跳过**库内圆角控件
+            // （见 AppTheme.ApplyOne 的命名空间前缀判断），KxPillButton 的底色走
+            // Accent 属性、文字色走 ForeColor，必须由本方法按设计器保留的原始
+            // BackColor 语义重新映射，否则次按钮会全部变成"品牌蓝底"。
+            StyleButtons(form);
+        }
+
+        /// <summary>
+        /// 统一给窗体内的自绘胶囊按钮（<see cref="Kaleidoscope.UI.WinForms.KxPillButton"/>）
+        /// 按语义上色 + 定形状（V2.18.16）。
+        /// <para><b>为什么需要这个方法</b>：V2.18.16 起全工程按钮从原生 Button 换成
+        /// 库内自绘 KxPillButton——原生 Button 的底色/字色由 AppTheme.ApplyOne 统一刷，
+        /// 而 AppTheme 会跳过库内控件（避免把自绘外观刷坏），所以 KxPillButton 的
+        /// <c>Accent</c>（底）与 <c>ForeColor</c>（字）必须由这里按语义显式设定，
+        /// 否则所有次按钮都会沿用 KxPillButton 的默认品牌蓝底，主次不分。</para>
+        /// <para><b>语义判定依据 = 设计器保留的 BackColor</b>：设计器里主按钮统一写
+        /// (52,152,219) 品牌蓝、危险按钮写红（如删除/写 NG），其余为次按钮。
+        /// KxPillButton 虽然不读 BackColor 绘制，但该属性值仍原样保留，正好当
+        /// "语义标记"用——不改设计器配色语义，换控件后样式自动还原。</para>
+        /// <para><b>形状口径</b>：与 <see cref="KxPillApplierOptions"/> 的 Auto 档一致——
+        /// 高 ≤44px 且长宽比 ≤2.2 用胶囊（88×30 的标题栏按钮），否则用圆角矩形 8px
+        /// （宽扁长条硬裁胶囊会成椭圆，实拍踩过）。</para>
+        /// <para><b>调用时机</b>：构造末尾（控件树建好）与 Shown（布局最终尺寸确定）各一次；
+        /// 换肤后由 <see cref="RefreshAfterTheme"/> 再刷一次。方法幂等，可重复调用。</para>
+        /// </summary>
+        /// <param name="root">根控件（窗体或面板，会递归处理全部子控件）。</param>
+        public static void StyleButtons(Control root)
+        {
+            if (root == null || root.IsDisposed) return;
+            foreach (Control c in WalkControls(root))
+            {
+                var b = c as Kaleidoscope.UI.WinForms.KxPillButton;
+                if (b == null) continue;
+                StyleOnePillButton(b);
+            }
+        }
+
+        /// <summary>单个胶囊按钮的语义上色 + 形状分档（StyleButtons 的每控件逻辑）。</summary>
+        private static void StyleOnePillButton(Kaleidoscope.UI.WinForms.KxPillButton b)
+        {
+            if (b == null || b.IsDisposed) return;
+
+            // ① 语义判定：读设计器保留的 BackColor（KxPillButton 不拿它绘制，
+            //    只当"这是主按钮/危险按钮"的标记；主题切换也不会改它）。
+            //    ⚠️ 状态色块模式（UseBackColorAsAccent=true，如 WindowPointForm 的
+            //    点位格子）**跳过配色**——它的底色就是业务状态色，不能被刷成次按钮灰。
+            Color raw = b.BackColor;
+            if (b.UseBackColorAsAccent)
+            {
+                // 只定形状（颜色由宿主 RefreshCells 按状态设置）。
+            }
+            else if (IsBrandBlue(raw))
+            {
+                // 主按钮：品牌蓝底 + 白字。
+                b.Accent = AppTheme.PrimaryBlue;
+                b.ForeColor = Color.White;
+                b.BorderWidth = 0;
+                b.HoverBackColor = null;   // 交给 KxPillButton 自动提亮
+                b.PressedBackColor = null;
+            }
+            else if (IsDangerRed(raw))
+            {
+                // 危险按钮（删除/写 NG 等）：保留原红色 + 白字。
+                b.Accent = raw;
+                b.ForeColor = Color.White;
+                b.BorderWidth = 0;
+                b.HoverBackColor = null;
+                b.PressedBackColor = null;
+            }
+            else
+            {
+                // 次按钮：主题浅灰底 + 深字 + 1px 描边（对白底/深色底都能分辨）。
+                b.Accent = AppTheme.SecondaryButtonBackground;
+                b.ForeColor = AppTheme.TextPrimary;
+                b.BorderColor = AppTheme.Border;
+                b.BorderWidth = 1;
+                // 悬停态压暗 6%（SecondaryButtonBackground 本身很浅，自动提亮几乎看不出）。
+                b.HoverBackColor = ControlPaint.Dark(AppTheme.SecondaryButtonBackground, 0.06f);
+                b.PressedBackColor = ControlPaint.Dark(AppTheme.SecondaryButtonBackground, 0.12f);
+            }
+
+            // ② 形状分档（口径同 KxPillApplier.Auto）：高 ≤44 且长宽比 ≤2.2 → 胶囊；
+            //    宽扁长条 → 圆角矩形 8px（硬裁胶囊会成椭圆）。
+            //    注意：构造期尺寸可能还是 0，跳过让 Shown 那次再定档。
+            if (b.Width <= 1 || b.Height <= 1) return;
+            int longSide = Math.Max(b.Width, b.Height);
+            int shortSide = Math.Min(b.Width, b.Height);
+            bool capsule = b.Height <= 44
+                           && shortSide > 0
+                           && (double)longSide / shortSide <= 2.2;
+            b.PillShape = capsule
+                ? Kaleidoscope.UI.WinForms.KxPillShape.Capsule
+                : Kaleidoscope.UI.WinForms.KxPillShape.Rounded;
+            if (!capsule) b.PillRadius = 8;
+        }
+
+        /// <summary>
+        /// 是否品牌蓝（设计器里主按钮的标记色，容差 18 吸收手工微调）。
+        /// </summary>
+        private static bool IsBrandBlue(Color c)
+        {
+            return Math.Abs(c.R - 52) <= 18
+                   && Math.Abs(c.G - 152) <= 18
+                   && Math.Abs(c.B - 219) <= 18;
+        }
+
+        /// <summary>
+        /// 是否危险红（删除/写 NG 等按钮的标记色）：红通道显著高于绿/蓝。
+        /// </summary>
+        private static bool IsDangerRed(Color c)
+        {
+            return c.R > 150 && c.R - c.G > 40 && c.R - c.B > 40;
+        }
+
+        /// <summary>深度优先遍历控件树（含根自身之外的子控件）。</summary>
+        private static System.Collections.Generic.IEnumerable<Control> WalkControls(Control root)
+        {
+            if (root == null) yield break;
+            var stack = new System.Collections.Generic.Stack<Control>();
+            stack.Push(root);
+            while (stack.Count > 0)
+            {
+                Control c = stack.Pop();
+                if (c == null) continue;
+                yield return c;
+                Control[] children;
+                try
+                {
+                    children = new Control[c.Controls.Count];
+                    c.Controls.CopyTo(children, 0);
+                }
+                catch { continue; }
+                for (int i = children.Length - 1; i >= 0; i--)
+                {
+                    if (children[i] != null) stack.Push(children[i]);
+                }
+            }
         }
 
         /// <summary>
@@ -169,6 +307,9 @@ namespace IrisVision.Utils
                 WatchResize = true,
                 SkipSystemBorderedInputs = true,
             });
+            // 自绘按钮的颜色不随 AppTheme 递归换肤（AppTheme 跳过库内控件），
+            // 换肤后必须在这里按新主题重刷底/字/描边（V2.18.16）。
+            StyleButtons(root);
         }
 
         /// <summary>

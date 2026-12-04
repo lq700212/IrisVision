@@ -42,8 +42,8 @@ namespace IrisVision.Views
             this.lblBanner = new System.Windows.Forms.Label();
             this.lblSerialTitle = new System.Windows.Forms.Label();
             this.txtValue = new System.Windows.Forms.TextBox();
-            this.btnOk = new System.Windows.Forms.Button();
-            this.btnCancel = new System.Windows.Forms.Button();
+            this.btnOk = new Kaleidoscope.UI.WinForms.KxPillButton();
+            this.btnCancel = new Kaleidoscope.UI.WinForms.KxPillButton();
             this.pnlHeader.SuspendLayout();
             this.SuspendLayout();
             // 
@@ -163,7 +163,7 @@ namespace IrisVision.Views
         private Label lblBanner;
         private Label lblSerialTitle;
         private TextBox txtValue;
-        private Button btnOk;
-        private Button btnCancel;
+        private Kaleidoscope.UI.WinForms.KxPillButton btnOk;
+        private Kaleidoscope.UI.WinForms.KxPillButton btnCancel;
     }
 }

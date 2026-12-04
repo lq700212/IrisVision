@@ -50,10 +50,10 @@ namespace IrisVision.Views
             this.colSel = new System.Windows.Forms.DataGridViewCheckBoxColumn();
             this.colIndex = new System.Windows.Forms.DataGridViewTextBoxColumn();
             this.colModel = new System.Windows.Forms.DataGridViewTextBoxColumn();
-            this.btnOk = new System.Windows.Forms.Button();
-            this.btnCancel = new System.Windows.Forms.Button();
-            this.btnAdd = new System.Windows.Forms.Button();
-            this.btnDelete = new System.Windows.Forms.Button();
+            this.btnOk = new Kaleidoscope.UI.WinForms.KxPillButton();
+            this.btnCancel = new Kaleidoscope.UI.WinForms.KxPillButton();
+            this.btnAdd = new Kaleidoscope.UI.WinForms.KxPillButton();
+            this.btnDelete = new Kaleidoscope.UI.WinForms.KxPillButton();
             this.pnlHeader.SuspendLayout();
             ((System.ComponentModel.ISupportInitialize)(this.grid)).BeginInit();
             this.SuspendLayout();
@@ -249,9 +249,9 @@ namespace IrisVision.Views
         private DataGridViewCheckBoxColumn colSel;
         private DataGridViewTextBoxColumn colIndex;
         private DataGridViewTextBoxColumn colModel;
-        private Button btnOk;
-        private Button btnCancel;
-        private Button btnAdd;
-        private Button btnDelete;
+        private Kaleidoscope.UI.WinForms.KxPillButton btnOk;
+        private Kaleidoscope.UI.WinForms.KxPillButton btnCancel;
+        private Kaleidoscope.UI.WinForms.KxPillButton btnAdd;
+        private Kaleidoscope.UI.WinForms.KxPillButton btnDelete;
     }
 }

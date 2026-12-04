@@ -5,7 +5,7 @@ namespace IrisVision.Views
 {
     /// <summary>
     /// MainForm 的 Visual Studio 窗体设计器分部文件（自动生成风格，可手动维护）。
-    /// 把"静态、固定数量"的控件（标题栏信息字段、产品型号下拉、系统设置按钮、
+    /// 把"静态、固定数量"的控件（标题栏信息字段、产品型号下拉、登录按钮、
     /// PLC 状态灯、底部状态栏、窗口矩阵容器）放进设计器，便于可视化拖拽排布；
     /// 运行时才确定的"动态控件"（每台相机一个状态灯、窗口矩阵里的 CameraDisplayControl）
     /// 仍在 MainForm.cs 中生成，不放进这里。
@@ -13,8 +13,8 @@ namespace IrisVision.Views
     ///   ┌──────────────────────────────────────────────────────────────┐
     ///   │ 产品型号:[cmbModel▾] 序列号:[lblSerialTitle][lblSerial·只读框]    │
     ///   │   [btnManualSerial人工补录] | 总数:[lblTotal] OK:[lblOk]      │
-    ///   │   NG:[lblNg] | [btnSettlePiece结算本件][btnSettings系统设置][btnAbout选项·最右] │
-    ///   │   （btnAbout 下拉：语言切换/主题切换/数据报表/软件授权，V2.18.12）        │
+    ///   │   NG:[lblNg] | [btnSettlePiece结算本件][btnLogin登录][btnAbout设置·最右] │
+    ///   │   （btnAbout 下拉：系统配置/语言切换/主题切换/数据报表/软件授权，V2.18.16）  │
     ///   │          ●[lblPlcStatus] ●[lblScannerStatus] ●[相机灯]        │
     ///   ├──────────────────────────────────────────────────────────────┤
     ///   │  pnlWindowScroll（AutoScroll=true，行多超高时出竖直滚动条）       │
@@ -27,7 +27,7 @@ namespace IrisVision.Views
     ///     运行时由 MainForm.InitTitleBarRuntime/RelayoutTitleBar 按"显示开关"紧凑重排。
     ///   - 产品型号（cmbModel，V2.8 可选下拉）：候选恒预置 U171/Z121（配置候选去重合并），
     ///     操作员在标题栏直接下拉切换当前生产型号，切换即生效（重建协调器按新型号查相机映射表 +
-    ///     写盘持久化），与系统设置窗体 PLC 区"产品型号"是同一个值。
+    ///     写盘持久化），与系统配置窗体 PLC 区"产品型号"是同一个值。
     ///   - lblProductPrefix 的文案与各信息字段的 Visible 由 Display 配置控制（运行时设置）。
     ///   - 连接状态灯：PLC 灯在 Designer 中先 Add（Dock.Right 先加的靠左），扫码枪状态灯
     ///     紧跟其后（第 2 位，位于 PLC 右侧），相机动灯随后由 MainForm.cs 正序循环 Add（靠右）
@@ -61,7 +61,7 @@ namespace IrisVision.Views
             this.lblPlcStatus = new System.Windows.Forms.Label();
             this.lblScannerStatus = new System.Windows.Forms.Label();
             this.lblCamPlaceholder = new System.Windows.Forms.Label();
-            this.btnSettings = new Kaleidoscope.UI.WinForms.KxPillButton();
+            this.btnLogin = new Kaleidoscope.UI.WinForms.KxPillButton();
             this.btnAbout = new Kaleidoscope.UI.WinForms.KxPillButton();
             this.btnSettlePiece = new Kaleidoscope.UI.WinForms.KxPillButton();
             this.btnManualSerial = new Kaleidoscope.UI.WinForms.KxPillButton();
@@ -95,7 +95,7 @@ namespace IrisVision.Views
             // 设计器里看不到，所以用这个占位 Label 提醒"这里是相机灯区域"；
             // 运行时 InitTitleBarRuntime 生成真灯后会把占位隐藏（隐藏控件不占 Dock 空间）。
             this.pnlTitleBar.Controls.Add(this.lblCamPlaceholder);
-            this.pnlTitleBar.Controls.Add(this.btnSettings);
+            this.pnlTitleBar.Controls.Add(this.btnLogin);
             this.pnlTitleBar.Controls.Add(this.btnAbout);
             this.pnlTitleBar.Controls.Add(this.btnSettlePiece);
             this.pnlTitleBar.Controls.Add(this.lblSep2);
@@ -156,26 +156,29 @@ namespace IrisVision.Views
             this.lblCamPlaceholder.Text = "● 相机（运行时生成）";
             this.lblCamPlaceholder.TextAlign = System.Drawing.ContentAlignment.MiddleRight;
             // 
-            // btnSettings
+            // btnLogin
+            // 登录按钮（V2.18.16）：原【系统设置】常驻按钮改为【登录】——系统设置已收进
+            // 右侧【设置】下拉（更名【系统配置】），标题栏留一个账号入口。
+            // 未登录显示"登录"，登录成功后显示当前账号名（过长截断），点击可切换账号/退出登录。
+            // 蓝底白字 88×30 与其他标题栏按钮同款；运行期位置由 RelayoutTitleBar 重排。
             // 
-            this.btnSettings.BackColor = System.Drawing.Color.FromArgb(((int)(((byte)(52)))), ((int)(((byte)(152)))), ((int)(((byte)(219)))));
-            this.btnSettings.FlatAppearance.BorderSize = 0;
-            this.btnSettings.FlatStyle = System.Windows.Forms.FlatStyle.Flat;
-            this.btnSettings.Font = new System.Drawing.Font("微软雅黑", 9F);
-            this.btnSettings.ForeColor = System.Drawing.Color.White;
-            this.btnSettings.Location = new System.Drawing.Point(853, 9);
-            this.btnSettings.Name = "btnSettings";
-            this.btnSettings.Size = new System.Drawing.Size(88, 30);
-            this.btnSettings.TabIndex = 9;
-            this.btnSettings.Text = "系统设置";
-            this.btnSettings.UseVisualStyleBackColor = false;
+            this.btnLogin.BackColor = System.Drawing.Color.FromArgb(((int)(((byte)(52)))), ((int)(((byte)(152)))), ((int)(((byte)(219)))));
+            this.btnLogin.FlatAppearance.BorderSize = 0;
+            this.btnLogin.FlatStyle = System.Windows.Forms.FlatStyle.Flat;
+            this.btnLogin.Font = new System.Drawing.Font("微软雅黑", 9F);
+            this.btnLogin.ForeColor = System.Drawing.Color.White;
+            this.btnLogin.Location = new System.Drawing.Point(853, 9);
+            this.btnLogin.Name = "btnLogin";
+            this.btnLogin.Size = new System.Drawing.Size(88, 30);
+            this.btnLogin.TabIndex = 9;
+            this.btnLogin.Text = "登录";
+            this.btnLogin.UseVisualStyleBackColor = false;
             //
             // btnAbout
-            // 选项按钮（V2.17.0）：标题栏最右，蓝底白字 88×30 与 btnSettings 同款。
-            // 点击弹真按钮下拉（语言/主题/软件授权，V2.17.1 起对齐 AgingTestSystem
-            // ShowDropdownPopup 口径：无边框窗体＋真 Button 列表，选项样式与本按钮一致，
-            // 见 MainForm.cs 的 ShowAboutMenu/ShowDropdownPopup）。运行期位置由 RelayoutTitleBar 重排。
-            //
+            // 设置按钮（V2.17.0 引入时叫「选项」；V2.18.16 起更名「设置」并收拢系统配置）：
+            // 标题栏最右，蓝底白字 88×30 与其它按钮同款。点击弹真按钮下拉：
+            // 系统配置 / 语言 / 主题 / 数据报表 / 软件授权（V2.18.16 起系统设置收进这里）。
+            // 运行期位置由 RelayoutTitleBar 重排。
             this.btnAbout.BackColor = System.Drawing.Color.FromArgb(((int)(((byte)(52)))), ((int)(((byte)(152)))), ((int)(((byte)(219)))));
             this.btnAbout.FlatAppearance.BorderSize = 0;
             this.btnAbout.FlatStyle = System.Windows.Forms.FlatStyle.Flat;
@@ -185,15 +188,15 @@ namespace IrisVision.Views
             this.btnAbout.Name = "btnAbout";
             this.btnAbout.Size = new System.Drawing.Size(88, 30);
             this.btnAbout.TabIndex = 10;
-            this.btnAbout.Text = "选项";
+            this.btnAbout.Text = "设置 ▾";
             this.btnAbout.UseVisualStyleBackColor = false;
             // 
             // btnSettlePiece
             // 结算本件按钮（V2.18.12）：从【选项】下拉移到标题栏常驻——现场测试常只拍几个点位
             // 就要把结果传给 MES，这是高频操作，藏在菜单里太绕。点击立即按已检测点位结算，
             // 不弹确认/结果对话框（结果只进左下状态栏 + 日志，见 MainForm.SettleCurrentPiece）。
-            // 蓝底白字 88×30 与系统设置/选项同款；运行期位置由 RelayoutTitleBar 重排（顺序：
-            // 分隔线 → 结算本件 → 系统设置 → 选项）。
+            // 蓝底白字 88×30 与登录/设置按钮同款；运行期位置由 RelayoutTitleBar 重排（顺序：
+            // 分隔线 → 结算本件 → 登录 → 设置）。
             // 
             this.btnSettlePiece.BackColor = System.Drawing.Color.FromArgb(((int)(((byte)(52)))), ((int)(((byte)(152)))), ((int)(((byte)(219)))));
             this.btnSettlePiece.FlatAppearance.BorderSize = 0;
@@ -300,8 +303,8 @@ namespace IrisVision.Views
             // btnManualSerial
             // 人工补录按钮（V2.14.6）：位于序列号框右侧，点击弹 SerialInputForm 手动录入/修改
             // 序列号（V2.14.7 起为手动录 SN 的唯一入口，双击序列号框已取消）。
-            // 风格参考 btnSettings（蓝底白字、Flat 无边框），
-            // 高度 30 与系统设置按钮一致，RelayoutTitleBar 里与同行控件垂直居中排布。
+            // 风格参考 btnLogin（蓝底白字、Flat 无边框），
+            // 高度 30 与登录按钮一致，RelayoutTitleBar 里与同行控件垂直居中排布。
             // 交互接线见 MainForm.SetupSerialEditor（构造时一次）。
             //
             this.btnManualSerial.BackColor = System.Drawing.Color.FromArgb(((int)(((byte)(52)))), ((int)(((byte)(152)))), ((int)(((byte)(219)))));
@@ -443,15 +446,15 @@ namespace IrisVision.Views
         /// <summary>序列号只读展示框（V2.18.13：库内自绘 KxPillDisplay，圆角外壳；
         /// 原为 Label，其 FixedSingle 系统边框裁不圆，故换成自绘控件）。</summary>
         private Kaleidoscope.UI.WinForms.KxPillDisplay lblSerial;
-        private Button btnManualSerial;   // 人工补录按钮（V2.14.6）：序列号框右侧，点击弹 SerialInputForm
+        private Kaleidoscope.UI.WinForms.KxPillButton btnManualSerial;   // 人工补录按钮（V2.14.6）：序列号框右侧，点击弹 SerialInputForm
         private Label lblSep1;
         private Label lblTotal;
         private Label lblOk;
         private Label lblNg;
         private Label lblSep2;
-        private Button btnSettings;
-        private Button btnAbout;   // 选项按钮（V2.17.0）：点弹真按钮下拉（语言/主题/数据报表/软件授权），标题栏最右
-        private Button btnSettlePiece;   // 结算本件按钮（V2.18.12）：从选项下拉移出常驻，高频测试用
+        private Kaleidoscope.UI.WinForms.KxPillButton btnLogin;   // 登录按钮（V2.18.16）：未登录显示"登录"，登录后显示当前账号
+        private Kaleidoscope.UI.WinForms.KxPillButton btnAbout;   // 设置按钮（V2.17.0 引入为「选项」，V2.18.16 更名「设置」）：点弹下拉（系统配置/语言/主题/数据报表/软件授权），标题栏最右
+        private Kaleidoscope.UI.WinForms.KxPillButton btnSettlePiece;   // 结算本件按钮（V2.18.12）：从选项下拉移出常驻，高频测试用
         private Label lblPlcStatus;
         private Label lblScannerStatus;
         private Label lblCamPlaceholder;

@@ -16,12 +16,14 @@ namespace IrisVision.Views
     /// 控制中心主窗体。
     /// 【界面布局】
     /// ┌───────────────────────────────────────────────────────────────────┐
-    /// │ 产品型号:[cmbModel▾] 序列号:[框][人工补录] | 总数:0 | [OK] | [NG] | [结算本件][系统设置][选项▾] │
-    /// │   （选项下拉：语言/主题/数据报表/软件授权真按钮列表，V2.17.1 对齐 AgingTestSystem；   │
-    /// │                                        ●PLC ●扫码枪 ●上相机 ●下相机 │
-    /// │（相机灯/下拉显示配置名称：有名称显名称，无名称回退"相机N"即序号；      │
-    /// │  ≤2台相机名限长10字符超出"…"截断、灯宽自适应，悬停看完整名/IP/状态；  │
-    /// │  ≥3台聚拢成"总标签+下拉"）                                           │
+    /// │ 产品型号:[cmbModel▾] 序列号:[框·只读][人工补录] 总数:0 OK:0 NG:0    │
+    /// │        [结算本件] [登录] [设置 ▾]      ●PLC ●扫码枪 ●上相机 ●下相机 │
+    /// │（标题栏实际为单行，受注释宽度限制拆两行示意；                        │
+    /// │  【设置 ▾】下拉：系统配置/语言/主题/数据报表/软件授权真按钮列表，    │
+    /// │  V2.17.1 对齐 AgingTestSystem、V2.18.16 按钮改名；                    │
+    /// │  相机灯/下拉显示配置名称：有名称显名称，无名称回退"相机N"即序号；    │
+    /// │  ≤2台相机名限长10字符超出"…"截断、灯宽自适应，悬停看完整名/IP/状态；│
+    /// │  ≥3台聚拢成"总标签+下拉"）                                          │
     /// ├───────────────────────────────────────────────────────────────────┤
     /// │  ┌──────┐ ┌──────┐ ┌──────┐ ┌──────┐ ┌──────┐                  │
     /// │  │ W1   │ │ W2   │ │ W3   │ │ W4   │ │ W5   │                   │
@@ -44,9 +46,10 @@ namespace IrisVision.Views
     ///   为什么恢复弹窗：框内直录时 txtSerial 本身可编辑，与扫码枪自动收码"抢"同一个输入框，
     ///   扫码枪一推码就把人工输入顶掉，且"无确认按钮"让现场不清楚什么时候生效——两条通道
     ///   应彻底隔离（扫码=自动覆盖只读框；手动=独立弹窗+确认按钮）。
-/// 标题栏：左起信息字段（按配置开关）→ 产品型号下拉（V2.8，可直接切型号）→ 结算本件按钮
-///   （V2.18.12，从【选项】下拉移出常驻，测试只拍几个点位就要传 MES 的高频操作）→ 系统设置按钮
-/// → 连接指示灯；
+/// 标题栏：左起信息字段（按配置开关）→ 产品型号下拉（V2.8，可直接切型号）→ 【结算本件】常驻按钮
+///   （V2.18.12，从原【选项】下拉移出常驻，测试只拍几个点位就要传 MES 的高频操作）
+///   → 【登录】（V2.18.16：未登录弹登录框、已登录弹账号菜单）
+///   → 【设置 ▾】（系统配置/语言/主题/数据报表/软件授权）→ 连接指示灯；
     ///   - 连接指示灯从右到左：●相机N..●相机1 → ●扫码枪 → ●PLC（Dock.Right 先 Add 靠左）。
     ///     扫码枪灯显示"扫码枪：已连接/未连接"，绿=已连接、红=未连接（V1.12.6，聚合刷新）；
     ///     PLC 灯三态（V1.12.11 从站模式）：绿=主站已连入 / 黄=监听就绪等待主站 / 红=监听失败
@@ -57,7 +60,7 @@ namespace IrisVision.Views
     /// 职责：只做界面呈现 + 事件绑定，业务编排在 ProductionCoordinator。
     /// 静态布局控件（标题栏字段/设置按钮/PLC灯/扫码枪灯/状态栏/窗口矩阵容器）在
     /// MainForm.Designer.cs 中由设计器维护；动态控件（相机灯/窗口矩阵内容）在此运行时生成。
-    /// 系统设置保存后不重启：ApplyRuntimeConfig 停旧服务层、按新配置全量重建服务与界面
+    /// 【设置】→【系统配置】保存后不重启：ApplyRuntimeConfig 停旧服务层、按新配置全量重建服务与界面
     /// （V1.6.0，连接惰性 + 后台心跳自动按新 IP 重连，等效"断开重连"）。
     /// </summary>
     public partial class MainForm : Form
@@ -77,8 +80,25 @@ namespace IrisVision.Views
         private int[] _camOverviewOrder;            // ≥3台模式下拉项排序映射：下拉项下标 i → 相机下标（掉线相机排最前，V2.15.16）
         private Panel _pnlCamOverview;              // ≥3台模式的容器：装下拉框统一垂直居中（V2.15.16 起只剩下拉框，无总标签）
         private ToolTip _camTip;                    // 相机下拉框的悬停明细提示（列出每台相机连/断）
-        private ToolTip _aboutTip;                  // 选项按钮的悬停提示（V2.17.0，惰性创建）
+        private ToolTip _aboutTip;                  // 设置按钮的悬停提示（V2.17.0 引入，V2.18.16 改名，惰性创建）
         private ToolTip _settleTip;                 // 结算本件按钮悬停提示（V2.18.12，惰性创建）
+        private ToolTip _loginTip;                  // 登录按钮悬停提示（V2.18.16，惰性创建）
+
+        // ────────────── 登录会话（V2.18.16 正式用户系统）──────────────
+        // 【为什么要有会话】旧版每次点【系统设置】都必须重新登录，一人一天要输几十遍密码，
+        // 现场直接拿胶带把密码贴在显示器上——反而更不安全。现改为"登录一次、会话保持"：
+        //   · _currentUser/_currentRole：当前登录账号与角色（None=未登录）；
+        //   · _lastAuthUtc：最近一次登录成功/授权通过的时间，用于空闲超时判定；
+        //   · 超时分钟数取 SecurityConfig.SessionTimeoutMinutes（默认 30，0=本次运行不过期）。
+        // 会话只存内存（不落盘），重启软件必须重新登录——现场共用电脑不会留下免密入口。
+        private string _currentUser = "";
+        private LoginRole _currentRole = LoginRole.None;
+        private DateTime _lastAuthUtc = DateTime.MinValue;
+
+        // 授权门禁对【设置】下拉里"系统配置"项的可用性（V2.18.16）：未激活/试用到期时置 false。
+        // 为什么用字段而不是直接改控件：系统配置已收进下拉，控件每次打开现建、没有常驻实例；
+        // 下拉构建时读这个字段决定该项 Enabled。默认 true（启动后由授权巡检刷新）。
+        private bool _menuSettingsEnabled = true;
         private ToolTip _plcTip;                    // PLC 灯悬停提示（说明三态灯当前含义，V1.12.11）
         private bool _modelComboInit;     // 型号下拉程序内初始化/刷新时防误触 SelectedIndexChanged
         private bool _modelComboWired;    // 型号下拉事件是否已挂线（构造与热更都会走 InitModelCombo，只挂一次）
@@ -110,9 +130,9 @@ namespace IrisVision.Views
 
         // 授权计时器（V2.17.0 引入；V2.18.4 判定源换成 ECDsa LicenseGate，节奏不变）：
         // Windows.Forms.Timer，1 小时一格，在 UI 线程重算授权状态：
-        // 试用到期/未激活/指纹不符 → 置灰【系统设置】按钮并提醒一次；
+        // 试用到期/未激活/指纹不符 → 置灰【设置】→【系统配置】菜单项并提醒一次；
         // 不阻断启动、不拦生产（PLC/相机/扫码照跑）；
-        // 【选项】按钮永不置灰（置灰了就进不去软件授权=死锁）。
+        // 【设置】按钮与【软件授权】菜单项永不置灰（置灰了就进不去授权=死锁）。
         private System.Windows.Forms.Timer _licenseTimer;
 
         // 序列号"人工补录"按钮悬停提示（V2.15.0 国际化：切语言时刷新文本，故存为字段）
@@ -260,12 +280,14 @@ namespace IrisVision.Views
             //    热更（ApplyRuntimeConfig）也会调用，重新按新配置候选刷新。
             InitModelCombo();
 
-            // ③ 设置按钮事件（设计器只做外观，交互在这里挂线，只挂一次）
-            btnSettings.Click += (s, e) => OpenSettings();
+            // ③ 登录按钮（V2.18.16）：原【系统设置】常驻按钮改为【登录】——系统配置已收进
+            //    【设置】下拉。未登录点它弹登录框；已登录点它弹小菜单（切换账号/退出登录/
+            //    用户管理[仅开发者]）。会话逻辑见 ShowLoginMenu / PromptLogin / OpenSettings。
+            btnLogin.Click += (s, e) => ShowLoginMenu();
 
-            // ③' 选项按钮（V2.17.0；V2.17.1 起下拉改真按钮列表，见 ShowAboutMenu）：
-            // 点【选项】弹下拉（语言/主题/软件授权）。此前 V2.15.1/V2.16.2 是标题栏两个
-            // 独立切换按钮，现收进下拉，标题栏更干净。切换逻辑抽成独立方法，直挂下拉项。
+            // ③' 设置按钮（V2.17.0 引入为「选项」，V2.18.16 更名「设置」）：
+            // 点它弹下拉（系统配置/语言/主题/数据报表/软件授权，见 ShowAboutMenu）。
+            // 此前 V2.15.1/V2.16.2 是标题栏两个独立切换按钮，现收进下拉，标题栏更干净。
             btnAbout.Click += (s, e) => ShowAboutMenu();
 
             // ③''' 结算本件（V2.18.12）：从【选项】下拉移到标题栏常驻——现场测试经常只拍几个点位
@@ -275,8 +297,8 @@ namespace IrisVision.Views
 
             // ③'' 软件授权（V2.17.0 引入；V2.18.4 换 ECDsa LicenseGate 体系）：
             // 初始化产品身份（IRIS 0x4952）+ 后台预热设备指纹（WMI 几百毫秒，不能卡 UI）+
-            // 启动一小时定时器。启动阶段不弹窗、不阻断——未激活只是把【系统设置】入口置灰，
-            // 生产检测照常；弹窗提醒发生在每小时巡检和用户点【选项】→【软件授权】时。
+            // 启动一小时定时器。启动阶段不弹窗、不阻断——未激活只是把【设置】→【系统配置】
+            // 菜单项置灰，生产检测照常；弹窗提醒发生在每小时巡检和用户点【设置】→【软件授权】时。
             LicenseRuntime.Initialize();
             LicenseRuntime.WarmupAsync();
             _licenseTimer = new System.Windows.Forms.Timer(this.components);
@@ -313,7 +335,7 @@ namespace IrisVision.Views
             {
                 UiRound.ApplyTitleBar(
                     pnlTitleBar,
-                    new Control[] { btnManualSerial, btnSettlePiece, btnSettings, btnAbout },
+                    new Control[] { btnManualSerial, btnSettlePiece, btnLogin, btnAbout },
                     new Control[] { lblOk, lblNg },
                     cmbModel,
                     lblSerial);
@@ -412,8 +434,10 @@ namespace IrisVision.Views
             lblTotal.Visible = _config.Display.ShowTotalCount;
             lblOk.Visible = _config.Display.ShowOkCount;
             lblNg.Visible = _config.Display.ShowNgCount;
-            // 系统设置按钮显隐（V1.8.4）：按配置隐藏后标题栏自动紧凑重排，隐藏期间配置只读
-            btnSettings.Visible = _config.Display.ShowSettingsButton;
+            // 【V2.18.16】原"系统设置按钮显隐"（ShowSettingsButton）改为控制
+            // 【设置】下拉里的"系统配置"菜单项是否出现——常驻按钮已取消，
+            // 配置语义不变（现场想藏配置入口，仍可用这个开关）。
+            // 实际显隐在 ShowAboutMenu 构建下拉项时判定，这里不再有常驻控件可设。
         }
 
         /// <summary>
@@ -784,10 +808,10 @@ namespace IrisVision.Views
             ApplyConfigVisibility();
 
             // 排布顺序固定：产品前缀 → 型号下拉(V2.8) → 序列号标题 → 序列号框 → 人工补录按钮(V2.14.6)
-            // → | → 总数 → OK → NG → | → 结算本件按钮(V2.18.12) → 系统设置按钮 →
-            // 选项按钮(V2.17.0，最右；此前 V2.15.1/V2.16.2 的语言/主题独立按钮已收进选项下拉菜单)
+            // → | → 总数 → OK → NG → | → 结算本件按钮(V2.18.12) → 登录按钮(V2.18.16) →
+            // 设置按钮(V2.17.0 引入为「选项」，V2.18.16 更名；语言/主题/系统配置已收进其下拉菜单)
             Control[] seq = { lblProductPrefix, cmbModel, lblSerialTitle, lblSerial, btnManualSerial,
-                              lblSep1, lblTotal, lblOk, lblNg, lblSep2, btnSettlePiece, btnSettings, btnAbout };
+                              lblSep1, lblTotal, lblOk, lblNg, lblSep2, btnSettlePiece, btnLogin, btnAbout };
 
             // 右侧 Dock 区（PLC 灯 + 相机聚拢容器）占用的总宽：Dock.Right 控件从右往左叠，
             // 每个控件之间留 6px 视觉间距（间距是内在间距，宽幅估算 ±几像素不影响正确性）。
@@ -1733,14 +1757,19 @@ namespace IrisVision.Views
                 string.IsNullOrWhiteSpace(_config.Display.ProductModelPrefix) ? "产品型号" : _config.Display.ProductModelPrefix,
                 "Model") + ":";
             lblSerialTitle.Text = I18n.T("序列号:", "Serial:");
-            btnSettings.Text = I18n.T("系统设置", "Settings");
-            // 选项按钮（V2.17.0）+ 悬停提示：下拉三项文本不在这里设——
-            // V2.17.1 起下拉是每次打开现拼的真按钮列表（见 ShowAboutMenu），切语言/切主题
-            // 都不用同步菜单文字，V2.16.3 的"两条路径都要刷"在此终结，RefreshThemeButtonText 已删。
-            btnAbout.Text = I18n.T("选项", "Options");
+            // 登录按钮（V2.18.16）：文本随会话状态——未登录"登录"，已登录显示账号名（过长截断）。
+            // 单独抽方法：切语言、登录成功、退出登录三处都要刷，避免三处各写一遍。
+            RefreshLoginButtonText();
+            _loginTip = _loginTip ?? new ToolTip();
+            _loginTip.SetToolTip(btnLogin, LoginButtonTipText());
+            // 设置按钮（V2.17.0 引入为「选项」，V2.18.16 更名「设置」）：下拉含系统配置/语言/
+            // 主题/数据报表/软件授权。下拉项文本每次打开现拼（见 ShowAboutMenu），
+            // 切语言/切主题都不用同步菜单文字。带 ▾ 箭头明确"这是下拉按钮"，
+            // 否则操作员会以为点一下直接进配置、不知道里面还有语言/主题/报表。
+            btnAbout.Text = I18n.T("设置 ▾", "Settings ▾");
             _aboutTip = _aboutTip ?? new ToolTip();
-            _aboutTip.SetToolTip(btnAbout, I18n.T("语言 / 主题 / 软件授权",
-                "Language / Theme / Software Activation"));
+            _aboutTip.SetToolTip(btnAbout, I18n.T("系统配置 / 语言 / 主题 / 数据报表 / 软件授权",
+                "System config / Language / Theme / Report / Activation"));
             btnManualSerial.Text = I18n.T("人工补录", "Manual");
             // 结算本件按钮（V2.18.12 从选项下拉移出）：文本必须装得下 88px 宽按钮
             // （英文 "Settle piece" 实测约 63px）；悬停提示写明"点击即生效、无确认"。
@@ -1895,7 +1924,7 @@ namespace IrisVision.Views
         }
 
         /// <summary>
-        /// 选项菜单：语言切换（V2.15.1 起独立按钮，V2.17.0 起收进"选项"菜单）。
+        /// 【设置 ▾】菜单：语言切换（V2.15.1 起独立按钮，V2.17.0 收进菜单，V2.18.16 随按钮更名）。
         /// 点击直接切换中/英文，立即热生效（I18n.Language 触发 LanguageChanged →
         /// ApplyLanguage 全量刷新）并写盘持久化。
         /// </summary>
@@ -1919,7 +1948,7 @@ namespace IrisVision.Views
         }
 
         /// <summary>
-        /// 选项菜单：主题切换（V2.16.2 起独立按钮，V2.17.0 起收进"选项"菜单）。
+        /// 【设置 ▾】菜单：主题切换（V2.16.2 起独立按钮，V2.17.0 收进菜单，V2.18.16 随按钮更名）。
         /// 点击直接切换深/浅色，立即热生效（AppTheme.Theme 触发 ThemeChanged → ApplyTheme
         /// 全量重刷）并写盘持久化。写盘失败处理与语言切换同策略。
         /// </summary>
@@ -1940,14 +1969,17 @@ namespace IrisVision.Views
         }
 
         /// <summary>
-        /// 点【选项】按钮 → 在按钮下方弹出下拉（V2.17.0；V2.17.1 起改真按钮列表）。
-        /// 四项文本每次打开现拼——只显示"目标名"（V2.17.2 去前缀：`English`/`深色`/`数据报表`/
-        /// `软件授权`，点一下去哪一目了然；此前"语言：English"在 88 宽按钮里被挤成两行，harness 实拍抓获）。
-        /// 选项宽恒＝按钮宽（88），文本必须短到装得下，加长前先跑 AboutProbe harness 看裁字。
-        /// 切语言/切主题后不用同步菜单文字（对照 AgingTestSystem"关于"下拉："文字永远表示
-        /// 下一次去哪，菜单每次打开现拼"）。样式见 ShowDropdownPopup（与主按钮同款蓝底白字）。
-        /// 【V2.18.12 起菜单只剩四项】原第 4 项【结算本件】已移到标题栏做成常驻按钮
-        /// （现场测试高频使用，隐藏在下拉里太绕；见 btnSettlePiece / SettleCurrentPiece）。
+        /// 点【设置】按钮 → 在按钮下方弹出下拉（V2.17.0 引入；V2.17.1 起改真按钮列表；
+        /// V2.18.16 更名【设置】并收拢"系统配置"）。
+        /// <para><b>菜单项（固定顺序）</b>：系统配置 / 语言 / 主题 / 数据报表 / 软件授权。
+        /// 文本每次打开现拼——只显示"目标名"，点一下去哪一目了然（对照 AgingTestSystem
+        /// "关于"下拉：文字永远表示下一次去哪）。选项宽恒＝按钮宽（88），
+        /// 文本必须短到装得下，加长前先跑 AboutProbe harness 看裁字。</para>
+        /// <para><b>系统配置项的两重开关</b>：① <c>DisplayConfig.ShowSettingsButton=false</c>
+        /// 时整项不出现（现场想藏配置入口）；② 软件授权不可用时该项置灰（_menuSettingsEnabled，
+        /// 见 RefreshActivationPermissionState），但【软件授权】入口永不置灰——否则进不去授权=死锁。</para>
+        /// <para>【V2.18.12】原【结算本件】已移到标题栏常驻；【V2.18.16】原常驻【系统设置】
+        /// 收进本菜单并更名【系统配置】，标题栏原位置改为【登录】按钮。</para>
         /// </summary>
         private void ShowAboutMenu()
         {
@@ -1958,12 +1990,20 @@ namespace IrisVision.Views
                 : I18n.T("深色", "Dark");
             string licenseText = I18n.T("软件授权", "Activation");
             string reportText = I18n.T("数据报表", "Report");
-            // 四项直拼（文本与点击处理一一对应，顺序=显示顺序），一次调用弹出。
-            var items = new List<(string Text, EventHandler ClickHandler)>();
-            items.Add((langText, (s, e) => ToggleLanguage()));
-            items.Add((themeText, (s, e) => ToggleTheme()));
-            items.Add((reportText, (s, e) => OpenReport()));
-            items.Add((licenseText, (s, e) => OpenActivation()));
+            string configText = I18n.T("系统配置", "Configure");
+            // 各项直拼（文本/可用性/点击处理一一对应，顺序=显示顺序），一次调用弹出。
+            var items = new List<(string Text, EventHandler ClickHandler, bool Enabled)>();
+            // ① 系统配置（V2.18.16）：受"是否显示配置入口"与"软件授权"两重开关控制。
+            if (_config.Display.ShowSettingsButton)
+                items.Add((configText, (s, e) => OpenSettings(), _menuSettingsEnabled));
+            // ② 语言（点一下切到另一种语言）
+            items.Add((langText, (s, e) => ToggleLanguage(), true));
+            // ③ 主题（点一下切到另一种主题）
+            items.Add((themeText, (s, e) => ToggleTheme(), true));
+            // ④ 数据报表
+            items.Add((reportText, (s, e) => OpenReport(), true));
+            // ⑤ 软件授权（永不置灰，见方法注释）
+            items.Add((licenseText, (s, e) => OpenActivation(), true));
             ShowDropdownPopup(btnAbout, items.ToArray());
         }
 
@@ -2092,10 +2132,11 @@ namespace IrisVision.Views
         /// 仍把窗体底设成同色兜底。
         /// </summary>
         /// <param name="hostButton">触发下拉的主按钮：下拉显示在按钮下方（兼选项样式唯一来源）</param>
-        /// <param name="items">下拉项数组（文本＋点击处理，顺序＝显示顺序）</param>
-        private void ShowDropdownPopup(Control hostButton, (string Text, EventHandler ClickHandler)[] items)
+        /// <param name="items">下拉项数组（文本＋点击处理＋是否可用，顺序＝显示顺序）；
+        /// V2.18.16 增加 Enabled：软件授权不可用时"系统配置"项显示但置灰。</param>
+        private void ShowDropdownPopup(Control hostButton, (string Text, EventHandler ClickHandler, bool Enabled)[] items)
         {
-            // ===== 1. 创建弹出窗体（无边框） =====
+            // ===== 1. 创建弹出窗体（无边框 + 圆角卡片，V2.18.16） =====
             var popup = new Form
             {
                 FormBorderStyle = FormBorderStyle.None,  // 无边框
@@ -2111,8 +2152,13 @@ namespace IrisVision.Views
                 // MinimumSize=(1,1) 让 WinForms 接管 MINMAXINFO（(0,0) 不接管照样被钳），
                 // 本下拉宽 88 起步，必须加这行才能精确落地。
                 MinimumSize = new Size(1, 1),
-                BackColor = hostButton.BackColor,        // 无裸露底，仍同色兜底
+                // V2.18.16：底色改主题 Surface（浅色=白、深色=深灰）——下拉项改成
+                // 圆角蓝按钮后，项与项之间会露出卡片底色当"缝隙"，白底/深灰底最干净。
+                BackColor = AppTheme.Surface,
             };
+            // 卡片四周留一点内边距，让圆角按钮不贴卡片边缘（贴边会看起来像直角）。
+            const int PopupPad = 6;
+            const int PopupCorner = 10;
 
             // ===== 2. 计算弹出窗体尺寸 =====
             // 选项格＝按钮宽（V2.17.2 用户要求等宽对齐）× ComputePopupItemSize 算出的行高；
@@ -2129,7 +2175,25 @@ namespace IrisVision.Views
             Size itemSize = ComputePopupItemSize(hostButton.Width, hostButton.Height, maxTextW, textH);
             int itemWidth = itemSize.Width;
             int itemHeight = itemSize.Height;
-            popup.ClientSize = new Size(itemWidth, itemHeight * items.Length);
+            // V2.18.16：卡片 = 按钮列宽 + 左右内边距；高 = 行高×项数 + 上下内边距。
+            popup.ClientSize = new Size(itemWidth + PopupPad * 2,
+                                        itemHeight * items.Length + PopupPad * 2);
+
+            // 卡片圆角外形 + 1px 描边（自绘描边画在 Region 内侧，圆弧不会被硬裁出断口）。
+            // 为什么整张卡片也裁 Region：下拉是"一叠圆角按钮"托在矩形白底上会露四个直角，
+            // 与项目"所有下拉/按钮都圆角"的视觉口径不一致（用户实拍反馈过）。
+            popup.Region = Kaleidoscope.UI.WinForms.KxRoundPath.OuterRegion(
+                popup.ClientSize.Width, popup.ClientSize.Height, false, PopupCorner);
+            popup.Paint += (s, e) =>
+            {
+                using (var path = Kaleidoscope.UI.WinForms.KxRoundPath.RoundRect(
+                    popup.ClientSize.Width, popup.ClientSize.Height, PopupCorner))
+                using (var pen = new Pen(AppTheme.Border, 1f))
+                {
+                    e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                    e.Graphics.DrawPath(pen, path);
+                }
+            };
 
             // ===== 3. TableLayoutPanel 垂直排列选项按钮 =====
             var layout = new TableLayoutPanel
@@ -2137,8 +2201,9 @@ namespace IrisVision.Views
                 Dock = DockStyle.Fill,
                 ColumnCount = 1,
                 RowCount = items.Length,
-                Padding = new Padding(0),
-                Margin = new Padding(0)
+                Padding = new Padding(PopupPad),   // 与卡片内边距一致
+                Margin = new Padding(0),
+                BackColor = AppTheme.Surface,
             };
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, itemWidth));
             for (int i = 0; i < items.Length; i++)
@@ -2146,22 +2211,31 @@ namespace IrisVision.Views
                 layout.RowStyles.Add(new RowStyle(SizeType.Absolute, itemHeight));
             }
 
-            // ===== 4. 每个下拉项一个真按钮（样式和主按钮一致） =====
+            // ===== 4. 每个下拉项一个自绘圆角按钮（V2.18.16：从原生直角 Button 换 KxPillButton） =====
+            // 【为什么必须换自绘控件】原生 Button + Region 裁出来是"直线+一小段弧"的假圆角，
+            // 端头会有鼓包（V2.18.15 口径，实拍 OK/NG 徽标坐实）；纯色控件要真圆角只能用
+            // 库内自绘控件。原生 Button 的系统焦点虚线框也裁不掉。
             for (int i = 0; i < items.Length; i++)
             {
                 var item = items[i];
-                var btn = new Button
+                var btn = new Kaleidoscope.UI.WinForms.KxPillButton
                 {
                     Text = item.Text,               // 下拉项文本
                     Dock = DockStyle.Fill,          // 填满单元格
-                    Margin = new Padding(0),        // 无外边距，紧贴相邻项
-                    BackColor = hostButton.BackColor, // 继承主按钮底色（品牌蓝）
-                    ForeColor = hostButton.ForeColor, // 继承主按钮字色（白）
-                    FlatStyle = FlatStyle.Flat,     // 扁平化（与主按钮一致）
-                    Cursor = Cursors.Hand,          // 悬停手型
-                    Font = hostButton.Font          // 继承主按钮字体（只引用不 new，不泄漏）
+                    // 上下各留 1px 缝：让相邻两行的圆角之间露出卡片底色，
+                    // 视觉上是"一叠各自的圆角按钮"，不会粘成一整块。
+                    Margin = new Padding(0, 1, 0, 1),
+                    ForeColor = Color.White,        // 与标题栏主按钮一致：蓝底白字
+                    Font = hostButton.Font,         // 继承主按钮字体（只引用不 new，不泄漏）
+                    Enabled = item.Enabled,         // V2.18.16：未激活时"系统配置"置灰
+                    Cursor = item.Enabled ? Cursors.Hand : Cursors.Default,
+                    TabStop = false,                // 菜单项不进 Tab 链（Esc/鼠标操作）
+                    Accent = AppTheme.PrimaryBlue,  // 自绘控件用 Accent 铺底，不读 BackColor
+                    PillShape = Kaleidoscope.UI.WinForms.KxPillShape.Rounded, // 圆角矩形（非胶囊）
+                    PillRadius = 6,
                 };
-                btn.FlatAppearance.BorderSize = 0;  // 无边框（与主按钮一致）
+                // 禁用项：KxPillButton 内部按系统禁用色（浅灰底 + 灰字）绘制，
+                // 在白/深灰卡片上对比清楚，不需要再手调底色。
 
                 // 点选项：先关弹出窗，再执行业务。循环变量先抄到局部，
                 // 避免闭包捕获同一个 i（C#5 之前 foreach 经典坑，这里顺手防住）。
@@ -2201,7 +2275,7 @@ namespace IrisVision.Views
         }
 
         /// <summary>
-        /// 选项菜单 → 数据报表（V2.18.2）：打开本地报表窗口，按件/点位查检测记录。
+        /// 【设置 ▾】菜单 → 数据报表（V2.18.2；V2.18.16 随按钮更名）：打开本地报表窗口，按件/点位查检测记录。
         /// 报表服务归主窗体所有，可能因 report.enabled=false 未启动——窗口自身会提示"未启用"，
         /// 这里照样允许打开（现场可借此确认库路径与配置状态），不做任何拦截。
         /// 模态打开（与授权窗一致），报表读取在窗口内的后台线程，不卡主界面。
@@ -2216,8 +2290,8 @@ namespace IrisVision.Views
         }
 
         /// <summary>
-        /// 选项菜单 → 软件授权（V2.17.0 引入；V2.18.4 换 ECDsa 体系）。
-        /// 激活无需任何权限，人人可开（未激活被置灰的是【系统设置】，本入口永不置灰，
+        /// 【设置 ▾】菜单 → 软件授权（V2.17.0 引入；V2.18.4 换 ECDsa；V2.18.16 随按钮更名）。
+        /// 激活无需任何权限，人人可开（未激活被置灰的是【系统配置】菜单项，本入口与【设置】按钮永不置灰，
         /// 否则进不去授权=死锁）。激活成功后重算一次状态并即时解灰，不用重启。
         /// </summary>
         private void OpenActivation()
@@ -2234,7 +2308,7 @@ namespace IrisVision.Views
         }
 
         /// <summary>
-        /// 重算授权状态并按结果解灰/置灰【系统设置】入口（授权状态的唯一落点）。
+        /// 重算授权状态并按结果解灰/置灰【设置】→【系统配置】入口（授权状态的唯一落点）。
         /// <para>做什么：调 <see cref="LicenseRuntime.Refresh"/>（库内验签/产品隔离/指纹/
         /// 挑战/到期/回拨水位全链重算），允许生产就解灰，否则置灰。</para>
         /// <para>为什么这么写：只认重算结论、不认弹窗标记——用户打开激活窗看看就关、
@@ -2248,8 +2322,7 @@ namespace IrisVision.Views
             {
                 if (IsDisposed || Disposing) return;
                 bool allowed = LicenseRuntime.Refresh();
-                try { btnSettings.Enabled = allowed; }
-                catch { }
+                _menuSettingsEnabled = allowed;   // V2.18.16：置灰落点从常驻按钮改为"系统配置"菜单项
             }
             catch { /* 重查永不拖垮主窗 */ }
         }
@@ -2257,8 +2330,8 @@ namespace IrisVision.Views
         /// <summary>
         /// 授权巡检（V2.17.0 引入，1 小时一次；V2.18.4 判定源换 ECDsa LicenseGate）。
         /// 先 Refresh 重算全链（验签/产品隔离/指纹/挑战/到期/回拨水位），再按
-        /// IsProductionAllowed 置灰或解灰【系统设置】；不可用时弹窗提醒一次。
-        /// 生产检测不受影响（PLC/相机/扫码照跑），【选项】入口永不置灰。
+        /// IsProductionAllowed 置灰或解灰【系统配置】菜单项；不可用时弹窗提醒一次。
+        /// 生产检测不受影响（PLC/相机/扫码照跑），【设置】按钮与【软件授权】永不置灰。
         /// Forms.Timer 在 UI 线程触发，可直接操作控件/弹窗，无需 Invoke。
         /// </summary>
         private void LicenseTimer_Tick(object sender, EventArgs e)
@@ -2267,16 +2340,15 @@ namespace IrisVision.Views
             {
                 if (IsDisposed || Disposing) return;
                 bool allowed = LicenseRuntime.Refresh();
-                try { btnSettings.Enabled = allowed; }
-                catch { }
+                _menuSettingsEnabled = allowed;   // V2.18.16：落点改为"系统配置"菜单项
                 if (allowed) return;
 
                 string reason = LicenseRuntime.LastReason;
                 string detail = string.IsNullOrEmpty(reason) ? "" : ("\n" + reason);
                 MessageBox.Show(
                     I18n.T(
-                        "软件授权不可用，请联系厂商（主界面【选项】→【软件授权】）。生产检测不受影响。" + detail,
-                        "Software license unavailable, please contact the vendor (Options -> Activation). Production is not affected." + detail),
+                        "软件授权不可用，请联系厂商（主界面【设置】→【软件授权】）。生产检测不受影响。" + detail,
+                        "Software license unavailable, please contact the vendor (Settings -> Activation). Production is not affected." + detail),
                     I18n.T("软件授权", "Software Activation"),
                     MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
@@ -2284,48 +2356,78 @@ namespace IrisVision.Views
         }
 
         /// <summary>
-        /// 打开系统设置：保存后写盘并热生效（V1.6.0 起免重启）。</summary>
-        /// 【V1.9.0 管理员登录】每次点击先校验账号（SecurityConfig.AdminEnabled=true 时，
-        /// 弹 LoginForm 登录，只有验证通过才放行），防止现场操作员随意改关键配置。
-        /// 【V1.12.0 双账号分流】LoginForm 校验通过后按角色（login.Role）决定打开哪个界面：
-        ///   - LoginRole.Admin → 系统设置窗体 SettingsForm（改配置，原行为）；
-        ///   - LoginRole.Developer → 开发者模式窗体 DeveloperModeForm（原名 DevTestForm，相机/PLC 通讯验证 + 账号管理）。
-        /// 开发者账号进入功能测试后不写盘、不改配置，且复用主窗体已建好的 PLC/相机连接。
-        /// 未激活置灰说明（V2.17.0 引入；V2.18.4 判定源换 ECDsa LicenseGate）：
-        /// 未激活/试用到期/指纹不符时授权巡检会把 btnSettings 置灰（= 用户权限入口），
-        /// 生产检测不受影响；【选项】菜单永不置灰。
+        /// 打开【设置】→【系统配置】（V2.18.16 从标题栏常驻按钮收进菜单）。
+        /// <para><b>会话判定</b>：① <c>SecurityConfig.AdminEnabled=false</c> → 直接开放（旧版行为）；
+        /// ② 已有登录会话且未超时 → 直接按当前角色分流；③ 否则弹 LoginForm 登录。</para>
+        /// <para><b>角色分流</b>：Developer → 开发者模式窗体（用户管理/通讯验证）；
+        /// 普通账号（Admin）→ 系统配置窗体 SettingsForm；Operator → 提示无权限（只读角色）。</para>
+        /// <para>【为什么从"每次点都登录"改成"会话保持"（V2.18.16）】现场一人一天要进几十次配置，
+        /// 每次都输密码会逼着操作员把密码写在显示器上——反而降低安全性。现改为登录一次、
+        /// 默认 30 分钟空闲超时（<see cref="Models.SecurityConfig.SessionTimeoutMinutes"/>，
+        /// 0=本次运行不过期），超时或点【退出登录】后必须重新登录；会话只存内存，重启不保留。</para>
+        /// <para>未激活置灰说明：未激活/试用到期/指纹不符时授权巡检把"系统配置"菜单项置灰
+        /// （_menuSettingsEnabled=false），生产检测不受影响；【设置】入口与【软件授权】永不置灰。</para>
         /// </summary>
         private void OpenSettings()
         {
-            // 登录校验（V1.9.0）：启用时每次点都要求登录，无"记住登录状态"。
-            // 传整个 _config：LoginForm 里不仅能登录，还能修改管理员密码（改后直接写盘）。
-            if (_config.Security.AdminEnabled)
+            // ① 未启用登录校验：直接开放（等同旧版 SecurityConfig.AdminEnabled=false）
+            if (_config == null || _config.Security == null || !_config.Security.AdminEnabled)
             {
-                using (var login = new LoginForm(_config))
-                {
-                    if (login.ShowDialog(this) != DialogResult.OK)
-                        return; // 取消/连续失败：不进任何界面
-
-                    // 开发者账号 → 开发者模式窗体（原名 DevTestForm，V2.15.10 更名）：复用主窗体已有连接，不新建；
-                    // V2.15.10 追加整个 _config 供"账号管理"区改密码写盘（SecurityConfig + ConfigStore.Save）
-                    if (login.Role == LoginRole.Developer)
-                    {
-                        using (var test = new DeveloperModeForm(_plc, _cameras, _scanners, _config.Scanners,
-                            _imageStore, _config.Cameras, _coordinator?.LatestSerialNumber ?? "", _config, _s7Relay))
-                            test.ShowDialog(this);
-                        return; // 开发者模式窗体关闭后不触发保存/热更（除账号管理区外不产生配置改动）
-                    }
-                    // 其余（Admin）继续走系统设置
-                }
+                OpenSettingsCore(LoginRole.Admin);
+                return;
             }
 
+            // ② 已有有效会话：直接按当前角色分流（不再重复弹登录框）
+            if (HasValidSession())
+            {
+                OpenSettingsCore(_currentRole);
+                return;
+            }
+
+            // ③ 无会话/会话超时：弹登录框（传整个 _config：LoginForm 里还能改密码）
+            using (var login = new LoginForm(_config))
+            {
+                if (login.ShowDialog(this) != DialogResult.OK)
+                    return; // 取消/连续失败：不进任何界面
+                SetUserSession(login.UserName, login.Role);
+                OpenSettingsCore(login.Role);
+            }
+        }
+
+        /// <summary>
+        /// 按角色打开对应界面（OpenSettings 通过会话校验后调用，不再做登录判定）。
+        /// <para>Developer → DeveloperModeForm（复用主窗体已有 PLC/相机/扫码枪连接，绝不新建）；
+        /// Admin（普通账号）→ SettingsForm（保存后热更）；Operator → 只提示无权限。</para>
+        /// </summary>
+        private void OpenSettingsCore(LoginRole role)
+        {
+            if (IsDisposed) return;
+
+            // 操作员：保留角色但不开放配置写权限（现场只用于标识"谁在操作"）
+            if (role == LoginRole.Operator)
+            {
+                MessageBox.Show(I18n.T(
+                    "当前账号为操作员（operator），没有系统配置权限。\n如需修改配置，请用管理员或开发者账号登录。",
+                    "The current account is an operator and has no permission to change the configuration.\nSign in with an admin or developer account to modify settings."),
+                    I18n.T("权限不足", "Permission denied"),
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
+            // 开发者 → 开发者模式窗体（原名 DevTestForm，V2.15.10 更名）：复用主窗体已有连接，不新建；
+            // 传整个 _config 供账号管理区/用户管理写盘（账号表与配置分开存，见 UserStore）
+            if (role == LoginRole.Developer)
+            {
+                using (var test = new DeveloperModeForm(_plc, _cameras, _scanners, _config.Scanners,
+                    _imageStore, _config.Cameras, _coordinator?.LatestSerialNumber ?? "", _config, _s7Relay))
+                    test.ShowDialog(this);
+                return; // 开发者模式窗体关闭后不触发保存/热更（除账号管理外不产生配置改动）
+            }
+
+            // 其余（Admin/普通账号）→ 系统配置窗体。
             // V2.10.1：把主窗体标题栏型号下拉的"当前选中值"传给设置窗体，作为它的"当前型号"快照。
             // 不传 _config.ProductModel 的原因：标题栏下拉在配置型号为空时会默认选第一个候选，
-            // 但 _config.ProductModel 仍是空，设置页直接读配置会得到空型号（V2.14.24 起用于
-            // SettingsForm._currentModel 的初始化、自适应铺排计算与 WindowPointForm 打开时的初选型号）。
-            // V2.12.x：配置对话框（SettingsForm→WindowPointForm）里切型号【不实时影响主界面】——
-            // 只更新设置窗体内的 _currentModel（OnSave 时写 _cfg.ProductModel），用户点【保存】后
-            // 本方法下面的 ApplyRuntimeConfig 才刷新标题栏型号下拉 + 窗口矩阵 + 协调器（见 ApplyRuntimeConfig）。
+            // 但 _config.ProductModel 仍是空，设置页直接读配置会得到空型号。
             using (var dlg = new SettingsForm(_config, cmbModel.SelectedItem?.ToString()))
             {
                 if (dlg.ShowDialog(this) != DialogResult.OK) return;
@@ -2333,6 +2435,151 @@ namespace IrisVision.Views
                 ApplyRuntimeConfig();   // 保存即生效：停旧服务、按新配置重建服务层与界面
                 // V2.14.3：保存后静默热更，不再弹"配置已保存并即时生效"提示
                 // （现场操作时弹窗打断刷新观察；界面矩阵/标题栏/状态自行刷新即可感知，成败看日志）。
+            }
+        }
+
+        // ────────────── 登录会话（V2.18.16 正式用户系统）──────────────
+
+        /// <summary>
+        /// 当前会话是否有效：已登录 + 未超时。
+        /// <para>超时分钟数取 <see cref="Models.SecurityConfig.SessionTimeoutMinutes"/>：
+        /// ≤0 表示本次运行内不过期；默认 30 分钟。超时后点【系统配置】会重新弹登录框，
+        /// 但标题栏仍显示上次账号名——那只是"最近登录的人"，不代表还有权限
+        /// （刷新文本见 <see cref="RefreshLoginButtonText"/>，会话失效不定时主动清，
+        /// 避免用户填一半配置时标题栏突然变回"登录"）。</para>
+        /// </summary>
+        private bool HasValidSession()
+        {
+            if (_currentRole == LoginRole.None || string.IsNullOrEmpty(_currentUser)) return false;
+            int minutes = _config != null && _config.Security != null
+                ? _config.Security.SessionTimeoutMinutes
+                : SessionPolicy.DefaultTimeoutMinutes;
+            // 时间比较收口到 SessionPolicy（纯函数，回归用例直测边界）：
+            // ≤0=不过期、从未登录=过期、时钟回拨=不踢人。
+            return !SessionPolicy.IsExpired(_lastAuthUtc, minutes, DateTime.UtcNow);
+        }
+
+        /// <summary>记录登录成功（写会话字段 + 刷新标题栏按钮文本/提示）。</summary>
+        private void SetUserSession(string user, LoginRole role)
+        {
+            _currentUser = (user ?? "").Trim();
+            _currentRole = role;
+            _lastAuthUtc = DateTime.UtcNow;
+            RefreshLoginButtonText();
+            if (_loginTip != null) _loginTip.SetToolTip(btnLogin, LoginButtonTipText());
+        }
+
+        /// <summary>退出登录（点登录按钮下拉的【退出登录】）：清会话字段并刷新按钮文本。</summary>
+        private void ClearUserSession()
+        {
+            _currentUser = "";
+            _currentRole = LoginRole.None;
+            _lastAuthUtc = DateTime.MinValue;
+            RefreshLoginButtonText();
+            if (_loginTip != null) _loginTip.SetToolTip(btnLogin, LoginButtonTipText());
+            LogHelper.Info("已退出登录");
+        }
+
+        /// <summary>
+        /// 刷新登录按钮文本（V2.18.16）：未登录显示"登录"，已登录显示账号名。
+        /// <para>按钮宽 88px，账号名超过 6 字符截断加 "…"（完整账号在悬停提示里）；
+        /// 中文"登录"两字、英文 "Login" 都装得下。</para>
+        /// </summary>
+        private void RefreshLoginButtonText()
+        {
+            if (btnLogin == null) return;
+            if (_currentRole == LoginRole.None || string.IsNullOrEmpty(_currentUser))
+            {
+                btnLogin.Text = I18n.T("登录", "Login");
+                return;
+            }
+            string name = _currentUser;
+            if (name.Length > 6) name = name.Substring(0, 6) + "…";
+            btnLogin.Text = name;
+        }
+
+        /// <summary>登录按钮悬停提示：未登录=提示点它登录；已登录=账号+角色+可切换/退出。</summary>
+        private string LoginButtonTipText()
+        {
+            if (_currentRole == LoginRole.None || string.IsNullOrEmpty(_currentUser))
+                return I18n.T("点击登录账号", "Click to sign in");
+            string roleText;
+            if (_currentRole == LoginRole.Developer)
+                roleText = I18n.T("开发者", "Developer");
+            else if (_currentRole == LoginRole.Operator)
+                roleText = I18n.T("操作员", "Operator");
+            else
+                roleText = I18n.T("普通账号", "User");
+            return I18n.T(
+                "当前账号：" + _currentUser + "（" + roleText + "）\n点击切换账号或退出登录",
+                "Signed in as " + _currentUser + " (" + roleText + ")\nClick to switch account or sign out");
+        }
+
+        /// <summary>
+        /// 点【登录】按钮（V2.18.16）：
+        /// <para>未登录/会话超时 → 直接弹登录框；已登录 → 弹小菜单（切换账号 / 用户管理[仅开发者] / 退出登录）。</para>
+        /// <para>为什么已登录还要给菜单：现场换班需要换账号，直接点登录框重新登录最自然；
+        /// "用户管理"只在开发者登录后出现（普通账号看不到账号维护入口）。</para>
+        /// </summary>
+        private void ShowLoginMenu()
+        {
+            if (IsDisposed || btnLogin == null) return;
+
+            // 未登录 / 会话超时：直接登录（不弹菜单——此时"退出登录"没有意义）
+            if (!HasValidSession())
+            {
+                PromptLogin();
+                return;
+            }
+
+            // 下拉项宽 = 按钮宽 88px：英文文本必须短（"Switch account" 会裁字，用 "Switch"）。
+            var items = new List<(string Text, EventHandler ClickHandler, bool Enabled)>();
+            items.Add((I18n.T("切换账号", "Switch"), (s, e) => PromptLogin(), true));
+            if (_currentRole == LoginRole.Developer)
+                items.Add((I18n.T("用户管理", "Users"), (s, e) => OpenUserManager(), true));
+            items.Add((I18n.T("退出登录", "Log out"), (s, e) => ClearUserSession(), true));
+            ShowDropdownPopup(btnLogin, items.ToArray());
+        }
+
+        /// <summary>
+        /// 弹登录框并记录会话（V2.18.16）。登录成功只更新标题栏账号状态 + 状态栏提示，
+        /// 不自动打开任何界面——用户点【设置】→【系统配置】时才按角色分流，
+        /// 避免"只想换个账号"却被开发者模式窗体糊一脸。
+        /// </summary>
+        private void PromptLogin()
+        {
+            if (IsDisposed) return;
+            using (var login = new LoginForm(_config))
+            {
+                if (login.ShowDialog(this) != DialogResult.OK) return;
+                SetUserSession(login.UserName, login.Role);
+                LogHelper.Info($"主界面登录：{login.UserName}（角色={login.Role}）");
+                ShowStatusMessage(I18n.T(
+                    "已登录：" + login.UserName,
+                    "Signed in: " + login.UserName),
+                    Color.FromArgb(46, 158, 107));
+            }
+        }
+
+        /// <summary>
+        /// 打开用户管理窗体（V2.18.16，仅开发者角色可见入口）。
+        /// <para>账号表落盘在 Config/Users.ini，与 appconfig.json 分离——加人/改密不会被
+        /// "恢复默认配置"冲掉。窗体内部校验"开发者账号"再执行写操作（双保险：入口已限制，
+        /// 但窗体会被其它地方复用时也不会越权）。</para>
+        /// </summary>
+        private void OpenUserManager()
+        {
+            if (IsDisposed) return;
+            if (_currentRole != LoginRole.Developer)
+            {
+                MessageBox.Show(I18n.T("只有开发者账号可以管理用户。", "Only developer accounts can manage users."),
+                    I18n.T("权限不足", "Permission denied"),
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            using (var form = new UserManagerForm(_currentUser))
+            {
+                form.ShowDialog(this);
             }
         }
     }

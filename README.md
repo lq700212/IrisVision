@@ -6,11 +6,11 @@
 它派两台基恩士相机切程序开拍，每张图一个 OK/NG 徽标落进大屏窗口矩阵，
 判定立刻写回 PLC 放行，图片按 SN 全量归档。**
 
-![version](https://img.shields.io/badge/version-V2.18.12-blue)
+![version](https://img.shields.io/badge/version-V2.18.16-blue)
 ![framework](https://img.shields.io/badge/-.NET%20Framework%204.7.2%20WinForms-5C2D91?logo=dotnet)
 ![language](https://img.shields.io/badge/language-C%23%207.3-239120?logo=csharp)
 ![platform](https://img.shields.io/badge/platform-Windows-0078D6?logo=windows)
-![tests](https://img.shields.io/badge/tests-957%20regression%20%2B%20136%20UI-passing)
+![tests](https://img.shields.io/badge/tests-1084%20regression%20%2B%20136%20UI-passing)
 
 软件中文名**光阑视界**、英文名 **IrisVision**（V2.16.9 起工程名 / exe 文件名 /
 命名空间统一为 IrisVision；此前叫 CommandCenter，项目未上线不兼容旧名）。
@@ -37,8 +37,8 @@ Windows 桌面程序，第三方 DLL 随仓库 `libs/` 与 `ThirdParty/kaleidosc
 | 空闲待机（21 格深灰） | 全 OK 件（演示数据） |
 | --- | --- |
 | ![主界面空闲](docs/images/main_idle.png) | ![主界面全 OK](docs/images/main_ok.png) |
-| **混有 NG 件（总数 5、OK 3、NG 2）** | **系统设置（管理员登录后）** |
-| ![主界面混 NG](docs/images/main_ng.png) | ![系统设置](docs/images/settings.png) |
+| **混有 NG 件（总数 5、OK 3、NG 2）** | **系统配置（管理员登录后）** |
+| ![主界面混 NG](docs/images/main_ng.png) | ![系统配置](docs/images/settings.png) |
 | **窗口↔点位 + 点位→程序 配置** | **存图目录结构配置** |
 | ![窗口点位配置](docs/images/windowpoint.png) | ![目录结构配置](docs/images/dirtree.png) |
 | **管理员登录** | **人工补录序列号** |
@@ -55,7 +55,7 @@ Windows 桌面程序，第三方 DLL 随仓库 `libs/` 与 `ThirdParty/kaleidosc
 & "D:\Program Files\Microsoft Visual Studio\18\Enterprise\MSBuild\Current\Bin\MSBuild.exe" `
   IrisVision/IrisVision.csproj /p:Configuration=Debug /p:Platform=AnyCPU /t:Build /nologo /v:m /m
 
-# ② 自动化验证（构建 → 793 条回归用例 → 129 条 UI 交互 → 两轮进程冒烟，一条命令全绿）
+# ② 自动化验证（构建 → 1084 条回归用例 → 136 条 UI 交互 → 两轮进程冒烟，一条命令全绿）
 powershell -ExecutionPolicy Bypass -File ".opencode\skills\irisvision-test\scripts\run-all.ps1"
 
 # ③ 桌面快捷方式（名"光阑视界 IrisVision"，图标取 exe 内嵌）
@@ -68,7 +68,7 @@ powershell -ExecutionPolicy Bypass -File ".\IrisVision\tools\Create-DesktopShort
 - 首次启动自动生成 `Config/appconfig.json` 默认配置（按现场两台相机 + 一台 TCP 扫码枪兜底），无需手工初始化。
 - **授权**：设备码形如 `IRIS-XXXXXXXX-XXXXXXXX-XXXX`，报给厂商用
   `ThirdParty/kaleidoscope/Tools/LicenseIssuer`（签发工具，私钥不入库）生成激活码；
-  程序内主界面【选项】→【软件授权】粘贴激活码即可。未激活只置灰【系统设置】，**不拦生产**。
+  程序内主界面【设置】→【软件授权】粘贴激活码即可。未激活只置灰【系统配置】，**不拦生产**。
 
 ## 30 秒看懂一轮生产
 
@@ -109,12 +109,13 @@ PLC 写 40001=1（扫码请求）
 ┌───────────────────────────────────────────────────────────────┐
 │ 界面层    Views/ Controls/                                     │
 │   MainForm                主窗体：标题栏 + 窗口矩阵 + 事件接线     │
-│   SettingsForm            系统设置（管理员）                     │
+│   SettingsForm            系统配置（管理员）                     │
 │   WindowPointForm         窗口↔点位 + 点位→相机程序 可视化配置     │
 │   DirTreeEditForm         存图目录结构可视化配置                 │
 │   ModelIndexEditForm      型号↔PLC 序号配置                     │
-│   LoginForm               账号登录 + 改密码                     │
+│   LoginForm               账号登录 + 改密码 + 会话保持           │
 │   DeveloperModeForm       开发者模式（通讯验证 + 账号管理）        │
+│   UserManagerForm         用户管理（新增/重置/删除账号）          │
 │   CameraDisplayControl    单窗口控件：显示图 + OK/NG 徽标          │
 ├───────────────────────────────────────────────────────────────┤
 │ 业务编排  Services/                                             │
@@ -144,7 +145,7 @@ PLC 写 40001=1（扫码请求）
 
 ## 现场设备对表
 
-生产现场的接线关系（默认值，都可在系统设置里改）：
+生产现场的接线关系（默认值，都可在【设置】→【系统配置】里改）：
 
 ```
                          生产现场（19.87.6.x 网段）
@@ -202,10 +203,10 @@ appconfig.json 顶层结构
 ├── sn{}              扫码 SN 去向（三选一：Off 默认不写汇川 / Plc / Mes）
 ├── s7Relay{}         S7-300 / MES 中转（IP/Rack/Slot/DB/6 个偏移/周期）
 ├── report{}          本地数据报表（是否启用/库路径/保留天数/显示上限）
-└── security{}        管理员 + 开发者账号
+└── security{}        账号开关 + 会话超时（账号表在 Config\Users.ini）
 ```
 
-更换现场配置优先走"系统设置"界面（保存即热生效，改配置免重启），不手改 json。
+更换现场配置优先走【设置】→【系统配置】界面（保存即热生效，改配置免重启），不手改 json。
 
 ### 相机（cameras[]）
 
@@ -272,7 +273,7 @@ modelStationPrograms:
 
 ### SN 去向（sn{}，三选一，V2.18.0 起默认 Off 不写汇川）
 
-扫码 SN 的去向由配置变量三选一（**设置页有入口**：系统设置→PLC 区行尾"SN 传往"下拉 +
+扫码 SN 的去向由配置变量三选一（**设置页有入口**：【设置】→【系统配置】→PLC 区行尾"SN 传往"下拉 +
 显示窗口行尾"MES 地址"框；也可直接手改 `Config\appconfig.json`，保存/重启生效）：
 
 | 字段 | 默认 | 白话说明 |
@@ -290,7 +291,7 @@ modelStationPrograms:
 - **V2.18.0 变更**：用户明确要求"去掉向汇川 PLC 写入 SN 的逻辑"（现场 SN 改由 S7-300 中转给 MES），
   故默认改为 `Off`；**写汇川的代码保留未删**，把 `target` 显式配成 `Plc` 即可恢复。
   无论 `target` 是什么，SN 都会交给 S7 中转服务（见下节）。
-- **界面入口（V2.18.0 扩为 3 项）**：系统设置窗体（管理员登录后可进）→ PLC 区行尾"SN 传往"下拉
+- **界面入口（V2.18.0 扩为 3 项）**：系统配置窗体（管理员登录后可进）→ PLC 区行尾"SN 传往"下拉
   （`不写汇川（走 S7 中转）` / `写 PLC 寄存器` / `上传 MES`）、显示窗口行尾"MES 地址"框。
   仅选【上传 MES】时地址框可编辑，其余自动置灰（三者互斥）；点【保存】即写盘并热生效
   （协调器与 MES/S7 服务重建，**无需重启**）。
@@ -301,7 +302,7 @@ modelStationPrograms:
 `汇川 → 上位机 → S7-300(DB1) → MES`。**S7-300 不参与生产控制**，上位机写它不影响产线运行。
 施工依据见 `docs/S7-300_MES中转_上位机二次开发指南.md`。
 
-**配置入口**：系统设置 → PLC 区【S7 中转配置…】按钮（按钮悬停显示当前配置摘要）。
+**配置入口**：【设置】→【系统配置】→ PLC 区【S7 中转配置…】按钮（按钮悬停显示当前配置摘要）。
 
 - **通讯底层（V2.18.2）**：`HslCommunication.Profinet.Siemens.SiemensS7Net`（`SiemensPLCS.S300`），
   连接/读写超时取 `timeoutMs`（默认 3000ms，**真实 TCP 连接超时**，不会像旧库那样卡十几秒）；
@@ -350,7 +351,7 @@ modelStationPrograms:
   失败点位（切程序/T2/取图失败）按 NG 计入；已结算后晚到的点位不再改写结论。
   结算结果进待发送队列逐件发（等 MES 回 `COMPLETE` 或 15s 超时才发下一件），新件不会覆盖上一件。
   现场遇"某点位永远不来"、或测试只拍几个点位就要出结果时，点主界面标题栏**【结算本件】按钮**
-  （V2.18.12 从【选项】下拉移出常驻；点击立即结算，不弹确认/结果框，结果见左下状态栏与日志）。
+  （V2.18.12 从下拉菜单移出改常驻；点击立即结算，不弹确认/结果框，结果见左下状态栏与日志）。
 - **Boolean 写法（V2.18.7 改按位）**：4 个布尔**共享 `DBB4200` 的 4 个位**（`D4200.0~.3`），
   上位机只写自己那两位（`D4200.0` 心跳、`D4200.2` READY），**绝不整字节覆盖**——否则每次心跳都会
   把 MES 写的 `MES_heartbit`/`COMPLETE` 抹掉。写位走 S7 位地址 `DB1.4200.n`；
@@ -371,12 +372,12 @@ modelStationPrograms:
   若 DB1 仍有上次断电前的旧值，仍建议开工前在开发者模式里手动清一次。
 - ⚠️ **旧配置不会自动改方向**：默认值只对"没有 `sn` 段的配置"生效。现场机器若
   `Config\appconfig.json` 里**显式写着 `"target": "Plc"`**（V2.17.3 期间保存过的），
-  升级后仍会继续写汇川 SN 区——需在【系统设置】→"SN 传往"选【不写汇川（走 S7 中转）】保存，
+  升级后仍会继续写汇川 SN 区——需在【设置】→【系统配置】→"SN 传往"选【不写汇川（走 S7 中转）】保存，
   或把 `sn.target` 改成 `"Off"`（或删掉整个 `sn` 段）后重启。
 
 ### 现场联调：开发者模式【西门子 PLC（MES 中转）】页（V2.18.6 引入 / V2.18.7 改按位）
 
-不用改代码、不用等节拍，**单点发信号**确认 MES 侧能否读到。入口：主界面【选项】→ 登录开发者账号
+不用改代码、不用等节拍，**单点发信号**确认 MES 侧能否读到。入口：主界面【登录】登录开发者账号
 （默认 `dev`/`dev123`）→ 开发者模式窗体顶部 Tab 切到【西门子 PLC（MES 中转）】。
 
 | 区域 | 能做什么 |
@@ -399,7 +400,7 @@ modelStationPrograms:
 
 客户 MES 点表固定，只收"SN + 整件总结果"（Result 一个 REAL，没有点位维度）。现场判 NG 时
 光看 MES 一条记录无法定位"哪台相机、哪个点位、切了哪个程序、图在哪"。本机 SQLite 按
-**件 + 点位** 两级记录，主界面【选项】→【数据报表…】可查、可导出，**纯本地、不参与生产流程**。
+**件 + 点位** 两级记录，主界面【设置】→【数据报表…】可查、可导出，**纯本地、不参与生产流程**。
 
 | 字段 | 默认 | 说明 |
 | --- | --- | --- |
@@ -427,8 +428,8 @@ modelStationPrograms:
 
 | 字段 | 默认 | 说明 |
 | --- | --- | --- |
-| `language` | `zh-CN` | `zh-CN`=中文 / `en-US`=English。主界面标题栏【选项】下拉菜单切换，**点击即切即存**（热切换免重启）；仅界面文字翻译，日志保持中文 |
-| `theme` | `Light` | `Light`=浅色 / `Dark`=深色。同在【选项】下拉菜单，全界面立即换肤免重启；OK 绿/NG 红/PLC 灯等语义色两主题不变 |
+| `language` | `zh-CN` | `zh-CN`=中文 / `en-US`=English。主界面标题栏【设置】下拉菜单切换，**点击即切即存**（热切换免重启）；仅界面文字翻译，日志保持中文 |
+| `theme` | `Light` | `Light`=浅色 / `Dark`=深色。同在【设置】下拉菜单，全界面立即换肤免重启；OK 绿/NG 红/PLC 灯等语义色两主题不变 |
 
 ### 显示窗口（display{}）
 
@@ -446,7 +447,7 @@ modelStationPrograms:
 | `windowToolTipVisible` | true | 悬停"双击放大/还原"气泡 |
 | `titleOkNgHighlight` | true | 标题栏 OK/NG 计数用实心色块高亮 |
 | `showProductModel` / `showSerialNumber` / `showTotalCount` / `showOkCount` / `showNgCount` | true | 标题栏各项显隐 |
-| `showSettingsButton` | true | 标题栏"系统设置"按钮（生产现场可关防误改） |
+| `showSettingsButton` | true | 【设置】下拉里是否显示【系统配置】项（生产现场可关防误改）；**【设置】按钮本身永不隐藏**，否则进不去语言/主题/授权 |
 
 ### 图像归档（image{}）
 
@@ -495,28 +496,42 @@ E:\Images\                        ← saveRootDir（存图根目录）
 `mode` 缺省一律按 `"Tcp"`（现场就是 TCP 枪）；`scanners` 段为空时启动自动补一台启用 TCP 枪
 （19.87.6.100:9004/LON）——**排查"网络通但程序不连枪"先看 `scanners` 是否为空**。
 
-### 账号与安全（security{}）
+### 账号与安全（security{} + Config\Users.ini，V2.18.16 正式用户系统）
+
+**账号表独立存放**：`Config\Users.ini`（运行时生成、已 gitignore）是账号的唯一事实来源 ——
+`[Accounts] Count=N` + 每账号 `AccountN.Name/Hash/Role`；`appconfig.json` 的 `security` 段只保留
+开关与超时。**首次启动自动播种**：把旧配置里的 `adminUser/AdminPasswordHash`、
+`devUser/DevPasswordHash` 搬进账号表 —— **现场改过的旧密码升级后照常可登录**，之后改密码只动 `Users.ini`。
+
+| 角色 | 内置账号 | 权限 |
+| --- | --- | --- |
+| `dev` | `dev` | 开发者：系统配置 + 开发者模式 + **用户管理**（增删账号 / 重置任意密码） |
+| `user` | — | 普通账号：可登录、可进系统配置（自定义账号一律此角色） |
+| `operator` | `Operator` | 操作员：只能登录标识身份，不进配置 |
 
 | 字段 | 默认 | 说明 |
 | --- | --- | --- |
-| `adminEnabled` | true | 点"系统设置"是否要登录（生产建议开，防误改配置） |
-| `adminUser` / `adminPasswordHash` | admin / 初始密码由交付人当面提供 | 管理员；密码只存 **SHA-256 哈希、不存明文** |
-| `devEnabled` / `devUser` / `devPasswordHash` | true / dev / 由交付人当面提供 | 开发者，登录进开发者模式窗体（通讯验证 + 账号管理） |
-| 记住密码 | — | 勾选后用 Windows DPAPI 加密存 `%LOCALAPPDATA%\IrisVision\`（绑定本机用户，拷走无效）；管理员/开发者记录**互斥**，登录任一方会清掉另一方 |
+| `adminEnabled` | true | 【设置】→【系统配置】是否需要登录（生产建议开，防误改配置） |
+| `sessionTimeoutMinutes` | 30 | 登录会话空闲超时（分钟）；**0 = 本次运行不过期**。会话只存内存，重启必须重新登录 |
+| 记住密码 | — | 勾选后用 Windows DPAPI 加密存 `%LOCALAPPDATA%\IrisVision\`（绑定本机用户，拷走无效）；每个账号一个文件，登录任一账号会清掉**另一角色**的记住文件，防跨角色免密残留 |
 
-管理员密码在**登录对话框**里改（验证原密码 → 新密码两次一致且 ≥6 位 → 保存）；
-开发者还可在开发者模式窗体对任意账号**重置密码**。初始 starter 密码不写进任何公开文档，由交付人当面给。
+- **登录入口**：标题栏【登录】按钮。未登录点击弹登录框；已登录显示账号名（超 6 字符截断加 …），
+  点击弹小菜单（切换账号 / 用户管理〔仅开发者〕/ 退出登录）。
+- **密码只存 SHA-256 哈希、不存明文**；登录框内置【修改密码】（验证原密码 → 新密码两次一致且 ≥6 位）。
+- **用户管理**（开发者）：账号表格 + 新增 / 重置密码 / 删除；`admin` / `dev` / `Operator` 三个内置账号
+  与当前登录账号禁删；自定义账号一律 `user` 角色。
+- 初始 starter 密码不写进任何公开文档，由交付人当面给。
 
 ### 软件授权（跟机器一号一码，ECDsa 签名）
 
-- **入口**：主界面标题栏【选项】→【软件授权】（人人可开，无需登录）。显示设备 ID/设备码/激活状态
+- **入口**：主界面标题栏【设置】→【软件授权】（人人可开，无需登录）。显示设备 ID/设备码/激活状态
   → 把设备码报给厂商换激活码 → 粘进激活码框点【激活】。
 - **设备码**：`IRIS-XXXXXXXX-XXXXXXXX-XXXX`（产品前缀 + CPU 指纹 + 30 天档挑战 + 校验和），
   方案与 AgingTestSystem/HJVision 同源但**产品身份独立**（IrisVision 码不能用于 HJVision，反之亦然）。
 - **签发**：厂商侧用 `ThirdParty/kaleidoscope/Tools/LicenseIssuer`（WinForms 小工具，粘贴设备码即生成
   永久/试用码）。签名私钥 `LicenseSignKey.dat` 只存在厂商电脑（DPAPI 保护、已 gitignore），
   **主程序只内置公钥、绝不携带私钥**——没有私钥就数学上无法伪造激活码。
-- **语义**：无启动闸、不拦生产。新设备每小时提醒一次，只置灰【系统设置】按钮（PLC 轮询/
+- **语义**：无启动闸、不拦生产。新设备每小时提醒一次，只置灰【设置】→【系统配置】菜单项（PLC 轮询/
   相机/扫码照跑）；激活成功关闭授权窗即自动解灰。授权状态在 `MainSetting\LicenseState.ini`
   跟机器走（git 不入库）。旧版 MD5 `[RunHash]` 授权码已作废。
 

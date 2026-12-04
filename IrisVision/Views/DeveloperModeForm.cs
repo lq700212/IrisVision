@@ -162,7 +162,7 @@ namespace IrisVision.Views
 
             RefreshStates(); // 初始刷新 PLC/相机/扫码枪连接状态
             WireEvents();    // 订阅连接状态变化事件 + 扫码枪收码事件，实时刷新
-            LoadAccounts();  // V2.15.10 账号管理：把 SecurityConfig 里的账号填入表格（含掩码密码）
+            LoadAccounts();  // V2.15.10 账号管理：把统一账号表（Users.ini）的账号填入表格（含掩码密码）
             InitS7TestPage(); // V2.18.6 西门子 PLC 测试页：预置信号表 + 状态灯定时刷新
             // harness/异常路径可能直接 Dispose（不触发 FormClosed），这里兜住定时器与暂停标记
             this.Disposed += (s, e) => CleanupS7Test();
@@ -226,38 +226,46 @@ namespace IrisVision.Views
             btnShowScannerFail.Click += BtnShowScannerFail_Click;
             // V2.15.10 账号管理：选中表格行 → 底部"选中账号"标签实时跟随显示
             dgvAccounts.SelectionChanged += (s, e) => UpdateSelectedAccountLabel();
+            // V2.18.16：双击账号行打开用户管理窗（新增/删除/重置密码的完整入口）
+            dgvAccounts.CellDoubleClick += (s, e) => { if (e.RowIndex >= 0) OpenUserManager(); };
         }
 
-        // ────────────── 账号管理（V2.15.10 防错机制）──────────────
+        // ────────────── 账号管理（V2.15.10 引入；V2.18.16 接入统一账号表 UserStore）──────────────
 
         /// <summary>
-        /// 把 SecurityConfig 里的全部账号（管理员 admin + 开发者 dev）填入账号管理表格。
-        /// 密码列只显示掩码"●●●●●●"（空哈希显示"未设置"），【绝不放明文/哈希】——
-        /// 项目红线"配置不存明文、界面不显示明文"，改密码走下方输入框 + HashPassword。
-        /// 行 Tag 存角色键（"admin"/"dev"），改密码时据此定位到 SecurityConfig 对应哈希字段。
+        /// 把统一账号表（Config/Users.ini，见 <see cref="UserStore"/>）里的全部账号填入账号管理表格。
+        /// <para><b>V2.18.16 变更</b>：数据源从 appconfig.json 的 SecurityConfig（只有 admin/dev 两行）
+        /// 改为统一账号表——用户管理窗体里新增的账号、改过的密码这里都能看到，两处界面共用同一份数据。</para>
+        /// <para>密码列只显示掩码"●●●●●●"（空哈希显示"未设置"），【绝不放明文/哈希】——
+        /// 项目红线"配置不存明文、界面不显示明文"。行 Tag 存<b>账号名</b>（重置密码直接取用，
+        /// 不再区分 admin/dev 两个硬编码键）。</para>
         /// </summary>
         private void LoadAccounts()
         {
             dgvAccounts.Rows.Clear();
-            var sec = _config?.Security;
-            if (sec == null)
+            // 幂等播种：账号表还没建（用户直接从开发者模式进来）时补出出厂三行。
+            try { UserStore.EnsureSeeded(_config); } catch { }
+            List<UserAccount> accounts = UserStore.LoadAccounts();
+            if (accounts.Count == 0)
             {
-                lblAccAccount.Text = I18n.T("（未提供配置）", "(no config)");
+                lblAccAccount.Text = I18n.T("（账号表为空）", "(no accounts)");
                 return;
             }
-            AddAccountRow(sec.AdminUser, I18n.T("管理员", "Admin"), sec.AdminEnabled, sec.AdminPasswordHash, "admin");
-            AddAccountRow(sec.DevUser, I18n.T("开发者", "Developer"), sec.DevEnabled, sec.DevPasswordHash, "dev");
-        }
-
-        /// <summary>往账号表格加一行（空用户名兜底显示"?"防手改配置 null 崩溃）。</summary>
-        private void AddAccountRow(string user, string role, bool enabled, string pwdHash, string tag)
-        {
-            int idx = dgvAccounts.Rows.Add(
-                string.IsNullOrWhiteSpace(user) ? "?" : user,
-                role,
-                I18n.T(enabled ? "启用" : "停用", enabled ? "Enabled" : "Disabled"),
-                string.IsNullOrEmpty(pwdHash) ? I18n.T("未设置", "Not set") : "●●●●●●");
-            dgvAccounts.Rows[idx].Tag = tag;
+            foreach (UserAccount a in accounts)
+            {
+                string role = a.IsDev
+                    ? I18n.T("开发者", "Developer")
+                    : (a.IsOperator ? I18n.T("操作员", "Operator") : I18n.T("普通账号", "User"));
+                int idx = dgvAccounts.Rows.Add(
+                    string.IsNullOrWhiteSpace(a.Name) ? "?" : a.Name,
+                    role,
+                    UserStore.IsBuiltInUser(a.Name)
+                        ? I18n.T("内置", "Built-in")
+                        : I18n.T("自定义", "Custom"),
+                    string.IsNullOrEmpty(a.Hash) ? I18n.T("未设置", "Not set") : "●●●●●●");
+                dgvAccounts.Rows[idx].Tag = a.Name;   // V2.18.16：Tag 存账号名，重置密码据此定位
+            }
+            lblAccAccount.Text = I18n.T("（未选中）", "(not selected)");
         }
 
         /// <summary>表格选中行变化时，把"选中账号"标签刷新成当前选中账号（无选中显示占位）。</summary>
@@ -271,47 +279,52 @@ namespace IrisVision.Views
         }
 
         /// <summary>
-        /// 修改选中账号的密码（V2.15.10 防错机制）：开发者在此重置管理员/开发者密码。
+        /// 打开用户管理窗体（V2.18.16）：账号表的完整维护入口（新增/删除/重置密码）。
+        /// <para>入口：账号表格双击任意行。主界面【登录】→【用户管理…】走的是同一个窗体，
+        /// 两个入口共用一份 Config/Users.ini，改完都即时生效、不用重启。</para>
+        /// </summary>
+        private void OpenUserManager()
+        {
+            using (var form = new UserManagerForm(""))
+                form.ShowDialog(this);
+            LoadAccounts();   // 回来刷新表格（可能新增/删除/改密了）
+        }
+
+        /// <summary>
+        /// 重置选中账号的密码（V2.15.10 引入的防错机制；V2.18.16 改为写统一账号表）。
         /// 场景：现场管理员在登录框"修改密码"面板改过密码后忘记新密码、把自己锁在外面，
-        /// 开发者用 dev 账号进本页帮他重设——校验"新密码≥6位 + 两次一致"后把对应账号的
-        /// SHA-256 哈希写进 SecurityConfig 并 ConfigStore.Save 落盘，用户下次登录用新密码。
-        /// 与全局安全约定一致：只存哈希、不清明文；改完清掉该角色"记住密码"记录（旧记录
-        /// 里是旧密码，留着会导致下次自动回填失败），并保持双账号记住记录互斥。
+        /// 开发者用 dev 账号进本页帮他重设——校验"新密码≥6位 + 两次一致"后走
+        /// <see cref="UserStore.SetPassword"/>（内部 SHA-256 + 整表重写）落盘，下次登录用新密码。
+        /// <para>与全局安全约定一致：只存哈希、不存明文；改完清掉该账号"记住密码"记录
+        /// （旧记录里是旧密码，留着会导致下次自动回填失败）。</para>
         /// </summary>
         private void BtnChangePwd_Click(object sender, EventArgs e)
         {
-            var sec = _config?.Security;
-            if (sec == null)
-            {
-                MessageBox.Show(I18n.T("未提供配置对象，无法修改密码。", "No config available; cannot change password."),
-                    Title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return;
-            }
             if (dgvAccounts.SelectedRows.Count == 0)
             {
                 MessageBox.Show(I18n.T("请先在表格中选中要修改密码的账号。", "Select an account in the table first."),
                     Title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
-            string tag = dgvAccounts.SelectedRows[0].Tag as string;
-            string user = dgvAccounts.SelectedRows[0].Cells["colAccUser"].Value?.ToString() ?? "";
-            if (tag != "admin" && tag != "dev")
+            string user = (dgvAccounts.SelectedRows[0].Tag as string ?? "").Trim();
+            if (user.Length == 0)
             {
-                MessageBox.Show(I18n.T("该账号不支持在此修改密码。", "This account cannot be changed here."),
+                MessageBox.Show(I18n.T("该行没有账号信息，请重新选择。", "This row has no account information; select again."),
                     Title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
 
-            string newPwd = txtNewPwd.Text;
-            if (newPwd.Length < 6)
+            string newPwd = txtNewPwd.Text ?? "";
+            if (newPwd.Length < UserStore.MinPasswordLength)
             {
-                MessageBox.Show(I18n.T("新密码至少 6 位，请重新输入。", "New password must be at least 6 characters."),
+                MessageBox.Show(I18n.T("新密码至少 " + UserStore.MinPasswordLength + " 位，请重新输入。",
+                    "New password must be at least " + UserStore.MinPasswordLength + " characters."),
                     Title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 txtNewPwd.Clear();
                 txtNewPwd.Focus();
                 return;
             }
-            if (newPwd != txtNewPwd2.Text)
+            if (newPwd != (txtNewPwd2.Text ?? ""))
             {
                 MessageBox.Show(I18n.T("两次输入的新密码不一致，请重新输入。", "The two new passwords do not match."),
                     Title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
@@ -320,39 +333,33 @@ namespace IrisVision.Views
                 return;
             }
 
-            // 只落 SHA-256 哈希（与 LoginForm 改密码同一规则），不存明文
-            if (tag == "admin")
-                sec.AdminPasswordHash = SecurityUtil.HashPassword(newPwd);
-            else
-                sec.DevPasswordHash = SecurityUtil.HashPassword(newPwd);
-
-            // 改完密码清掉双角色"记住密码"记录：本角色旧记录里是旧密码（回填会登录失败），
-            // 对方角色也要清（保持"一次只记最近登录角色"的互斥约定，见 SecurityUtil 注释）
-            SecurityUtil.ClearRememberedLogin(false);
-            SecurityUtil.ClearRememberedLogin(true);
-
-            try
+            if (!UserStore.SetPassword(user, newPwd))
             {
-                ConfigStore.Save(_config);
-                LogHelper.Info($"开发者模式：账号「{user}」密码已修改并写盘");
-                MessageBox.Show(I18n.T($"账号「{user}」密码修改成功，下次登录请使用新密码。",
-                    $"Password for \"{user}\" changed. Use the new password next login."),
-                    Title, MessageBoxButtons.OK, MessageBoxIcon.Information);
-                txtNewPwd.Clear();
-                txtNewPwd2.Clear();
-                LoadAccounts();                    // 刷新表格（掩码/启用文本按最新配置）
-                lblAccAccount.Text = user;         // 刷新后恢复选中账号显示
-                foreach (DataGridViewRow r in dgvAccounts.Rows)
-                    if ((r.Tag as string) == tag) { r.Selected = true; break; } // 保持选中刚改的行
-            }
-            catch (Exception ex)
-            {
-                LogHelper.Error("保存账号密码失败：" + ex.Message);
                 MessageBox.Show(I18n.T(
-                    "密码已修改但写盘失败（" + ex.Message + "），本次运行生效，重启后可能恢复旧密码。",
-                    "Password changed but saving failed (" + ex.Message + "). Effective for this run; it may revert after restart."),
+                    "密码修改失败（账号不存在，或账号表 Config\\Users.ini 无法写入）。",
+                    "Failed to change the password (the account does not exist, or Config\\Users.ini is not writable)."),
                     Title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
             }
+
+            // 清掉该账号"记住密码"旧记录（里面是旧密码，留着下次回填必失败）
+            try { LoginStore.ClearPassword(user); } catch { }
+
+            LogHelper.Info($"开发者模式：账号「{user}」密码已修改并写盘（Users.ini）");
+            txtNewPwd.Clear();
+            txtNewPwd2.Clear();
+            LoadAccounts();                    // 刷新表格
+            foreach (DataGridViewRow r in dgvAccounts.Rows)
+            {
+                if (string.Equals(r.Tag as string, user, StringComparison.OrdinalIgnoreCase))
+                {
+                    r.Selected = true;         // 保持选中刚改的行
+                    break;
+                }
+            }
+            MessageBox.Show(I18n.T($"账号「{user}」密码修改成功，下次登录请使用新密码。",
+                $"Password for \"{user}\" changed. Use the new password next login."),
+                Title, MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
 
         /// <summary>扫码枪收到条码（工作线程触发）：把内容显示到界面大字区与日志。</summary>
@@ -1635,7 +1642,7 @@ namespace IrisVision.Views
             // ───── V2.18.6 分页标题 ─────
             tabHmi.Text = I18n.T("汇川 PLC / 设备", "Inovance PLC / Devices");
             tabS7.Text = I18n.T("西门子 PLC（MES 中转）", "Siemens PLC (MES Relay)");
-            // ───── 账号管理区（V2.15.10）─────
+            // ───── 账号管理区（V2.15.10；V2.18.16 数据源改统一账号表 Users.ini）─────
             grpAccount.Text = I18n.T("账号管理", "Account Management");
             lblAccTip.Text = I18n.T("选中账号:", "Selected account:");
             lblAccAccount.Text = I18n.T("（未选中）", "(not selected)");
@@ -1644,7 +1651,7 @@ namespace IrisVision.Views
             btnChangePwd.Text = I18n.T("修改密码", "Change Password");
             colAccUser.HeaderText = I18n.T("账号", "Account");
             colAccRole.HeaderText = I18n.T("角色", "Role");
-            colAccEnabled.HeaderText = I18n.T("启用", "Enabled");
+            colAccEnabled.HeaderText = I18n.T("类型", "Type");
             colAccPwd.HeaderText = I18n.T("密码", "Password");
             grpCamera.Text = I18n.T("相机测试", "Camera Test");
             btnTrigger.Text = I18n.T("仅触发拍照 T1", "Trigger T1");

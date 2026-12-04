@@ -6,38 +6,43 @@ using IrisVision.Utils;
 namespace IrisVision.Views
 {
     /// <summary>
-    /// 登录角色（V1.12.0）：LoginForm 校验通过后置入 Role 属性，
-    /// MainForm.OpenSettings 据此决定打开哪个界面：
-    ///   Admin → 系统设置窗体 SettingsForm（改配置，权限最高）；
-    ///   Developer → 开发者模式窗体 DeveloperModeForm（原名 DevTestForm，相机/PLC 通讯验证 + 账号管理）。
+    /// 登录角色（V1.12.0 双账号；V2.18.16 起接统一账号表，新增操作员档）：
+    /// LoginForm 校验通过后置入 Role 属性，MainForm.OpenSettings 据此决定权限：
+    ///   Admin → 系统配置窗体 SettingsForm（普通账号/管理员，可改配置）；
+    ///   Developer → 开发者模式窗体 DeveloperModeForm（dev，最高权限 + 用户管理）；
+    ///   Operator → 只登录标识身份，不允许进系统配置（只读角色）。
     /// </summary>
     public enum LoginRole
     {
         /// <summary>未登录/取消（默认值，调用方应忽略）</summary>
         None,
 
-        /// <summary>管理员账号：进系统设置</summary>
+        /// <summary>普通账号（含 admin 与自定义账号）：可进系统配置</summary>
         Admin,
 
-        /// <summary>开发者账号：进功能测试</summary>
-        Developer
+        /// <summary>开发者账号：开发者模式 + 用户管理（最高权限）</summary>
+        Developer,
+
+        /// <summary>操作员账号（V2.18.16）：只登录标识身份，不允许改配置</summary>
+        Operator
     }
 
     /// <summary>
-    /// 管理员登录对话框（V1.9.0）：既是登录入口，也是改密码入口，账号管理都在这里完成，
-    /// 不占用系统设置窗体的空间。
+    /// 统一账号登录对话框（V1.9.0 引入；V2.18.16 接入正式用户系统）：
+    /// 既是登录入口，也是当前账号改密入口。
     ///
-    /// 【V1.12.0 双账号】新增开发者账号（SecurityConfig.DevUser，默认 dev/dev123）：
-    ///   登录后通过 Role 属性告知调用方角色，MainForm 据此分流：
-    ///   - 管理员 → 打开系统设置窗体（原有行为）；
-    ///   - 开发者 → 打开开发者模式窗体 DeveloperModeForm（原名 DevTestForm，PLC/相机通讯验证 + 账号管理）。
-    ///   登录框标题/横幅跟随当前面板语义，不再写死"管理员"三个字。
+    /// 【V2.18.16 账号体系变更（重要）】旧版只认 appconfig.json 里的 admin/dev 两个固定账号；
+    /// 现改为统一账号表 Config/Users.ini（UserStore），支持任意数量账号、三种角色：
+    ///   - dev（开发者）→ 开发者模式窗体（用户管理/通讯验证，最高权限）；
+    ///   - user（普通账号，含 admin）→ 系统配置窗体；
+    ///   - operator（操作员）→ 只登录标识身份，不允许进系统配置。
+    /// 首次创建账号表时用旧配置里的 admin/dev 账号与哈希播种（现场改过的密码不会失效）。
     ///
     /// 【界面布局】
     /// ┌────────────────────────────────────────────┐
     /// │          ▓ 账号登录（横幅）▓                 │
     /// ├────────────────────────────────────────────┤
-    /// │  用户名:  [txtUser（默认已填 admin）]        │
+    /// │  用户名:  [txtUser（默认填上次登录账号）]    │
     /// │  密　码:  [txtPwd               ]          │
     /// │  [x]记住密码                               │
     /// │  [修改密码]                  [登 录]        │
@@ -53,27 +58,28 @@ namespace IrisVision.Views
     /// 两个面板（pnlLogin / pnlChangePwd）切换显示，横幅文字跟随变化。
     ///
     /// 【交互】
-    ///   - 账号框默认填当前管理员账号（通常 admin），无需输入；记住密码回填会覆盖它；
-    ///   - 登录：回车=登录（AcceptButton），校验通过 DialogResult=OK 关闭；
-    ///   - 记住密码（chkRemember）：勾选后登录成功把"用户名+密码"用 Windows DPAPI
-    ///     加密存到 %LOCALAPPDATA%\IrisVision\（记录用户名必须与当前账号一致才回填）；
-    ///     取消勾选则清掉旧记录。V1.12.21 起管理员与开发者都可记住，且记录互斥：
-    ///     - 管理员记住 → 存 remembered_login.dat；登录成功会把开发者文件一并清掉；
-    ///     - 开发者记住 → 存 remembered_login_dev.dat；登录成功会把管理员文件一并清掉；
-    ///     - 目的：机器上只保留"最近一次登录的那个角色"的账号记忆，防止跨角色残留
-    ///       （如 dev 记住了、登录框还回填 dev；admin 记住了却回填 admin 造成串号）。
-    ///   - 修改密码：仅管理员账号可用（开发者密码在配置里维护，界面不支持改）；
-    ///   - 密码只存 SHA-256 哈希（SecurityUtil.HashPassword），配置里看不到明文。
+    ///   - 账号框默认填“上次登录账号”（登录成功时记录），首次运行回落到配置里的管理员账号；
+    ///   - 记住密码（chkRemember）：勾选后登录成功把“账号+密码”用 Windows DPAPI 加密存到
+    ///     %LOCALAPPDATA%\IrisVision\remembered_{账号}.dat（按账号每户一文件，互不影响）；
+    ///     取消勾选则清掉该账号旧记录；
+    ///   - 修改密码：任何账号都能改自己的密码（验证原密码 → 新密码两次一致且 ≥6 位）；
+    ///   - 密码只存 SHA-256 哈希（SecurityUtil.HashPassword），配置文件里看不到明文。
     /// </summary>
     public partial class LoginForm : Form
     {
-        private readonly AppConfig _config; // 持有整个配置：登录比对 + 改密码写盘都用它（改的是同一实例）
+        private readonly AppConfig _config; // 持有整个配置：播种账号表 + 旧配置兼容用
 
         /// <summary>
-        /// 登录成功后的角色（V1.12.0）：调用方 ShowDialog 返回 OK 后据此分流。
-        /// 默认 None；BtnLogin_Click 校验通过时置为 Admin 或 Developer。
+        /// 登录成功后的角色（V1.12.0；V2.18.16 扩为三档）：调用方 ShowDialog 返回 OK 后据此分流。
+        /// 默认 None；BtnLogin_Click 校验通过时按 UserStore.Verify 结果置位。
         /// </summary>
         public LoginRole Role { get; private set; } = LoginRole.None;
+
+        /// <summary>
+        /// 登录成功的账号名（V2.18.16）：主界面标题栏显示当前用户、用户管理定位账号都用它。
+        /// 未登录时为空串。
+        /// </summary>
+        public string UserName { get; private set; } = "";
 
         public LoginForm(AppConfig config)
         {
@@ -85,30 +91,23 @@ namespace IrisVision.Views
             if (appIcon != null) this.Icon = appIcon;
             ShowLoginPanel(null, EventArgs.Empty); // 默认显示登录面板
 
-            // 账号默认填管理员账号（通常 "admin"），现场就一个管理员，免输入；
-            // 若勾过"记住密码"则下面回填记录里的用户名/密码，覆盖这个默认值。
-            txtUser.Text = _config.Security.AdminUser ?? "admin";
+            // 账号表播种（V2.18.16，幂等）：首次创建时沿用旧配置里的 admin/dev 账号与哈希，
+            // 现场改过的密码升级后仍然有效；之后账号表就是唯一事实来源。
+            try { UserStore.EnsureSeeded(_config); } catch { }
 
-            // 读取"记住密码"记录：勾选过的用户名+密码自动回填（DPAPI 解密，见 SecurityUtil）。
-            // V1.12.21 起管理员/开发者可各自记住（分文件）。回填规则：
-            //   管理员记住记录里的用户名==配置管理员账号 → 回填；
-            //   否则看开发者记录（需 DevEnabled）用户名==配置开发者账号 → 回填；
-            //   两边都不匹配（换账号/版本升级残留）则不回填，保持默认 admin。
-            string savedUser, savedPwd;
-            if (SecurityUtil.LoadRememberedLogin(false, out savedUser, out savedPwd)
-                && string.Equals(savedUser, _config.Security.AdminUser, StringComparison.OrdinalIgnoreCase))
+            // 默认账号：上次登录账号 > 旧配置管理员账号 > "admin"（配置被手改成空串也不留空框）。
+            string defUser = LoginStore.ReadLastUser();
+            if (!LoginStore.IsValidAccountName(defUser))
+                defUser = (_config.Security.AdminUser ?? "").Trim();
+            if (defUser.Length == 0) defUser = UserStore.AdminUser;
+            txtUser.Text = defUser;
+
+            // 记住密码回填：只回填该账号自己的记录（按账号分文件，互不串号）。
+            string savedPwd;
+            if (LoginStore.TryLoadPassword(defUser, out savedPwd))
             {
-                txtUser.Text = savedUser;
                 txtPwd.Text = savedPwd;
                 chkRemember.Checked = true; // 回填了就把勾选框也带上，用户能一眼看出"记住了"
-            }
-            else if (_config.Security.DevEnabled
-                && SecurityUtil.LoadRememberedLogin(true, out savedUser, out savedPwd)
-                && string.Equals(savedUser, _config.Security.DevUser, StringComparison.OrdinalIgnoreCase))
-            {
-                txtUser.Text = savedUser;
-                txtPwd.Text = savedPwd;
-                chkRemember.Checked = true; // 同上：回填开发者账号时也把勾选框带上
             }
 
             txtUser.Focus();
@@ -152,20 +151,20 @@ namespace IrisVision.Views
         }
 
         /// <summary>切到修改密码面板：隐藏登录面板，回车=保存，焦点给原密码框。
-        /// 【V1.12.0】仅管理员账号允许改密码；开发者账号（dev）的密码由配置维护，
-        /// 若用户名输入框里填的是开发者账号，点"修改密码"直接提示并留在登录面板。</summary>
+        /// <para>【V2.18.16】统一账号表后不再有"开发者账号不支持改密码"的限制——
+        /// 任何账号都能改自己的密码（改的是 Config/Users.ini 里本账号那一行），
+        /// 只有"账号不存在"才拦下（否则用户会白输三遍密码才报错）。</para></summary>
         private void ShowChangePwdPanel(object sender, EventArgs e)
         {
-            // 开发者账号不支持界面改密码（其哈希在配置里维护，见 SecurityConfig.DevPasswordHash 注释）
-            bool isDev = _config.Security.DevEnabled
-                && string.Equals(txtUser.Text.Trim(), _config.Security.DevUser,
-                    StringComparison.OrdinalIgnoreCase);
-            if (isDev)
+            string user = txtUser.Text.Trim();
+            if (!UserStore.Exists(user))
             {
                 MessageBox.Show(I18n.T(
-                    "开发者账号的密码在配置中维护，不支持在此修改。\n请用管理员账号修改或改配置文件。",
-                    "The developer account password is maintained in the config file and cannot be changed here.\nUse the admin account or edit the config file."),
+                    "账号不存在，请先输入正确的账号名。",
+                    "The account does not exist. Please enter a valid account name first."),
                     I18n.T("修改密码", "Change Password"), MessageBoxButtons.OK, MessageBoxIcon.Information);
+                txtUser.Focus();
+                txtUser.SelectAll();
                 return;
             }
 
@@ -183,88 +182,69 @@ namespace IrisVision.Views
         // ────────────── 登录 ──────────────
 
         /// <summary>
-        /// 点"登录"（或回车）：比对用户名 + 密码，通过则 DialogResult=OK 关闭。
-        /// 用户名大小写不敏感（现场不用纠结 caps 键）；密码必须精确匹配。
-        /// 【V1.12.0 双账号】先比对管理员账号（_config.Security.AdminUser/AdminPasswordHash），
-        /// 不匹配再比对开发者账号（DevUser/DevPasswordHash，且 DevEnabled=true 才生效）。
-        /// 校验通过后按角色设置 Role 属性供调用方分流；记住密码只对管理员账号生效。
+        /// 点"登录"（或回车）：账号表校验（<see cref="UserStore.Verify"/>），通过则 DialogResult=OK 关闭。
+        /// 用户名大小写不敏感（现场不用纠结 caps 键）；密码做 SHA-256 后精确匹配。
+        /// <para>【V2.18.16】旧版在这里直接比对 appconfig.json 的 AdminUser/DevUser 两个哈希；
+        /// 现改为统一账号表 Config/Users.ini——账号数量不限、角色三档（dev/user/operator），
+        /// 校验逻辑全部收口在 UserStore.Verify，本窗体不再自己比哈希（两处比早晚会不一致）。</para>
+        /// <para>校验通过后的动作：① 按角色置 <see cref="Role"/>；② 按勾选决定记住密码
+        /// （DPAPI 按账号分文件，见 <see cref="LoginStore"/>）；③ 记账上次账号/历史/时间。</para>
         /// </summary>
         private void BtnLogin_Click(object sender, EventArgs e)
         {
             string user = txtUser.Text.Trim();
-            string pwdHash = SecurityUtil.HashPassword(txtPwd.Text);
+            int result = UserStore.Verify(user, txtPwd.Text);
 
-            // 管理员账号校验（原有逻辑）
-            bool isAdmin = string.Equals(user, _config.Security.AdminUser,
-                StringComparison.OrdinalIgnoreCase)
-                && !string.IsNullOrEmpty(pwdHash)
-                && string.Equals(pwdHash, _config.Security.AdminPasswordHash,
-                    StringComparison.OrdinalIgnoreCase);
-
-            // 开发者账号校验（V1.12.0）：DevEnabled 关闭时直接不认
-            bool isDev = _config.Security.DevEnabled
-                && string.Equals(user, _config.Security.DevUser,
-                    StringComparison.OrdinalIgnoreCase)
-                && !string.IsNullOrEmpty(pwdHash)
-                && string.Equals(pwdHash, _config.Security.DevPasswordHash,
-                    StringComparison.OrdinalIgnoreCase);
-
-            if (isAdmin)
+            if (result == 0)
             {
-                Role = LoginRole.Admin;
-                LogHelper.Info("管理员登录成功：" + _config.Security.AdminUser);
-                // 记住密码：勾选则 DPAPI 加密保存（下次自动回填，admin 存 remembered_login.dat），
-                // 未勾选则清掉管理员旧记录。放在校验通过后才写，避免错误密码污染记住文件。
-                // V1.12.21 互斥：管理员登录成功，同时清掉开发者记住记录——避免这台机器还残留
-                //   开发者的免密入口（换角色登录后只保留最近一次登录角色的记忆）。
-                if (chkRemember.Checked)
-                    SecurityUtil.SaveRememberedLogin(false, user, txtPwd.Text);
-                else
-                    SecurityUtil.ClearRememberedLogin(false);
-                SecurityUtil.ClearRememberedLogin(true); // 清开发者记录（管理员登录后不再记住 dev）
-                DialogResult = DialogResult.OK;
-                Close();
+                LogHelper.Warn($"登录失败（用户名={user}）");
+                MessageBox.Show(I18n.T("用户名或密码错误，请重新输入。", "Incorrect user name or password. Please try again."),
+                    I18n.T("登录失败", "Login Failed"),
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                txtPwd.Clear();
+                txtPwd.Focus();
                 return;
             }
 
-            if (isDev)
-            {
-                Role = LoginRole.Developer;
-                LogHelper.Info("开发者登录成功：" + _config.Security.DevUser);
-                // V1.12.21 开发者也可记住密码：勾选则存 remembered_login_dev.dat，
-                // 未勾选则清掉开发者旧记录；同时把管理员记住文件清掉（与管理员登录互斥，
-                // 防止 dev 登录后登录框仍回填管理员的免密账号，造成权限外泄）。
-                if (chkRemember.Checked)
-                    SecurityUtil.SaveRememberedLogin(true, user, txtPwd.Text);
-                else
-                    SecurityUtil.ClearRememberedLogin(true);
-                SecurityUtil.ClearRememberedLogin(false); // 清管理员记录（开发者登录后不再记住 admin）
-                DialogResult = DialogResult.OK;
-                Close();
-                return;
-            }
+            // 角色映射：2=开发者、3=操作员、其余（1）=普通账号（可进系统配置）
+            if (result == 2) Role = LoginRole.Developer;
+            else if (result == 3) Role = LoginRole.Operator;
+            else Role = LoginRole.Admin;
+            UserName = user;
 
-            LogHelper.Warn($"登录失败（用户名={user}）");
-            MessageBox.Show(I18n.T("用户名或密码错误，请重新输入。", "Incorrect user name or password. Please try again."),
-                I18n.T("登录失败", "Login Failed"),
-                MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            txtPwd.Clear();
-            txtPwd.Focus();
+            LogHelper.Info($"登录成功：{user}（角色={Role}）");
+
+            // 记住密码：勾选则 DPAPI 加密存"该账号"的记录；未勾选则清掉该账号的旧记录。
+            // 按账号分文件（remembered_{账号}.dat），一个账号记住不影响另一个账号，
+            // 也不再有旧版"管理员/开发者互斥清理"那套特殊逻辑——不同账号各记各的，
+            // 权限边界由登录后的角色判定保证，不靠"只留一条记住记录"。
+            if (chkRemember.Checked)
+                LoginStore.SavePassword(user, txtPwd.Text);
+            else
+                LoginStore.ClearPassword(user);
+
+            // 记账：上次账号 + 账号历史（下拉候选，最多 10 条）+ 上次登录时间（徽章）
+            LoginStore.RecordLoginSuccess(user);
+
+            DialogResult = DialogResult.OK;
+            Close();
         }
 
         // ────────────── 修改密码 ──────────────
 
         /// <summary>
-        /// 点"保存修改"（或回车）：先验证原密码（=当前密码），再校验新密码
-        /// 两次一致且 ≥6 位，全部通过则更新配置里的密码哈希并写盘。
-        /// 保存后停留在改密码面板并提示，方便继续改；下次登录用新密码。
+        /// 点"保存修改"（或回车）：先验证原密码（=该账号当前密码），再校验新密码
+        /// 两次一致且 ≥<see cref="UserStore.MinPasswordLength"/> 位，通过则写 Config/Users.ini。
+        /// <para>【V2.18.16】不再写 appconfig.json：账号表是唯一事实来源。写盘走
+        /// <see cref="UserStore.SetPassword"/>（内部 SHA-256 + 整表重写 + 临时文件防断电）。</para>
+        /// <para>保存后停留在改密码面板并提示，方便继续改；下次登录用新密码。</para>
         /// </summary>
         private void BtnSavePwd_Click(object sender, EventArgs e)
         {
-            string oldPwdHash = SecurityUtil.HashPassword(txtOldPwd.Text);
-            if (string.IsNullOrEmpty(oldPwdHash)
-                || !string.Equals(oldPwdHash, _config.Security.AdminPasswordHash,
-                    StringComparison.OrdinalIgnoreCase))
+            string user = txtUser.Text.Trim();
+
+            // ① 原密码校验：走账号表（与登录同一套哈希比对，避免"登录能过、改密说原密码错"）
+            if (UserStore.Verify(user, txtOldPwd.Text) == 0)
             {
                 MessageBox.Show(I18n.T("原密码不正确，请重新输入。", "The current password is incorrect. Please re-enter it."),
                     I18n.T("修改密码", "Change Password"),
@@ -274,10 +254,13 @@ namespace IrisVision.Views
                 return;
             }
 
+            // ② 新密码长度（门槛与用户管理、AddUser 共用同一个常量）
             string newPwd = txtNewPwd.Text;
-            if (newPwd.Length < 6)
+            if (newPwd.Length < UserStore.MinPasswordLength)
             {
-                MessageBox.Show(I18n.T("新密码至少 6 位，请重新输入。", "New password must be at least 6 characters. Please re-enter it."),
+                MessageBox.Show(I18n.T(
+                    "新密码至少 " + UserStore.MinPasswordLength + " 位，请重新输入。",
+                    "New password must be at least " + UserStore.MinPasswordLength + " characters. Please re-enter it."),
                     I18n.T("修改密码", "Change Password"),
                     MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 txtNewPwd.Clear();
@@ -294,39 +277,30 @@ namespace IrisVision.Views
                 return;
             }
 
-            // 更新内存配置并写盘：ConfigStore.Save 落 appconfig.json，
-            // 下次登录（每次点系统设置都重新登录）即按新密码校验。
-            _config.Security.AdminPasswordHash = SecurityUtil.HashPassword(newPwd);
-
-            // 若勾了"记住密码"，把记住文件同步成新密码（否则下次回填旧密码会登录失败）；
-            // 未勾选则清掉旧记录。改密码面板没有用户名输入框，这里直接用配置里的管理员账号。
-            // V1.12.21：改密码属管理员操作，同样清掉开发者记住记录（保持互斥，见 BtnLogin_Click）。
-            if (chkRemember.Checked)
-                SecurityUtil.SaveRememberedLogin(false, _config.Security.AdminUser, newPwd);
-            else
-                SecurityUtil.ClearRememberedLogin(false);
-            SecurityUtil.ClearRememberedLogin(true); // 管理员改密码后不再记住 dev
-
-            try
+            // ③ 落盘（失败只可能来自文件被占用/无写权限，账号表内部吞异常回 false）
+            if (!UserStore.SetPassword(user, newPwd))
             {
-                ConfigStore.Save(_config);
-                LogHelper.Info("管理员密码已修改并写盘");
-                MessageBox.Show(I18n.T("密码修改成功，下次登录请使用新密码。", "Password changed. Use the new password next time you log in."),
-                    I18n.T("修改密码", "Change Password"),
-                    MessageBoxButtons.OK, MessageBoxIcon.Information);
-                ShowLoginPanel(null, EventArgs.Empty); // 改完切回登录面板，用新密码登录即可
-                txtPwd.Clear();
-                txtPwd.Focus();
-            }
-            catch (Exception ex)
-            {
-                LogHelper.Error("保存管理员密码失败：" + ex.Message);
                 MessageBox.Show(I18n.T(
-                    "密码已修改但写盘失败（" + ex.Message + "），本次运行生效，重启后可能恢复旧密码。",
-                    "Password changed but saving failed (" + ex.Message + "). Effective for this run; it may revert after restart."),
+                    "密码保存失败（账号表 Config\\Users.ini 无法写入），请检查文件是否被占用或目录权限。",
+                    "Failed to save the password (Config\\Users.ini is not writable). Check whether the file is locked or the folder is read-only."),
                     I18n.T("修改密码", "Change Password"),
                     MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
             }
+
+            // ④ 记住密码同步：勾了就更新成新密码（否则下次回填旧密码登录失败），没勾就清掉
+            if (chkRemember.Checked)
+                LoginStore.SavePassword(user, newPwd);
+            else
+                LoginStore.ClearPassword(user);
+
+            LogHelper.Info($"账号密码已修改并写盘：{user}");
+            MessageBox.Show(I18n.T("密码修改成功，下次登录请使用新密码。", "Password changed. Use the new password next time you log in."),
+                I18n.T("修改密码", "Change Password"),
+                MessageBoxButtons.OK, MessageBoxIcon.Information);
+            ShowLoginPanel(null, EventArgs.Empty); // 改完切回登录面板，用新密码登录即可
+            txtPwd.Clear();
+            txtPwd.Focus();
         }
 
         /// <summary>

@@ -210,6 +210,12 @@
     <Compile Include="Views\ReportForm.cs">
       <SubType>Form</SubType>
     </Compile>
+    <!-- 用户管理窗体（V2.18.16 正式用户系统）：账号表 Config\Users.ini 的增删改查，
+         仅开发者角色可打开（主界面【登录】→【用户管理…】 / 开发者模式账号区双击表格）。
+         单文件代码式布局（无 Designer），风格对齐 LoginForm/ModelIndexEditForm。 -->
+    <Compile Include="Views\UserManagerForm.cs">
+      <SubType>Form</SubType>
+    </Compile>
     <!-- SimpleXlsxWriter：零依赖极简 XLSX 生成器（V2.18.3，报表导出 Excel 用） -->
     <Compile Include="Utils\SimpleXlsxWriter.cs" />
     <Compile Include="Utils\S7SignalCodec.cs" />
@@ -252,6 +258,8 @@
     <Compile Include="Utils\LogHelper.cs" />
     <Compile Include="Utils\PlaceholderLocalizer.cs" />
     <Compile Include="Utils\SecurityUtil.cs" />
+    <!-- 正式用户系统（V2.18.16）：统一账号表 Config/Users.ini + 记住密码/登录历史。 -->
+    <Compile Include="Utils\UserStore.cs" />
     <Compile Include="Utils\TcpKeepAlive.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
   </ItemGroup>
