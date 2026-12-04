@@ -39,6 +39,8 @@ namespace IrisVision.Views
     /// 的菜单栏：左侧图标+标题+副标题，右上角保留"最小化 / 最大化(还原) / 关闭"三个自绘按钮，
     /// 按住菜单栏可拖动窗口、双击切换最大化。最大化用 Bounds=当前屏幕工作区 实现（不用
     /// WindowState.Maximized）——无边框窗体用系统最大化会盖住任务栏，这样永远铺满工作区不越界。
+    /// ⚠️ **菜单栏必须打 `UiRound.HeaderTag`（V2.18.18）**：本窗还有一条同为 Dock=Top 的筛选条，
+    /// UiRound 补关闭钮时要靠这个标记区分"真标题栏 vs 筛选条"，漏标会把红 ✕ 加到筛选条右侧。
     ///
     /// 【线程】数据库读写由 ReportService 负责（写的唯一线程 + 读短连接）；本窗口的查询/导出
     /// 一律放后台线程（Task.Run），完成后 BeginInvoke 回 UI 填表——严禁在 UI 线程同步查库
@@ -318,6 +320,14 @@ namespace IrisVision.Views
             _lblTitle.MouseDown += TitleBar_MouseDown;
             _lblSubtitle.MouseDown += TitleBar_MouseDown;
             _picIcon.MouseDown += TitleBar_MouseDown;
+
+            // 【V2.18.18 红线】把菜单栏登记为"弹窗自绘标题栏"（UiRound.HeaderTag）。
+            // 为什么必须打这个标记：本窗还有一条【同为 Dock=Top】的筛选条（_filterPanel，高 46），
+            // 而 UiRound.FindDialogHeader 对没有 Tag 的窗体只能按"顶部 Dock + 高度 24~80"猜，
+            // 遍历到筛选条就先命中 → 把备用关闭钮（红底 ✕）加到了筛选条右侧，
+            // 与菜单栏右上角自带的关闭钮重复（现场实拍坐实）。
+            // 打了 Tag 后查找会【优先】认这条真标题栏（见 UiRound.FindDialogHeader ①）。
+            _titleBar.Tag = UiRound.HeaderTag;
 
             Controls.Add(_titleBar);
         }

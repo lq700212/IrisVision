@@ -69,6 +69,22 @@
      目检必须用真实屏幕截图（`Graphics.CopyFromScreen`）或像素取角对比底层色。
   ⑤ **只剩一个选项的 DataGridView 下拉列直接删列**（如相机表"取图方式"），配置字段保留、
      不悄悄改存量值——方形下拉按钮挂在表格里纯属视觉噪音。
+  **【V2.18.18 标题栏/绝对定位弹窗口径（改弹窗布局前必读）】**：
+  ① **自带完整自绘标题栏的窗体，必须给该面板打 `Tag = UiRound.HeaderTag`**（如 `ReportForm._titleBar`）。
+     `UiRound.FindDialogHeader` 对没标记的窗体只能按"顶部 Dock + 高度 24~80"猜，而对话框里常有多条
+     `Dock=Top` 矮面板（标题栏 + 筛选条）——猜错会把"备用关闭钮"加错位置（报表窗实拍：筛选条右侧
+     凭空多一个红 ✕）。查找优先级已改为 **Tag > 蓝色横幅 > 高度面板**。
+  ② **`EnsureCloseButton` 幂等判据已扩展**：横幅里已有"关闭"语义按钮（`AccessibleName`/`Text` =
+     关闭/Close，中英文都认）就不再补——宿主自绘关闭钮是窗体私有类、库层看不到类型，只能按语义认。
+     新增标题栏若用自定义按钮，请把 `AccessibleName` 设成"关闭"/"Close"，自动获得这条保护。
+  ③ **纯绝对定位弹窗（无 Dock 容器）补标题栏前必须自己腾位置**：`EnsureRoundDialogHeader` 的
+     "贴顶控件下移"只处理 `Top < 32` 的控件，若第一行 <32、第二行 ≥32，会被挤得只剩 10px 而重叠
+     （DirTreeEditForm 实拍坐实）。做法见 `DirTreeEditForm.MakeRoomForAutoHeader`：**客户区
+     `Height += 32` + 全部 `Dock=None` 控件 `Top += 32`**，在 `MakeFormRound` **之前**调用；
+     相对间距不变、底部按钮不被挤出窗沿。改回 Dock 布局时务必删除该方法。
+  ④ **原生程序（测试探针）写 stderr 不代表失败**：`uitests.ps1` 跑探针期间临时把
+     `$ErrorActionPreference` 放宽为 `Continue`，只认进程退出码——否则一行 `libpng` 警告就能让
+     "全 PASS 的测试"以退出码 1 收场。
   **【V2.18.15 排布口径】**：按控件类型判断宽度（`c is Button` / `c is ComboBox`）
   在库内控件换基类后会**漏算宽度** → 标题栏后续控件全叠上来（实拍：型号下拉框被
   "序列号:"标签盖住、看起来像"消失"）。**统一按控件自身 `Width` 算**，

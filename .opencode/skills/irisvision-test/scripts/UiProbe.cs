@@ -76,6 +76,7 @@ internal static class UiProbe
         TestActivationForm();
         TestSettingsSnRoute();
         TestReportForm();
+        TestDirTreeEditForm();
     }
 
     // ─────────── 设置窗体 SN 去向（V2.17.3 恢复的界面入口）───────────
@@ -944,6 +945,19 @@ internal static class UiProbe
             Check("未启用时上限标记复位", lastCapped != null && !(bool)lastCapped.GetValue(frm));
             Check("状态行不含旧硬编码 2000 文案", !lblStatus.Text.Contains("2000"));
 
+            // ── V2.18.18：右上角"多余关闭钮"回归锚点 ────────────────────────────
+            // 现场实拍：报表窗筛选条最右多出一个红底 ✕——UiRound.FindDialogHeader 把同是
+            // Dock=Top 的筛选条（高 46）误认成标题栏，往里加了备用关闭钮。
+            // 修法 = 菜单栏打 HeaderTag（优先命中真标题栏）+ EnsureCloseButton 遇到
+            // 已有"关闭"语义按钮就跳过。这里三重锁死，防止以后再冒出来。
+            var filterPanel = (Panel)t.GetField("_filterPanel", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(frm);
+            Check("V2.18.18 菜单栏已打标题栏标记（HeaderTag）",
+                titleBar.Tag is string && ((string)titleBar.Tag).Contains(IrisVision.Utils.UiRound.HeaderTag));
+            Check("V2.18.18 筛选条上无多余关闭钮",
+                filterPanel != null && !filterPanel.Controls.OfType<Kaleidoscope.UI.WinForms.KxCloseButton>().Any());
+            Check("V2.18.18 标题栏无重复关闭钮（自有三按钮已够）",
+                !titleBar.Controls.OfType<Kaleidoscope.UI.WinForms.KxCloseButton>().Any());
+
             // Show 离屏 + 查询（未启用分支必须安全返回，不抛）
             frm.StartPosition = FormStartPosition.Manual;
             frm.Location = new Point(-3000, -3000);
@@ -976,6 +990,60 @@ internal static class UiProbe
         {
             try { if (!frm.IsDisposed) { frm.Close(); frm.Dispose(); } } catch { }
             try { svc.Dispose(); } catch { }
+        }
+    }
+
+    // ─────────── 图片存图目录结构配置窗（DirTreeEditForm，V2.18.18）───────────
+    /// <summary>
+    /// V2.18.18 新增覆盖：纯绝对定位弹窗在 UiRound.MakeFormRound 补标题栏后，
+    /// 顶部内容必须整体下移、互不重叠，且底部按钮不能被挤出窗外。
+    /// 【为什么要有这一层】现场实拍：补完 32px 标题栏后，"根目录:"行被单独下移 32px，
+    /// 而下一行"目录层级列表"标签仍停在 Y=68 → 两者只差 10px、文字叠在一起；
+    /// 同时底部"确定/取消"被压到窗沿。根因是 UiRound 的"贴顶控件下移"只处理 Top&lt;32
+    /// 的控件，而绝对定位窗需要【整块平移 + 客户区加高】。
+    /// 修法 = DirTreeEditForm.MakeRoomForAutoHeader（客户区+32、全部控件 Top+32）。
+    /// 这里把三个锚点锁死：不重叠、都在标题栏下方、底部不越界。
+    /// </summary>
+    private static void TestDirTreeEditForm()
+    {
+        Console.WriteLine();
+        Console.WriteLine("── ⑧ 存图目录结构配置窗：标题栏让位不重叠 + 底部不越界 ──");
+
+        var frm = new DirTreeEditForm(new ImageConfig());
+        try
+        {
+            var t = typeof(DirTreeEditForm);
+            Func<string, Control> field = name =>
+                (Control)t.GetField(name, BindingFlags.NonPublic | BindingFlags.Instance).GetValue(frm);
+
+            var lblRootDir = (Label)field("lblRootDir");
+            var lblLevels = (Label)field("lblLevels");
+            var btnOk = (Button)field("btnOk");
+            var btnCancel = (Button)field("btnCancel");
+
+            // ① 两行标签不得重叠（"根目录:"底边 ≤ "目录层级列表"顶边）
+            Check("V2.18.18 顶部'根目录'行与'目录层级列表'标签不重叠",
+                lblRootDir.Bottom <= lblLevels.Top);
+            // ② 全部绝对定位控件都在标题栏（32px）下方，不再有被横幅盖住的
+            bool anyAbove = frm.Controls.Cast<Control>()
+                .Any(c => c.Dock == DockStyle.None && c.Top < 32);
+            Check("V2.18.18 无控件残留在标题栏区域内", !anyAbove);
+            // ③ 底部按钮完整位于"标题栏下方的内容区"内（客户区含标题栏 32px，故减掉）
+            Check("V2.18.18 确定/取消按钮未被挤出内容区",
+                btnOk.Bottom <= frm.ClientSize.Height - 32
+                && btnCancel.Bottom <= frm.ClientSize.Height - 32);
+            // ④ 客户区已为标题栏加高（原设计 666 + 32 = 698，MakeFormRound 再 +32 → 730）
+            Check("V2.18.18 客户区已为标题栏加高（≥698）", frm.ClientSize.Height >= 698);
+            // ⑤ 窗口高度比设计器原值（666）确实增加了——用户要求"窗口可以适当加高"
+            Check("V2.18.18 窗口比原来更高（>666）", frm.ClientSize.Height > 666);
+        }
+        catch (Exception ex)
+        {
+            Check("存图目录结构窗构造/断言不应抛异常 (异常:" + ex.GetType().Name + ")", false);
+        }
+        finally
+        {
+            try { if (!frm.IsDisposed) { frm.Close(); frm.Dispose(); } } catch { }
         }
     }
 }

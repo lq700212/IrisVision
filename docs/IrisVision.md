@@ -1967,6 +1967,20 @@ SubDirs 为空时用模型默认含 `{相机}` 的四层 `{年月日}/{SN}/{相�
 
 > 本部分保留原 `通讯接入.md` 的版本演进记录，最新在前。
 
+- V2.18.18（2026-12-04，界面收尾：报表窗多余关闭钮 + 存图目录配置窗顶部重叠）：
+  ① **报表窗筛选条多余 ✕（已删）**——`UiRound.FindDialogHeader` 原来按"Dock=Top + 高度 24~80"
+  取第一个命中面板，报表窗有两条 Dock=Top 矮面板（菜单栏 56、筛选条 46），筛选条先被 Add 而先命中，
+  备用关闭钮被加到筛选条右侧；现改为 **Tag > 蓝色横幅 > 高度面板** 的优先级，且 `ReportForm`
+  给 `_titleBar` 打 `UiRound.HeaderTag` 显式登记；`EnsureCloseButton` 幂等判断扩展为"横幅里已有
+  '关闭' 语义按钮（`AccessibleName`/`Text`=关闭/Close）也跳过"，不再叠第二个 ✕。
+  ② **存图目录配置窗顶部重叠（已修）**——本窗是纯绝对定位布局，`EnsureRoundDialogHeader` 补 32px
+  标题栏后只把"顶边 <32"的控件下移，导致「根目录:」压到下一行「目录层级列表」标签上、底部按钮贴窗沿；
+  新增 `MakeRoomForAutoHeader`：客户区 +32、全部绝对定位控件 `Top += 32`（Dock 控件跳过），
+  相对间距不变，窗口 624×666 → **624×730**，底部按钮完整落在内容区内。
+  ③ **测试加固**——UiProbe 新增 8 条锚点（报表窗 3 + 存图目录窗 5）；`uitests.ps1` 运行探针期间
+  临时放宽 `$ErrorActionPreference`，避免原生 stderr 无害警告（如 libpng iCCP）被 Stop 模式当终止错误、
+  造成"全 PASS 却退出码 1"。
+
 - V2.18.17（2026-12-04，下拉选择框统一观感）：
   ① **库升级** `Kaleidoscope` 子模块 `bea46ec → 30312ec`（V1.6.0）：`Kaleidoscope.UI` 按平台重构为
   `Kaleidoscope.UI/WinForms/` + `WPF/`（程序集名/命名空间不变，宿主只改 csproj 路径）；下拉框补

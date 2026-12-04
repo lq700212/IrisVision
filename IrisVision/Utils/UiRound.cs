@@ -599,7 +599,12 @@ namespace IrisVision.Utils
                         && p.BackColor.ToArgb() == Color.FromArgb(52, 152, 219).ToArgb())
                         fallback = p;
                 }
-                return byHeight ?? fallback;
+                // 【优先级】Tag > 蓝色横幅 > 高度合适的顶部面板。
+                // 为什么蓝色要排在"高度"前面（V2.18.18 修正）：对话框里可能有多条 Dock=Top
+                // 的矮面板（标题栏 56px + 筛选条 46px），只按高度取"第一个找到的"会把筛选条
+                // 误认成标题栏（ReportForm 实拍：红 ✕ 被加到筛选条上）。蓝色横幅是本工程
+                // 标题栏的稳定外观特征，比"谁先被 Add"可靠；两者都没有时再退回高度判据。
+                return fallback ?? byHeight;
             }
             catch { return null; }
         }
@@ -623,10 +628,17 @@ namespace IrisVision.Utils
             if (form == null || header == null) return;
             try
             {
-                // 幂等：已有就跳过。
+                // 【幂等】以下任一情况都跳过，绝不在同一条标题栏上叠第二个关闭钮：
+                //  ① 已有库内自绘关闭钮 KxCloseButton（本方法上次加过）；
+                //  ② 横幅里已经自带"关闭"语义的按钮——典型：ReportForm 的自绘菜单栏
+                //     右下角三按钮（最小化/最大化/关闭，AccessibleName/Text = 关闭/Close）。
+                //     2026-12-04 现场实拍：该校验缺失时报表窗筛选条上多出一个红 ✕。
+                //     判据用 AccessibleName/Text（不依赖具体控件类型，TitleBarButton 是窗体私有类，
+                //     库层看不到）；中英文都认，避免切语言后判据失效。
                 foreach (Control c in header.Controls)
                 {
                     if (c is Kaleidoscope.UI.WinForms.KxCloseButton) return;
+                    if (IsCloseLikeControl(c)) return;
                 }
 
                 // 标记横幅（供 FindDialogHeader / ApplyTheme 识别——不能靠底色猜：
@@ -691,6 +703,22 @@ namespace IrisVision.Utils
             {
                 LogHelper.Warn("弹窗关闭按钮添加失败（不影响功能）：" + ex.Message);
             }
+        }
+
+        /// <summary>
+        /// 判断控件是否是"关闭"语义的按钮（供 <see cref="EnsureCloseButton"/> 幂等判断用）。
+        /// <para><b>为什么按可访问性名字/文本判、而不看类型</b>：宿主可能自带完整自绘标题栏，
+        /// 其关闭钮是各窗体自己的私有类型（如 ReportForm.TitleBarButton），库层引用不到；
+        /// 但这类按钮都会把 <c>AccessibleName</c> 或 <c>Text</c> 设为"关闭"/"Close"。
+        /// 中英文都认，切换语言后判据依然有效。</para>
+        /// </summary>
+        private static bool IsCloseLikeControl(Control c)
+        {
+            if (c == null) return false;
+            return string.Equals(c.AccessibleName, "关闭", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(c.AccessibleName, "Close", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(c.Text, "关闭", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(c.Text, "Close", StringComparison.OrdinalIgnoreCase);
         }
 
         /// <summary>

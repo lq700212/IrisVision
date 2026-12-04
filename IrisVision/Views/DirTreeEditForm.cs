@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Drawing;
 using System.IO;
 using System.Linq;
 using System.Windows.Forms;
@@ -44,6 +45,10 @@ namespace IrisVision.Views
     ///   - 占位符插入目标：默认/选中层级时插入到"当前层级名字"框；用户点过"文件名规则"框后才插文件名。
     ///   - 占位符/按钮说明不占界面（原常驻标签 lblNote 已删）：悬停输入框/按钮/标题显示 ToolTip 气泡，
     ///     悬停 0.5 秒出现、停留 8 秒消失（Windows 标准参数，见 DirTreeEditForm.Designer.cs 的 tip）。
+    ///   - **布局是纯绝对定位**（无 Dock 容器），V2.18.13 起由 UiRound.MakeFormRound 自动补一条 32px
+    ///     蓝色标题栏。**改布局/加控件前先读 MakeRoomForAutoHeader 的注释**：那方法在补标题栏前把
+    ///     客户区 +32、全部控件 Top +32（整块平移），保证顶部两行不重叠、底部按钮不被挤出窗沿；
+    ///     若把本窗改成 Dock 布局，必须同步删掉它（否则 Dock 控件会被重复下移）。
     /// </summary>
     public partial class DirTreeEditForm : Form
     {
@@ -82,8 +87,40 @@ namespace IrisVision.Views
             RefreshPreview();               // 初始预览
             ApplyLanguage();                // V2.15.0 国际化：按当前语言初始化文本
             ApplyTheme();                   // V2.16.2 深色模式：打开瞬间按当前主题上色（模态期间主题不变，无需订阅事件）
+            // V2.18.18：先给自己腾出 32px 标题栏空间（纯绝对定位布局必须整体下移 + 客户区加高，
+            // 否则 MakeFormRound 只会下移贴顶的三个控件，导致"根目录"行压到下一行标签上，见方法注释）。
+            MakeRoomForAutoHeader();
             // V2.18.13：弹窗圆角化（本窗无自绘横幅标题栏 → 自动补一条蓝色标题栏+关闭钮）。
             UiRound.MakeFormRound(this);
+        }
+
+        /// <summary>
+        /// 给 <see cref="UiRound.MakeFormRound"/> 自动补的 32px 标题栏腾出空间（V2.18.18）。
+        ///
+        /// 【为什么需要】本窗是**纯绝对定位**布局（没有 Dock 容器，所有控件按设计器坐标摆放）。
+        /// MakeFormRound 会：① 把窗体改成无边框；② 在客户区顶部插一条 Dock=Top 的 32px 标题栏；
+        /// ③ 只把"顶边 &lt; 32px"的控件下移 32。本窗第一行"根目录:"在设计器里 Y=23~26
+        /// （会被下移到 55~58），而下一行"目录层级列表"标签 Y=68 不在下移范围 →
+        /// 两行相对间距从 42px 缩到 10px，文字直接叠在一起（现场实拍坐实）。
+        ///
+        /// 【做法】客户区高度 +32、**全部**绝对定位控件 Top +32：
+        ///   - 控件之间的相对间距一个像素不变（整块平移）；
+        ///   - 多出的 32px 正被标题栏占用，客户区里留给内容的高度仍是原来的 666px；
+        ///   - 底部"确定/取消"也随之下移，不会被挤出窗外（这就是用户要的"窗口适当加高"）。
+        /// 平移后所有控件 Top ≥ 54px，MakeFormRound 里的"贴顶控件下移"不会再碰它们，避免二次位移。
+        ///
+        /// ⚠️ 以后新增控件：照常按设计器坐标往下排即可（本方法整体平移，无需单独补偿）。
+        /// ⚠️ 若把本窗改成 Dock 布局，本方法要同步删除（否则 Dock 控件会被重复下移）。
+        /// </summary>
+        private void MakeRoomForAutoHeader()
+        {
+            const int barHeight = 32;   // 必须与 UiRound.EnsureRoundDialogHeader 的默认 barHeight 一致
+            ClientSize = new Size(ClientSize.Width, ClientSize.Height + barHeight);
+            foreach (Control c in Controls)
+            {
+                if (c.Dock != DockStyle.None) continue;   // Dock 控件由布局系统自己排，不用平移
+                c.Top += barHeight;
+            }
         }
 
         /// <summary>

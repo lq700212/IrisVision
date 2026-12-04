@@ -36,8 +36,15 @@ if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $probe)) {
 }
 
 # ── 运行（探针会把窗体放到屏幕外，不打断用户；不连设备、不落盘配置）──
+# ⚠️ 这里必须临时放宽 ErrorActionPreference：原生程序只要往 stderr 写一行（如
+#    "libpng warning: iCCP ..." 这类无害警告），Stop 模式就会把它包成终止错误抛出，
+#    表现为"用例全 PASS 但脚本异常退出 1"（2026-12-04 实跑遇到过一次）。
+#    故只认探针进程的退出码，stderr 内容原样透传给人工看。
+$prevEap = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
 $output = & $probe 2>&1
 $code   = $LASTEXITCODE
+$ErrorActionPreference = $prevEap
 $output | ForEach-Object { $_ }    # 透传用例输出
 
 # ── 清理临时产物（无论成败都删，防 bin 里残留非交付物）──
