@@ -10,7 +10,6 @@
 //   ⑥ 点位→程序号映射（按相机+型号分表回退规则）
 //   ⑦ 密码 SHA-256 哈希 + DPAPI 记住密码往返
 //   ⑧ I18n 双语切换
-//   ⑨ SN 去向路由（V2.15.20 二选一：SerialNumberTargets 判定 / sn 配置段 / MES 报文格式）
 //   ⑪ 深色/浅色主题（V2.16.2：AppTheme 归一/语义色保留/控件上色 + Theme 配置持久化）
 //   ⑫ 相机判定解析 ParseResult 全分支（V2.14.10/34：详细任一NG即NG/标准逐位/OkChar定制）
 //   ⑬ 相机指令校验（SetOutputFormat/SwitchProgram/ReadProgramNo/SendTrigger/TriggerAndRead 无设备防御）
@@ -18,12 +17,12 @@
 //   ⑮ 存图文件链路（FindLatestPair同主名配对/DeleteSourceFile/归档命名/清理日期判定，临时目录harness）
 //   ⑯ 协调器纯函数（CameraLabel/CameraIdFor/IndexOfCamera/FindProgram/IsWindowEnabled/IsTcpImage/
 //       FtpDirFor/SetManualSerial/IsNewerThanTrigger/TryResolveActiveWindow/重试计数/磨合期）
-//   ⑰ SN分流与PLC分支（DeliverSerialNumber/ResolveModelIndex/len钳位/零地址/站号透传）
+//   ⑰ SN交付与PLC分支（DeliverSerialNumber 只走 S7/报表且不写 PLC/ResolveModelIndex/len钳位/零地址/站号透传）
 //   ⑱ 配置迁移与兜底（DefaultCameras锚点/EnsureCameraIdentity/EnsureDefaultCameraOrder/
 //       EnsureWindowPointMaps/EnsureModelIndexes双向/EnsureStationMap/NormalizeSubDirs/布局边界）
 //   ⑲ 扫码串口与TCP约定（StopBits/Parity/SendTrigger三态/串口空操作）
 //   ⑳ 杂项（PlaceholderLocalizer中英互逆/ColorFromName/徽标开关/出厂账号/ScanConfig默认/
-//       MES在途上限与空URL/AppTheme剩余分支/I18n事件）
+//       AppTheme剩余分支/I18n事件）
 //   ㉑ 软件授权（V2.18.4 ECDsa：产品身份/设备码/payload/签发核心临时密钥验签/门禁隔离）
 //   ㉒ 选项下拉尺寸（V2.17.1：ComputePopupItemSize下限/撑开/钳制/真实文本，纯函数）
 //   ㉘ 设置菜单权限（V2.18.19：系统配置 ≥ admin / 软件调试仅开发者，纯函数）
@@ -112,7 +111,6 @@ internal static class TestRunner
         TestWindowLayout();       // ⑤
         TestStationProgramMap();  // ⑥
         TestSecurity();           // ⑦
-        TestSnRoute();            // ⑨ V2.15.20：SN 去向路由二选一（放在 I18n 前，I18n 改全局语言状态须最后跑）
         TestWindowPointGridCells(); // ⑩ V2.15.x：窗口点位配置表下拉取值（防"改完回退成候选第一项"）
         TestCameraParseResult();    // ⑫ 相机判定解析（无网络，纯内存反射）
         TestCameraCmdValidate();    // ⑬ 相机指令校验（无设备防御分支，短超时127.0.0.1）
@@ -159,11 +157,11 @@ internal static class TestRunner
         var full = (ushort[])InvokePrivateStatic(t, "PackAsciiToRegisters", "ABCDEF", 3);
         Check("满容量 ABCDEF", full[0] == 0x4142 && full[1] == 0x4344 && full[2] == 0x4546);
 
-        // 超长截断：7 字符进 3 寄存器只留前 6 字符（截断告警在 WriteSerialNumber 层，这里验纯函数）
+        // 超长截断：7 字符进 3 寄存器只留前 6 字符（截断告警在调用方，这里验纯函数）
         var trunc = (ushort[])InvokePrivateStatic(t, "PackAsciiToRegisters", "ABCDEFG", 3);
         Check("超长截断留前 6 字符", trunc[0] == 0x4142 && trunc[1] == 0x4344 && trunc[2] == 0x4546);
 
-        // SN 场景（12 字符进默认 12 寄存器）：'A''B'→0x4142 … 第 11 字符 '1' 后补 0x00 结束符
+        // 长字符串场景（12 字符进 12 寄存器）：'A''B'→0x4142 … 第 11 字符 '1' 后补 0x00 结束符
         var sn = (ushort[])InvokePrivateStatic(t, "PackAsciiToRegisters", "AB20260820001", 12);
         Check("SN 长度=12", sn != null && sn.Length == 12);
         Eq("SN[0]", 0x4142, (int)sn[0]);
@@ -181,14 +179,13 @@ internal static class TestRunner
     // ───────────────────────── ② PLC 从站读写往返（真实链路）─────────────────────────
     private static void TestPlcSlaveRoundTrip()
     {
-        Group("② PLC 从站读写往返（WriteSerialNumber/WriteProductModel/结果寄存器/上电清零）");
-        var cfg = new PlcConfig();   // 默认：扫码请求=1 结果=4 序号=7 型号=8/5 SN=13/12
+        Group("② PLC 从站读写往返（WriteProductModel/结果寄存器/上电清零）");
+        var cfg = new PlcConfig();   // 默认：扫码请求=1 结果=4 序号=7 型号=8/5
         var svc = new PlcService(cfg);
         var tSvc = typeof(PlcService);
         const BindingFlags NP = BindingFlags.NonPublic | BindingFlags.Instance;
 
         // 未就绪（未建站）：写方法返回 false、读方法返回 false，绝不 NRE
-        Check("未建站 WriteSerialNumber=false", svc.WriteSerialNumber("SN001") == false);
         Check("未建站 WriteProductModel=false", svc.WriteProductModel("U171") == false);
         bool req; Check("未建站 ReadScanRequest=false", svc.ReadScanRequest(out req) == false && req == false);
         ushort v; Check("未建站 ReadRegister=false", svc.ReadRegister(1, out v) == false);
@@ -210,30 +207,6 @@ internal static class TestRunner
         }
         var regs = (NModbus.Data.PointSource<ushort>)store.GetType().GetProperty("HoldingRegisters").GetValue(store);
 
-        // SN 写入 → 读回校验（V2.15.17 主链路）
-        Check("WriteSerialNumber(SN12345)=true", svc.WriteSerialNumber("SN12345"));
-        var snGot = regs.ReadPoints((ushort)cfg.ScanSerialNumberAddress, (ushort)cfg.ScanSerialNumberLen);
-        Check("SN 区读回长度=Len", snGot.Length == cfg.ScanSerialNumberLen);
-        Eq("SN[0]='S''N'", 0x534E, (int)snGot[0]);
-        Eq("SN[1]='1''2'", 0x3132, (int)snGot[1]);
-        Eq("SN[2]='3''4'", 0x3334, (int)snGot[2]);
-        Eq("SN[3]='5'+结束符", 0x3500, (int)snGot[3]);
-        Check("SN[4..] 补 0", snGot.Skip(4).All(x => x == 0));
-        Eq("_currentSerial 缓存刷新", "SN12345",
-            (string)tSvc.GetField("_currentSerial", NP).GetValue(svc));
-
-        // SN 清零语义：空串=整区清 0 且缓存同步清空
-        Check("WriteSerialNumber('')=true", svc.WriteSerialNumber(""));
-        var cleared = regs.ReadPoints((ushort)cfg.ScanSerialNumberAddress, (ushort)cfg.ScanSerialNumberLen);
-        Check("清零后 SN 区全 0", cleared.All(x => x == 0));
-        Eq("清零后缓存为空串", "", (string)tSvc.GetField("_currentSerial", NP).GetValue(svc));
-
-        // 超长 SN 截断：26 字符 > 24 容量，只留前 24 字符（内部会记 WARN 日志）
-        string longSn = new string('A', 26);
-        Check("超长 SN 写入不崩", svc.WriteSerialNumber(longSn));
-        var truncGot = regs.ReadPoints((ushort)cfg.ScanSerialNumberAddress, (ushort)cfg.ScanSerialNumberLen);
-        Check("超长 SN 前 12 寄存器全 'A'(0x4141)", truncGot.All(x => x == 0x4141));
-
         // 型号写入：序号映射命中（大小写不敏感）+ 字符串区
         cfg.ModelIndexes.Add(new ModelIndexItem { ModelName = "Z121", ModelIndex = 1 });
         cfg.ModelIndexes.Add(new ModelIndexItem { ModelName = "U171", ModelIndex = 2 });
@@ -254,14 +227,10 @@ internal static class TestRunner
         Check("WriteRegister 往返", svc.WriteRegister(100, 1234)
             && svc.ReadRegister(100, out v) && v == 1234);
 
-        // 上电初始化（ResetResultRegisters）：结果位/SN 区全 0 + 缓存作废
+        // 上电初始化（ResetResultRegisters）：结果位全 0
         svc.WriteScanResult(2);                       // 先造残留
-        svc.WriteSerialNumber("RESIDUAL_SN");         // 先造残留
         InvokePrivateInstance(svc, "ResetResultRegisters");
         Eq("上电后 40004=0", (ushort)0, regs.ReadPoints((ushort)cfg.ScanResultAddress, 1)[0]);
-        var afterReset = regs.ReadPoints((ushort)cfg.ScanSerialNumberAddress, (ushort)cfg.ScanSerialNumberLen);
-        Check("上电后 SN 区全 0", afterReset.All(x => x == 0));
-        Eq("上电后缓存作废", "", (string)tSvc.GetField("_currentSerial", NP).GetValue(svc));
 
         // 相机通道地址注册 + WriteCameraResult（0=未配置跳过不崩）
         svc.SetCameraResultAddresses(new List<CameraConfig>());
@@ -269,10 +238,6 @@ internal static class TestRunner
         svc.Dispose();                                // 释放监听（若走了真建站）
         Check("Dispose 后可重复 Dispose", true);
         svc.Dispose();
-
-        // Dispose 后写 SN：应安全返回 false 或静默（不崩）
-        try { svc.WriteSerialNumber("AFTER_DISPOSE"); Check("Dispose 后写 SN 不崩", true); }
-        catch (Exception ex) { Check("Dispose 后写 SN 不崩 (异常:" + ex.GetType().Name + ")", false); }
     }
 
     // ───────────────────────── ③ 配置模型默认值 / json 兼容 ─────────────────────────
@@ -281,8 +246,6 @@ internal static class TestRunner
         Group("③ 配置模型默认值 / 新旧 json 兼容 / ApplyDefaults");
         var cfg = new AppConfig();
         Eq("顶层 ProductModel 默认 U171", "U171", cfg.ProductModel);
-        Eq("scanSerialNumberAddress 默认 13", 13, (int)cfg.Plc.ScanSerialNumberAddress);
-        Eq("scanSerialNumberLen 默认 12", 12, (int)cfg.Plc.ScanSerialNumberLen);
         Eq("productModelAddress 默认 8", 8, (int)cfg.Plc.ProductModelAddress);
         Eq("scanResultAddress 默认 4", 4, (int)cfg.Plc.ScanResultAddress);
         Eq("ScanConfig.Mode 默认 Tcp", "Tcp", new ScanConfig().Mode);
@@ -301,23 +264,10 @@ internal static class TestRunner
             Formatting = Formatting.None
         };
         string json = JsonConvert.SerializeObject(cfg, settings);
-        Check("json 含 scanSerialNumberAddress:13", json.Contains("\"scanSerialNumberAddress\":13"));
-        Check("json 含 scanSerialNumberLen:12", json.Contains("\"scanSerialNumberLen\":12"));
-
-        // 往返一致
-        var back = JsonConvert.DeserializeObject<AppConfig>(json, settings);
-        Eq("往返 ScanSerialNumberAddress", 13, (int)back.Plc.ScanSerialNumberAddress);
-        Eq("往返 ScanSerialNumberLen", 12, (int)back.Plc.ScanSerialNumberLen);
-
-        // 旧格式兼容：旧版 json 无这两个字段 → 反序列化落默认值 13/12（现场升级零迁移）
-        var oldJson = "{\"plc\":{\"ipAddress\":\"19.87.6.230\",\"port\":502}}";
-        var fromOld = JsonConvert.DeserializeObject<AppConfig>(oldJson, settings);
-        Eq("旧json 缺字段→默认 13", 13, (int)fromOld.Plc.ScanSerialNumberAddress);
-        Eq("旧json 缺字段→默认 12", 12, (int)fromOld.Plc.ScanSerialNumberLen);
-
-        // 手改脏值防御：len 配成 0/负数/超大，写入时被钳位（见 PlcService 内 Math.Max/Min）
-        // 这里验证属性可写不抛异常（钳位发生在服务层写入路径，②组已覆盖真实写入）
-        cfg.Plc.ScanSerialNumberLen = -5; Check("负数 Len 可赋值(钳位在服务层)", cfg.Plc.ScanSerialNumberLen == -5);
+        Check("json 不含已删除的 SN 区字段",
+            !json.Contains("scanSerialNumberAddress") && !json.Contains("scanSerialNumberLen"));
+        Check("json 不含已删除的 sn 配置段", !json.Contains("\"sn\""));
+        Check("json 含 productModelAddress(小驼峰)", json.Contains("\"productModelAddress\":8"));
 
         // V2.16.2 主题配置：默认浅色 + 小驼峰落盘 + 旧 json 缺字段兼容 + 脏值归一
         Eq("Theme 默认 Light", "Light", new AppConfig().Theme);
@@ -549,91 +499,6 @@ internal static class TestRunner
         => (string)typeof(SecurityConfig).GetProperty("AdminPasswordHash").GetValue(new SecurityConfig());
 
     // ───────────────────────── ⑧ I18n 双语切换（最后跑：改全局状态）─────────────────────────
-    // ───────────────────────── ⑨ SN 去向路由（V2.15.20 二选一）─────────────────────────
-    private static void TestSnRoute()
-    {
-        Group("⑨ SN 去向路由 SerialNumberTargets / sn 配置段 / MES 报文（V2.18.0 三选一，默认 Off）");
-
-        // Normalize（V2.18.0 起默认回落 "Off"——不写汇川 PLC 的 40013~40024 区，SN 改走 S7-300 中转）：
-        // null/空串/非法值/已废弃的 "Both" 一律回落规范 "Off"；显式配 "Plc"/"Mes"（大小写不敏感）才走对应通路。
-        Eq("Normalize(null)=Off", "Off", SerialNumberTargets.Normalize(null));
-        Eq("Normalize(空串)=Off", "Off", SerialNumberTargets.Normalize(""));
-        Eq("Normalize(垃圾值)=Off", "Off", SerialNumberTargets.Normalize("xxx"));
-        Eq("Normalize(废弃值 BOTH)=Off", "Off", SerialNumberTargets.Normalize("BOTH"));
-        Eq("Normalize(mes 小写)=Mes", "Mes", SerialNumberTargets.Normalize("mes"));
-        Eq("Normalize(PLC 大写)=Plc", "Plc", SerialNumberTargets.Normalize("PLC"));
-        Eq("Normalize(off 小写)=Off", "Off", SerialNumberTargets.Normalize("off"));
-
-        // 三值判定（互斥）：Off 都不走；Mes 传 MES 不写 PLC；Plc 写 PLC 不传 MES
-        Check("Off → 不写 PLC", !SerialNumberTargets.WritesPlc("Off"));
-        Check("Off → 不传 MES", !SerialNumberTargets.SendsMes("Off"));
-        Check("Mes → 传 MES", SerialNumberTargets.SendsMes("Mes"));
-        Check("Mes → 不写 PLC", !SerialNumberTargets.WritesPlc("Mes"));
-        Check("Plc → 写 PLC", SerialNumberTargets.WritesPlc("Plc"));
-        Check("Plc → 不传 MES", !SerialNumberTargets.SendsMes("Plc"));
-        // 脏值按 Normalize 语义判定（协调器内部就是 Normalize 后再判定，两条路径同一实现）
-        Check("脏值 → 按 Off 判定（不写 PLC、不传 MES）",
-            !SerialNumberTargets.WritesPlc("junk") && !SerialNumberTargets.SendsMes("junk"));
-
-        // 默认值：target 默认 Off（V2.18.0 起不写汇川 SN 区）、MES 地址空、超时 3000
-        var sn = new SnRouteConfig();
-        Eq("SnRouteConfig.Target 默认 Off", "Off", sn.Target);
-        Eq("SnRouteConfig.MesUrl 默认空", "", sn.MesUrl);
-        Eq("SnRouteConfig.MesTimeoutMs 默认 3000", 3000, sn.MesTimeoutMs);
-        var app = new AppConfig();
-        Check("AppConfig.Sn 默认非 null", app.Sn != null);
-
-        // 小驼峰序列化（与 ConfigStore.Save 同规则）：sn 段三个键名必须是小驼峰（混淆豁免红线的根基）
-        var settings = new JsonSerializerSettings
-        {
-            ContractResolver = new Newtonsoft.Json.Serialization.CamelCasePropertyNamesContractResolver(),
-            NullValueHandling = NullValueHandling.Ignore,
-            Formatting = Formatting.None
-        };
-        app.Sn.Target = "Plc"; app.Sn.MesUrl = "http://19.87.6.50:8080/api/sn"; app.Sn.MesTimeoutMs = 5000;
-        string json = JsonConvert.SerializeObject(app, settings);
-        Check("json 含 sn 段", json.Contains("\"sn\":"));
-        Check("json 含 sn.target 键", json.Contains("\"target\":"));
-        Check("json 含 sn.mesUrl 键", json.Contains("\"mesUrl\":"));
-        Check("json 含 sn.mesTimeoutMs 键", json.Contains("\"mesTimeoutMs\":"));
-        // 往返一致
-        var back = JsonConvert.DeserializeObject<AppConfig>(json, settings);
-        Eq("往返 sn.target=Plc", "Plc", back.Sn.Target);
-        Eq("往返 sn.mesUrl", "http://19.87.6.50:8080/api/sn", back.Sn.MesUrl);
-        Eq("往返 sn.mesTimeoutMs=5000", 5000, back.Sn.MesTimeoutMs);
-        // json 手写脏值：反序列化原样进来，由 ApplyDefaults 归一（与运行时 Load 路径一致）
-        var dirty = new AppConfig(); dirty.Sn.Target = "bogus";
-        InvokePrivateStatic(typeof(ConfigStore), "ApplyDefaults", dirty);
-        Eq("ApplyDefaults 归一脏 target→Off", "Off", dirty.Sn.Target);
-        var nulled = new AppConfig(); nulled.Sn = null;
-        InvokePrivateStatic(typeof(ConfigStore), "ApplyDefaults", nulled);
-        Check("ApplyDefaults 补 sn=null 段", nulled.Sn != null && nulled.Sn.Target == "Off");
-
-        // MES 报文（通用占位格式，客户协议定稿后只改 BuildPayload）：小驼峰字段 + 时间格式
-        string payload = MesService.BuildPayload("SN12345", "U171", new DateTime(2026, 8, 30, 12, 0, 0));
-        Check("payload 含 sn 字段", payload.Contains("\"sn\":\"SN12345\""));
-        Check("payload 含 model 字段", payload.Contains("\"model\":\"U171\""));
-        Check("payload 含 time 字段(yyyy-MM-dd HH:mm:ss.fff)", payload.Contains("\"time\":\"2026-08-30 12:00:00.000\""));
-        // 防御：null 入参不崩（序列化层兜空串）
-        string payloadNull = MesService.BuildPayload(null, null, DateTime.Now);
-        Check("payload null 入参兜空串", payloadNull.Contains("\"sn\":\"\"") && payloadNull.Contains("\"model\":\"\""));
-
-        // SendSerialAsync 防御路径（不触网）：空 SN 直接返回；URL 未配置 WARN 一次后返回——均不抛异常
-        var mes = new MesService(new SnRouteConfig());
-        try
-        {
-            mes.SendSerialAsync("", "U171");            // 空 SN：直接返回
-            mes.SendSerialAsync("SN001", "U171");       // URL 未配置：WARN 一次后返回
-            mes.SendSerialAsync("SN002", "U171");       // 第二次也不崩（_urlWarned 已置位）
-            Check("SendSerialAsync 空 SN/空 URL 不崩不触网", true);
-        }
-        catch (Exception ex)
-        {
-            Check("SendSerialAsync 空 SN/空 URL 不崩不触网 (异常:" + ex.Message + ")", false);
-        }
-        finally { mes.Dispose(); }
-    }
-
     // ───────────────────────── ㉓ S7-300 / MES 中转（V2.18.0）─────────────────────────
     // 【为什么测纯函数/配置层而不连真 PLC】现场 S7-300 只在产线上有，CI/开发机连不上；
     //   这里锚定"配置默认值、JSON 键名、DB1 偏移边界、Boolean 写法、条码截断规则"这些
@@ -2406,89 +2271,34 @@ internal static class TestRunner
         return svc;
     }
 
-    // ───────────────────── ⑰ SN分流与PLC分支 ─────────────────────
+    // ───────────────────── ⑰ 协调器 SN 交付 / PLC 分支 ─────────────────────
     private static void TestCoordDeliver()
     {
-        Group("⑰ SN分流 DeliverSerialNumber / ResolveModelIndex / len钳位 / 零地址 / 站号透传");
+        Group("⑰ SN交付 DeliverSerialNumber（只走 S7 中转 + 本地报表）/ ResolveModelIndex / len钳位 / 零地址 / 站号透传");
         var cams = CameraConfig.DefaultCameras();
 
-        // —— DeliverSerialNumber 分流（private）：Mes 不写区 / Plc 写区 / 空串清区 / null配置兜底Plc ——
+        // —— DeliverSerialNumber（private）：V2.18.22 起只剩两件事——更新 S7 中转缓存 +
+        //    给本地报表补本件 SN；写汇川 SN 区、HTTP 传 MES 两条通路已随能力一起删除。
+        //    这里锚定"调用不崩 + 绝不写 PLC 任何寄存器"（防有人把写 SN 的逻辑加回来）。
         NModbus.Data.PointSource<ushort> regs;
         var plcCfg = new PlcConfig();
         var plc = NewPlcWithStore(plcCfg, out regs);
         try
         {
-            var mesEmpty = new MesService(new SnRouteConfig { Target = "Mes", MesUrl = "" });
+            // S7/报表都传 null（MainForm 未启用时的真实形态）：交付必须静默成功、不抛异常
+            var deliver = new ProductionCoordinator(plc, null, cams, null, null, "U171", null, 21);
             try
             {
-                // Mes + 有效SN → SN区保持全0（不写PLC），空URL后台不崩
-                var cMes = new ProductionCoordinator(plc, null, cams, null, null, "U171", null, 21,
-                    new SnRouteConfig { Target = "Mes" }, mesEmpty);
-                try
-                {
-                    InvokePrivateInstance(cMes, "DeliverSerialNumber", "SN1");
-                    Check("Mes分流SN区全0", regs.ReadPoints((ushort)plcCfg.ScanSerialNumberAddress, (ushort)plcCfg.ScanSerialNumberLen).All(x => x == 0));
-                }
-                finally { cMes.Dispose(); }
-                // Plc + 有效SN → SN区非0
-                var cPlc = new ProductionCoordinator(plc, null, cams, null, null, "U171", null, 21,
-                    new SnRouteConfig { Target = "Plc" }, mesEmpty);
-                try
-                {
-                    InvokePrivateInstance(cPlc, "DeliverSerialNumber", "SN1");
-                    var got = regs.ReadPoints((ushort)plcCfg.ScanSerialNumberAddress, (ushort)plcCfg.ScanSerialNumberLen);
-                    Check("Plc分流SN区写入", got[0] == 0x534E);
-                    // 空串 → 整区清0（防旧件残留）
-                    InvokePrivateInstance(cPlc, "DeliverSerialNumber", "");
-                    Check("空串清区", regs.ReadPoints((ushort)plcCfg.ScanSerialNumberAddress, (ushort)plcCfg.ScanSerialNumberLen).All(x => x == 0));
-                }
-                finally { cPlc.Dispose(); }
-                // ★ V2.18.0 默认配置回归：不显式配 Target（用 SnRouteConfig 默认值）应【不写】PLC SN 区——
-                // 这是本次改动的核心承诺（"去掉向汇川 PLC 写 SN 的逻辑"），防默认回落值被改回 Plc。
-                // 先把 SN 区清干净（上一轮 cPlc 写过 SN1），再验默认配置不动它。
-                var cClear = new ProductionCoordinator(plc, null, cams, null, null, "U171", null, 21,
-                    new SnRouteConfig { Target = "Plc" }, mesEmpty);
-                try { InvokePrivateInstance(cClear, "DeliverSerialNumber", ""); }
-                finally { cClear.Dispose(); }
-                Check("前置：SN 区已清 0", regs.ReadPoints((ushort)plcCfg.ScanSerialNumberAddress, (ushort)plcCfg.ScanSerialNumberLen).All(x => x == 0));
-
-                var cDef = new ProductionCoordinator(plc, null, cams, null, null, "U171", null, 21,
-                    new SnRouteConfig(), mesEmpty);
-                try
-                {
-                    InvokePrivateInstance(cDef, "DeliverSerialNumber", "SN7");
-                    Check("默认配置(不填Target)不写PLC SN区", regs.ReadPoints((ushort)plcCfg.ScanSerialNumberAddress, (ushort)plcCfg.ScanSerialNumberLen).All(x => x == 0));
-                    // 默认配置下不得走 MES（互斥）：MES 服务为空指针也不应崩/不上传
-                    var cDefNoMes = new ProductionCoordinator(plc, null, cams, null, null, "U171", null, 21,
-                        new SnRouteConfig(), null);
-                    try
-                    {
-                        InvokePrivateInstance(cDefNoMes, "DeliverSerialNumber", "SN8");
-                        Check("默认配置_MES为null不崩(不误走MES)", regs.ReadPoints((ushort)plcCfg.ScanSerialNumberAddress, (ushort)plcCfg.ScanSerialNumberLen).All(x => x == 0));
-                    }
-                    finally { cDefNoMes.Dispose(); }
-                }
-                finally { cDef.Dispose(); }
-                // _snRoute=null → 按Off兜底（不写 SN 区，不崩）——V2.18.0 起默认方向是 Off
-                var cNull = new ProductionCoordinator(plc, null, cams, null, null, "U171", null, 21, null, mesEmpty);
-                try
-                {
-                    InvokePrivateInstance(cNull, "DeliverSerialNumber", "SN9");
-                    Check("null配置兜底Off（不写SN区）", regs.ReadPoints((ushort)plcCfg.ScanSerialNumberAddress, (ushort)plcCfg.ScanSerialNumberLen).All(x => x == 0));
-                }
-                finally { cNull.Dispose(); }
-                // Mes目标但_mes=null → Warn 不崩（SN区仍全0）
-                var cNoMes = new ProductionCoordinator(plc, null, cams, null, null, "U171", null, 21,
-                    new SnRouteConfig { Target = "Mes" }, null);
-                try
-                {
-                    InvokePrivateInstance(cNoMes, "DeliverSerialNumber", "SN2");
-                    Check("MES服务缺失不崩", true);
-                }
-                catch (Exception ex) { Check("MES服务缺失不崩 (异常:" + ex.GetType().Name + ")", false); }
-                finally { cNoMes.Dispose(); }
+                InvokePrivateInstance(deliver, "DeliverSerialNumber", "SN1");
+                InvokePrivateInstance(deliver, "DeliverSerialNumber", "");      // 空 SN：清残留语义
+                InvokePrivateInstance(deliver, "DeliverSerialNumber", new object[] { null });    // null 防御
+                Check("SN 交付（含空/null）不崩", true);
+                // 从 0 起扫 64 个寄存器：全 0 说明交付确实没往 PLC 写任何东西
+                var sweep = regs.ReadPoints(0, 64);
+                Check("SN 交付不写 PLC 任何寄存器", sweep.All(x => x == 0));
             }
-            finally { mesEmpty.Dispose(); }
+            catch (Exception ex) { Check("SN 交付不崩 (异常:" + ex.GetType().Name + ")", false); }
+            finally { deliver.Dispose(); }
         }
         finally { plc.Dispose(); }
 
@@ -2516,27 +2326,23 @@ internal static class TestRunner
         }
         finally { psvc.Dispose(); }
 
-        // —— len 钳位：型号 1~20，SN 1~50（服务层写入路径）——
-        var ccfg = new PlcConfig { ProductModelLen = 0, ScanSerialNumberLen = 0 };
+        // —— len 钳位：型号 1~20（服务层写入路径）——
+        var ccfg = new PlcConfig { ProductModelLen = 0 };
         NModbus.Data.PointSource<ushort> r2;
         var cs = NewPlcWithStore(ccfg, out r2);
         try
         {
             Check("型号len=0写入成功", cs.WriteProductModel("U171"));
             Check("型号len=0实际写1个", r2.ReadPoints(ccfg.ProductModelAddress, 1).Length == 1);
-            Check("SN len=0写入成功", cs.WriteSerialNumber("AB"));
-            Eq("SN len=0实际内容1寄存器", 0x4142, (int)r2.ReadPoints(ccfg.ScanSerialNumberAddress, 1)[0]);
         }
         finally { cs.Dispose(); }
-        var bcfg = new PlcConfig { ProductModelLen = 100, ScanSerialNumberLen = 100 };
+        var bcfg = new PlcConfig { ProductModelLen = 100 };
         NModbus.Data.PointSource<ushort> r3;
         var bs = NewPlcWithStore(bcfg, out r3);
         try
         {
             Check("型号len=100写入成功", bs.WriteProductModel("U171"));
             Check("型号len=100钳位20个", r3.ReadPoints(bcfg.ProductModelAddress, 20).Length == 20);
-            Check("SN len=100写入成功", bs.WriteSerialNumber("AB"));
-            Check("SN len=100钳位50个", r3.ReadPoints(bcfg.ScanSerialNumberAddress, 50).Length == 50);
         }
         finally { bs.Dispose(); }
 
@@ -3030,30 +2836,6 @@ internal static class TestRunner
         Eq("AdminEnabled默认true", true, sec.AdminEnabled);
         Eq("DevEnabled默认true", true, sec.DevEnabled);
         Eq("DevUser默认dev", "dev", sec.DevUser);
-
-        // —— MES 在途上限 + 空URL（同步可观测分支；HTTP后台Task不测）——
-        var mesCfg = new SnRouteConfig { Target = "Mes", MesUrl = "http://127.0.0.1:9/api/sn" };
-        var mes = new MesService(mesCfg);
-        try
-        {
-            var fFlight = mes.GetType().GetField("_inFlight", BindingFlags.NonPublic | BindingFlags.Instance);
-            fFlight.SetValue(mes, 10L);
-            mes.SendSerialAsync("SN_OVERFLOW", "U171");
-            Eq("在途满10丢弃（计数不变）", 10L, (long)fFlight.GetValue(mes));
-            fFlight.SetValue(mes, 0L);
-        }
-        finally { mes.Dispose(); }
-        var mesEmpty = new MesService(new SnRouteConfig { Target = "Mes", MesUrl = "" });
-        try
-        {
-            var fWarned = mesEmpty.GetType().GetField("_urlWarned",
-                BindingFlags.NonPublic | BindingFlags.Instance);
-            mesEmpty.SendSerialAsync("SN1", "U171");
-            Check("空URL首次WARN置位", (bool)fWarned.GetValue(mesEmpty));
-            mesEmpty.SendSerialAsync("SN2", "U171");
-            Check("空URL二次不崩", true);
-        }
-        finally { mesEmpty.Dispose(); }
 
         // —— AppTheme 剩余分支 ——
         AppTheme.Theme = "Light";

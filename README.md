@@ -6,11 +6,11 @@
 它派两台基恩士相机切程序开拍，每张图一个 OK/NG 徽标落进大屏窗口矩阵，
 判定立刻写回 PLC 放行，图片按 SN 全量归档。**
 
-![version](https://img.shields.io/badge/version-V2.18.20-blue)
+![version](https://img.shields.io/badge/version-V2.18.22-blue)
 ![framework](https://img.shields.io/badge/-.NET%20Framework%204.7.2%20WinForms-5C2D91?logo=dotnet)
 ![language](https://img.shields.io/badge/language-C%23%207.3-239120?logo=csharp)
 ![platform](https://img.shields.io/badge/platform-Windows-0078D6?logo=windows)
-![tests](https://img.shields.io/badge/tests-1084%20regression%20%2B%20150%20UI-passing)
+![tests](https://img.shields.io/badge/tests-1027%20regression%20%2B%20173%20UI-passing)
 
 软件中文名**光阑视界**、英文名 **IrisVision**（V2.16.9 起工程名 / exe 文件名 /
 命名空间统一为 IrisVision；此前叫 CommandCenter，项目未上线不兼容旧名）。
@@ -126,7 +126,6 @@ PLC 写 40001=1（扫码请求）
 │   PlcService              Modbus TCP 从站（请求/结果握手）         │
 │   KeyenceIV4Camera        相机 TCP 触发 + 读判定 + FTP 取图         │
 │   ScannerTcp/SerialService 扫码枪 TCP/串口，连上发 LON + 收码       │
-│   MesService              扫码 SN 后台上传 MES（可选，默认关）       │
 │   S7RelayService          S7-300 中转：SN/判定/心跳写 DB1 给 MES 读  │
 ├───────────────────────────────────────────────────────────────┤
 │ 存储    Utils/ Models/                                          │
@@ -180,8 +179,10 @@ PLC 写 40001=1（扫码请求）
 
 - **切换型号**：主界面标题栏型号下拉直切——写盘 + 窗口矩阵按新型号点位表重排 + 立即下发 PLC
   （40007 序号 + 40008~40012 型号 ASCII），设备连接一路复用不断开；**换型不用重启**。
-- **窗口↔点位映射**：默认"前上相机后下相机"铺排；在【窗口/点位配置…】里可**编辑点位 / 交换位置 /
+- **窗口↔点位映射**：默认"前上相机后下相机"铺排；在【窗口/点位配置…】里可**编辑点位 / 拖拽换位 /
   恢复默认**，结果按型号存 `display.windowPointMaps`；被禁用的点位跟着窗口走（交换时禁用标志一起搬）。
+  **拖拽换位（V2.18.21）**：按住格子中央的点位胶囊拖到另一格松手即交换（可跨相机、可拖进空窗口），
+  窗口序号固定不换；Esc 或松手在空白处取消，单击仍选中、右键仍禁用。
 - **存图点位 = 相机点位号**（不是窗口序号）：上下相机点位号各自从 1 起会重复，靠存图目录里的
   `{相机}` 层隔开。
 
@@ -200,7 +201,6 @@ appconfig.json 顶层结构
 ├── display{}         显示矩阵行列/自适应开关/OK NG 颜色与显隐开关
 ├── image{}           存图根目录/目录层级/保留天数/时间戳开关
 ├── scanners[]        扫码枪表（TCP 与串口各自独立成行）
-├── sn{}              扫码 SN 去向（三选一：Off 默认不写汇川 / Plc / Mes）
 ├── s7Relay{}         S7-300 / MES 中转（IP/Rack/Slot/DB/6 个偏移/周期）
 ├── report{}          本地数据报表（是否启用/库路径/保留天数/显示上限）
 └── security{}        账号开关 + 会话超时（账号表在 Config\Users.ini）
@@ -257,44 +257,36 @@ modelStationPrograms:
 | 40005 / 40006 | 上位机→PLC | 上/下相机结果 | 1=OK、2=NG、**3=点位禁用跳过** |
 | 40007 | 上位机→PLC | 型号序号 | 查 `plc.modelIndexes`，默认 Z121=1、U171=2 |
 | 40008~40012 | 上位机→PLC | 型号 ASCII 字符串 | 每寄存器 2 字符、高字节在前、最多 10 字符 |
-| 40013~40024 | 上位机→PLC | 扫码 SN 序列号 | ASCII 编码同型号字符串（24 字符）；扫码 OK/人工补录=本件 SN，失败/超时/上电=全 0；PLC 在读到 40004=1 后读取。写不写本区受 `sn.target` 控制（**默认 Plc=写**；Mes 目标时不写，见下节） |
+
+> **V2.18.22 起寄存器表到此为止**：历史上 `40013~40024` 曾是"扫码 SN 序列号区"，连同"SN 传往"
+> 下拉、`sn` 配置段与 `MesService`（HTTP 直传 MES）已按用户要求**彻底删除**——SN 只走
+> S7-300 中转（见下节 `s7Relay{}`），**上位机不再向汇川写任何 SN**。
 
 关键字段：`ipAddress`（监听 IP，`0.0.0.0`=所有网卡）、`port`（502）、`unitId`（1，需与 PLC 主站一致）、
 `scanRequestAddress`/`scanResultAddress`（默认 1/4）、`productModelIndexAddress`（7）/
-`productModelAddress`（8）/`productModelLen`（5）、`modelIndexes`（型号→序号映射）、
-`scanSerialNumberAddress`（13）/`scanSerialNumberLen`（12 寄存器 = 24 字符）。
+`productModelAddress`（8）/`productModelLen`（5）、`modelIndexes`（型号→序号映射）。
 
 几个重要的行为约定：
 
-- **上电初始化复位**：从站一建站成功，先把 40004~40006 结果寄存器 + SN 区全写 0，防断电重启残留旧值被当新结果。
+- **上电初始化复位**：从站一建站成功，先把 40004~40006 结果寄存器全写 0，防断电重启残留旧值被当新结果。
 - **PLC 写请求后必须保持该值**，直到读到对应结果≠0 才清零；"写入请求后立刻清零"（脉冲式请求）会碰运气丢失触发点位。
 - **相机结果"判定即写"**：判定一出马上写 40005/40006，**不等** FTP 取图归档；图缺失只影响显示和存图，判定不回退。
 - **通道释放闸门**：相机通道等"PLC 已复位请求 **且** 拍照任务完全结束"才释放，防止下一拍并发取图混图。
 
-### SN 去向（sn{}，三选一，V2.18.0 起默认 Off 不写汇川）
+### SN 的去向（V2.18.22 起：只走 S7-300 中转）
 
-扫码 SN 的去向由配置变量三选一（**设置页有入口**：【设置】→【系统配置】→PLC 区行尾"SN 传往"下拉 +
-显示窗口行尾"MES 地址"框；也可直接手改 `Config\appconfig.json`，保存/重启生效）：
+**本项目不再有"SN 传往 PLC / 传 MES"的配置项。** V2.18.22 按用户明确要求，把设置页的"SN 传往"
+下拉与"MES 地址"框、顶层 `sn` 配置段（`SnRouteConfig`/`SerialNumberTargets`）、`Services/MesService.cs`
+（HTTP 直传 MES）与写汇川 `40013~40024` 的代码**一起彻底删除**——现场根本用不上这两条通路。
 
-| 字段 | 默认 | 白话说明 |
-| --- | --- | --- |
-| `target` | `Off` | `Off`=**既不写汇川 SN 区也不上传 MES**（V2.18.0 起默认：SN 改由 S7-300 中转交给 MES）；`Plc`=写汇川 SN 寄存器区（40013~40024，PLC 读到 40004=1 后读本区即得本件条码）；`Mes`=SN 不写 PLC、后台 HTTP POST 给 MES。非法值自动回落 `Off` |
-| `mesUrl` | 空 | MES 接收 SN 的完整 URL（http/https），仅 `Mes` 时生效；留空时 SN 不上传并日志 WARN（每进程一次） |
-| `mesTimeoutMs` | 3000 | MES 上传超时。上传走后台线程，**不占用 PLC 握手节拍** |
+现在 SN 的唯一去向是 **S7-300 中转**。协调器拿到本件 SN 后统一调
+`ProductionCoordinator.DeliverSerialNumber`（唯一收口），它只做两件事：
 
-- **上报内容**：`Plc` 目标下 SN 写 PLC 的 `40013~40024`（ASCII，24 字符，每寄存器 2 字符高字节在前、
-  `0x00` 结束；扫码 OK/人工补录写本件 SN，失败/超时整区清 0）；`Mes` 目标下改为 HTTP POST JSON
-  `{"sn":"…","model":"…","time":"…"}`（通用占位格式，客户 MES 协议定稿后只需按
-  `docs/MES对接说明.md` §5 调整报文，配置不变）；成功/失败只记日志不重试（MES 是对账数据，
-  PLC 流程不依赖它）。
-- **握手不受影响**：无论 `target` 配什么，40004 结果 1/2 与人工补录流程完全不变。
-- **V2.18.0 变更**：用户明确要求"去掉向汇川 PLC 写入 SN 的逻辑"（现场 SN 改由 S7-300 中转给 MES），
-  故默认改为 `Off`；**写汇川的代码保留未删**，把 `target` 显式配成 `Plc` 即可恢复。
-  无论 `target` 是什么，SN 都会交给 S7 中转服务（见下节）。
-- **界面入口（V2.18.0 扩为 3 项）**：系统配置窗体（管理员登录后可进）→ PLC 区行尾"SN 传往"下拉
-  （`不写汇川（走 S7 中转）` / `写 PLC 寄存器` / `上传 MES`）、显示窗口行尾"MES 地址"框。
-  仅选【上传 MES】时地址框可编辑，其余自动置灰（三者互斥）；点【保存】即写盘并热生效
-  （协调器与 MES/S7 服务重建，**无需重启**）。
+1. `S7RelayService.SetSerialNumber(sn)` —— 更新内存缓存，由后台线程写进 S7 DB1 的 Barcode 区，MES 读走；
+2. `ReportService.SetSerial(sn)` —— 给本地数据报表补本件 SN（人工补录会自动更正）。
+
+**绝不写汇川任何寄存器**；`40004` 结果 1/2 握手与人工补录覆盖流程完全不变。
+旧 `appconfig.json` 里残留的 `sn` 段会被 Newtonsoft 忽略，无需手改，也不影响启动。
 
 ### S7-300 / MES 协议中转（s7Relay{}，V2.18.0）
 
@@ -370,10 +362,10 @@ modelStationPrograms:
   **V2.18.11 起软件自动做**：新件扫码拿到 SN 后，后台写线程会在安全窗口把 DB1 换成"本件 SN + Result=0（未出）"
   （`clearOnNewPiece`，默认开、仅 `Aggregate`），新件检测期间不会再显示上一件的结论；启动瞬间（尚未扫码）
   若 DB1 仍有上次断电前的旧值，仍建议开工前在开发者模式里手动清一次。
-- ⚠️ **旧配置不会自动改方向**：默认值只对"没有 `sn` 段的配置"生效。现场机器若
-  `Config\appconfig.json` 里**显式写着 `"target": "Plc"`**（V2.17.3 期间保存过的），
-  升级后仍会继续写汇川 SN 区——需在【设置】→【系统配置】→"SN 传往"选【不写汇川（走 S7 中转）】保存，
-  或把 `sn.target` 改成 `"Off"`（或删掉整个 `sn` 段）后重启。
+- ⚠️ **V2.18.22 起没有"SN 去向"可配了**：写汇川 SN 区、HTTP 直传 MES 两条通路已彻底删除，
+  SN 只写 S7 DB1。现场机器 `Config\appconfig.json` 里若还留着旧 `sn` 段（V2.17.3 期间保存的
+  `"target": "Plc"` 之类），**读配置时会被 Newtonsoft 忽略**，不影响启动、也不会再写汇川，
+  可以不管它；想清爽就手动删掉整个 `sn` 段。
 
 ### 现场联调：开发者模式【西门子 PLC（MES 中转）】页（V2.18.6 引入 / V2.18.7 改按位）
 
@@ -570,8 +562,7 @@ IrisVision/                    ← 工程根
 ├── Controls/                  自绘控件（CameraDisplayControl 相机窗 + OK/NG 徽标等）
 ├── Services/                  通讯与业务编排（ProductionCoordinator / PlcService /
 │                              KeyenceIV4Camera / ImageStore / ScannerService(s) /
-│                              MesService / S7RelayService / ReportService /
-│                              ConnectionMonitor）
+│                              S7RelayService / ReportService / ConnectionMonitor）
 ├── Models/                    配置模型（AppConfig 全量配置 / WindowData 单轮数据）
 ├── Utils/                     ConfigStore（JSON 读写）/ SecurityUtil / LicenseRuntime
 │                              / LogHelper（按天日志）/ I18n 双语 / AppTheme 深浅主题 / AppIcon
@@ -608,7 +599,6 @@ docs/                          文档中心（手册 + 图像，见下）
 | `docs/光阑视界客户技术手册.md`(+pdf) | **客户技术工艺版**：系统组成、账号权限、换型、点位程序配置、存图、MES 联调自助闭环、排障 |
 | `docs/光阑视界内部手册.md`(+pdf) | **内部版**：权限矩阵（含开发者账号）、账号全流程、工艺知识、技术实现篇、交付清单 |
 | `docs/上位机PLC通信接口定义文档.md` | PLC 侧对接视角的通讯接口定义 |
-| `docs/MES对接说明.md` | **MES 对接指南**：扫码 SN 传 MES 的配置方法、当前报文格式、协议定稿后代码修改位置、调试验证方法 |
 | `docs/上位机通讯封装范式.md` | 通讯架构技术总结（连接/心跳/重连/UI 解耦范式，跨项目可复用） |
 
 ## 给接手的开发者

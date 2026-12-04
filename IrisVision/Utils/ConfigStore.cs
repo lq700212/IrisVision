@@ -108,14 +108,6 @@ namespace IrisVision.Utils
             if (string.IsNullOrWhiteSpace(cfg.Language)) cfg.Language = "zh-CN";
             // V2.16.2：界面主题兜底——非法值一律回落浅色（与历史外观一致，json 手改脏也不崩）。
             cfg.Theme = AppTheme.Normalize(cfg.Theme);
-            // V2.15.19：SN 去向配置兜底——sn 段缺失 new 出默认实例，
-            // V2.18.0 起 Target 默认 "Off"（不写汇川 PLC 的 40013~40024 区：现场 SN 改由 S7-300
-            // 中转交给 MES，用户明确要求去掉"向汇川 PLC 写 SN"的逻辑；写 PLC 的代码保留、
-            // 把 sn.target 显式配成 "Plc" 即可恢复），
-            // Target 脏值经 Normalize 归一（非法值回落默认 "Off"，绝不因手改 json 让扫码主流程走偏）。
-            if (cfg.Sn == null) cfg.Sn = new Models.SnRouteConfig();
-            cfg.Sn.Target = Models.SerialNumberTargets.Normalize(cfg.Sn.Target);
-
             // V2.18.0：S7-300 中转配置兜底——s7Relay 段缺失 new 出默认实例（现场地址/偏移见
             // docs/S7-300_MES中转_上位机二次开发指南.md）。空 IP 视为"未配置"直接关掉，
             // 防现场误删 IP 后每 200ms 刷一条"连不上"日志；其余字段的非法值（0/负数）在
@@ -475,7 +467,7 @@ namespace IrisVision.Utils
         /// <summary>
         /// 保证"窗口↔点位独立映射"（DisplayConfig.WindowPointMaps，V2.13）与窗口总数对齐。
         /// 【为什么需要】V2.13 起允许手动编辑窗口↔(相机,点位) 的对应（WindowPointForm 的
-        ///   编辑点位/交换位置/恢复默认）。映射按产品型号分表（ModelWindowPointMap），
+        ///   编辑点位/拖拽换位/恢复默认）。映射按产品型号分表（ModelWindowPointMap），
         ///   每张表长度必须 = 该型号布局窗口总数 windowCount（ResolveLayout：自适应=点位数；
         ///   非自适=行列乘积、含空窗口），否则运行时 ResolveWindowPointMap 因长度不匹配回退
         ///   默认铺排、用户编辑白改。

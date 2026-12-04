@@ -72,7 +72,6 @@ namespace IrisVision.Views
         private ImageStore _imageStore;
         private ProductionCoordinator _coordinator;
         private ConnectionMonitor _monitor;
-        private MesService _mes;                    // MES 上传服务（V2.15.19）：sn.target=Mes 时扫码 SN 经它后台 HTTP 上传；归主窗体所有
         private S7RelayService _s7Relay;            // S7-300 中转服务（V2.18.0）：SN/判定写 S7 的 DB1 给 MES 读；归主窗体所有
         private ReportService _report;              // 本地数据报表（V2.18.2）：件级+点位级记录进 SQLite（复用 Kaleidoscope KxSqliteStore）；归主窗体所有
         private List<IScanner> _scanners = new List<IScanner>();   // 扫码枪列表（多台各一个实例，V1.8.1 起支持多台；串口/基恩士 TCP 无协议按各自 Mode 二选一）
@@ -209,30 +208,25 @@ namespace IrisVision.Views
             // 过期日期目录；启动后 30 秒跑第一次、之后每 24 小时一次，见 ImageStore.StartPeriodicCleanup）。
             // 热更/关窗时旧 ImageStore Dispose 会自行停掉定时器，这里只对当前新实例启动。
             _imageStore.StartPeriodicCleanup();
-            // V2.15.19：MES 上传服务（sn 段配置）——协调器扫码 OK/人工补录拿到 SN 后按
-            // sn.target（V2.15.20 二选一：Mes=默认传 MES / Plc=写寄存器）决定经它后台 HTTP 上传。
-            // 与 PlcService 同级归主窗体所有：热更/关窗 Dispose（见 FormClosing/ApplyRuntimeConfig），
-            // 切型号只重建协调器、本服务复用同一实例。
-            _mes = new MesService(_config.Sn);
             // V2.18.0：S7-300 / MES 中转服务（s7Relay 段配置）——本件 SN 与判定写进 S7-300 的 DB1，
-            // 客户 MES 只读 DB1（MES 点表不改）。这是现场"MES 拿数据"的正式通路，
-            // 与上面的 sn.target（汇川 SN 区/MES HTTP）互不干扰。Enabled=false 时不建连不刷日志。
-            // 与 PlcService/MesService 同级归主窗体所有：热更/关窗 Dispose（见 FormClosing/ApplyRuntimeConfig），
-            // 切型号只重建协调器、本服务复用同一实例。
+            // 客户 MES 只读 DB1（MES 点表不改）。这是现场"MES 拿数据"的正式通路（也是唯一通路：
+            // V2.18.22 起已删除另两条 SN 去向——写汇川 SN 区、直传 MES HTTP）。
+            // Enabled=false 时不建连不刷日志。与 PlcService 同级归主窗体所有：
+            // 热更/关窗 Dispose（见 FormClosing/ApplyRuntimeConfig），切型号只重建协调器、本服务复用同一实例。
             _s7Relay = new S7RelayService(_config.S7Relay);
             _s7Relay.Start();
             // V2.18.2：本地数据报表服务（report 段配置）——按"件 + 点位"两级把 SN/上下相机结果/
             // 点位明细/图片路径记进本地 SQLite，供现场排查与追溯。**只写本地库、不参与生产流程**
             // （写库走 KxSqliteStore 唯一写线程，业务线程只入队微秒级返回；报表故障只记日志）。
-            // 与 PlcService/MesService/S7RelayService 同级归主窗体所有：热更/关窗 Dispose，
+            // 与 PlcService/S7RelayService 同级归主窗体所有：热更/关窗 Dispose，
             // 切型号只重建协调器、本服务复用同一实例（件上下文不因切型号丢）。
             _report = new ReportService(_config.Report);
             _report.Start();
-            // 协调器构造尾部参数：SN 去向配置 + MES 服务 + S7 中转服务 + 本地报表服务
-            // （SN 分流收口见 DeliverSerialNumber，判定中转见 DoCameraShot 的判定即写处）
+            // 协调器构造尾部参数：S7 中转服务 + 本地报表服务
+            // （SN 交付收口见 DeliverSerialNumber，判定中转见 DoCameraShot 的判定即写处）
             _coordinator = new ProductionCoordinator(_plc, _cameras, cams, _imageStore,
                 _config.Display.WindowEnabled, _config.ProductModel, _config.Display.WindowPointMaps,
-                WindowCount(), _config.Sn, _mes, _s7Relay, _report);
+                WindowCount(), _s7Relay, _report);
 
             // 连接健康监控：后台心跳 + 断连自动重连 + 边沿日志（不影响任何 UI 刷新）
             _monitor = new ConnectionMonitor(_plc, _cameras);
@@ -934,7 +928,7 @@ namespace IrisVision.Views
             _coordinator = new ProductionCoordinator(_plc, _cameras,
                 _config.Cameras ?? new List<CameraConfig>(), _imageStore,
                 _config.Display.WindowEnabled, _config.ProductModel, _config.Display.WindowPointMaps,
-                WindowCount(), _config.Sn, _mes, _s7Relay, _report);   // V2.15.19/V2.18.0/V2.18.2：切型号只重建协调器，_mes/_s7Relay/_report 复用同一实例
+                WindowCount(), _s7Relay, _report);   // V2.18.0/V2.18.2：切型号只重建协调器，_s7Relay/_report 复用同一实例
             _coordinator.AttachScanners(_scanners);
             _coordinator.LatestSerialNumber = serial;
             SubscribeCoordinatorEvents();
@@ -1275,9 +1269,6 @@ namespace IrisVision.Views
                 catch (Exception ex) { LogHelper.Warn("关闭：协调器释放异常 " + ex.Message); }
                 try { _plc?.Dispose(); }
                 catch (Exception ex) { LogHelper.Warn("关闭：PLC 释放异常 " + ex.Message); }
-                // V2.15.19：MES 上传服务归主窗体所有，关闭时显式释放（协调器不代关）
-                try { _mes?.Dispose(); }
-                catch (Exception ex) { LogHelper.Warn("关闭：MES 服务释放异常 " + ex.Message); }
                 // V2.18.0：S7-300 中转服务归主窗体所有，关闭时显式释放（停定时器 + 关连接）
                 try { _s7Relay?.Dispose(); }
                 catch (Exception ex) { LogHelper.Warn("关闭：S7 中转服务释放异常 " + ex.Message); }
@@ -1874,9 +1865,6 @@ namespace IrisVision.Views
             catch (Exception ex) { LogHelper.Warn("热更：协调器释放异常 " + ex.Message); }
             try { _plc?.Dispose(); }
             catch (Exception ex) { LogHelper.Warn("热更：PLC 释放异常 " + ex.Message); }
-            // V2.15.19：MES 服务随热更重建（BuildServices 用新 sn 段配置 new 新实例），旧实例先释放
-            try { _mes?.Dispose(); }
-            catch (Exception ex) { LogHelper.Warn("热更：MES 服务释放异常 " + ex.Message); }
             // V2.18.0：S7 中转服务随热更重建（BuildServices 用新 s7Relay 段配置 new 新实例），旧实例先释放
             try { _s7Relay?.Dispose(); }
             catch (Exception ex) { LogHelper.Warn("热更：S7 中转服务释放异常 " + ex.Message); }

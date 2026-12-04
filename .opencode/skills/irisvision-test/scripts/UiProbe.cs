@@ -3,8 +3,8 @@
 //
 // 【定位】补 TestRunner.cs 覆盖不到的"真实窗体交互"层（70 条，V2.16.4）：
 //   ① 窗口点位配置表下拉改值不回退（V2.15.x 值无效回退锚点）；
-//   ② 窗口点位编辑（SwapCells 点位互换+禁用跟随/HighlightFor 三态优先级/Clone 深拷贝/
-//      相机型号单向联动/FlushProgramGrid 去重排序）；
+//   ② 窗口点位编辑（SwapCells 点位互换+禁用跟随/EmphasisFor 三态优先级〔绿/蓝/黄〕/Clone 深拷贝/
+//      相机型号单向联动/FlushProgramGrid 去重排序/拖拽换位回归锁：btnSwap 已删、格子为 WindowSlotCell）；
 //   ③ 产品型号配置窗（预载/深拷贝隔离/确定写回/DeleteRows 优先勾选）；
 //   ④ 补录/异常弹窗（构造预填/失败文本显隐/MuteToday/读到真码自动关闭，V2.14.48 首覆盖）。
 //   用代码模拟用户点选下拉、切型号/相机、点确定，断言界面显示与写回配置的值。
@@ -75,7 +75,7 @@ internal static class UiProbe
         TestModelIndexForm();
         TestSerialDialogs();
         TestActivationForm();
-        TestSettingsSnRoute();
+        TestSettingsS7Page();
         TestReportForm();
         TestDirTreeEditForm();
         TestPillButtonFontOwnership();
@@ -134,144 +134,46 @@ internal static class UiProbe
         }
     }
 
-    // ─────────── 设置窗体 SN 去向（V2.17.3 恢复的界面入口）───────────
+    // ─────────── 设置窗体 S7 中转入口 + 自绘下拉观感（原 SN 去向用例已随 V2.18.22 删除）───────────
     /// <summary>
-    /// V2.17.3 新增覆盖：设置窗体的"SN 传往"下拉 + "MES 地址"框（V2.15.19 加过、V2.15.20 删、
-    /// V2.17.3 因现场"PLC 要扫码信息"恢复）。
-    /// 【为什么要有这一层】纯逻辑用例（TestRunner ⑨ 组）只验证 SerialNumberTargets 的判定，
-    /// 测不到"界面下拉 ↔ 配置值"的映射与"选 Plc 时地址框置灰"这两处最容易出错的地方——
-    /// 映射写反 = 现场选了"写 PLC 寄存器"却把 SN 发去 MES；置灰漏了 = 用户填了地址以为会发。
+    /// 设置窗体与 S7 中转配置弹窗的界面覆盖。
+    /// 【历史】V2.17.3~V2.18.21 这里测的是"SN 传往"下拉 + "MES 地址"框（映射/联动置灰/保存写回）；
+    /// V2.18.22 连底层 sn 配置段一起删除后，那三个用例随之移除——现在锚定两件事：
+    ///   ① 设置页仍保留 S7 中转唯一入口（按钮 + 弹窗预载），且 SN 去向旧控件确实不在了；
+    ///   ② V2.18.17 的自绘下拉观感口径（列表圆角 10 / 字体透传 / 行高≥24）——
+    ///      原锚点挂在 cmbSnTarget 上，控件删除后迁到仍存在的 cmbResultMode，防止口径失守。
     /// 【红线】配置全在内存 new，不碰 ConfigStore.Load/Save（不落盘、不覆盖开发机配置）。
     /// </summary>
-    private static void TestSettingsSnRoute()
+    private static void TestSettingsS7Page()
     {
         Console.WriteLine();
-        Console.WriteLine("── ⑥ 设置窗体 SN 去向：下拉↔配置映射 + MES 地址联动置灰 + 保存写回 ──");
+        Console.WriteLine("── ⑥ 设置窗体：S7 中转入口 + 弹窗预载 + 自绘下拉观感锚点 ──");
 
-        // ① 默认配置（target 缺省=V2.18.0 起默认 Off）→ 下拉选第 0 项、MES 地址框置灰
-        var cfg1 = new AppConfig();
-        cfg1.Sn = new SnRouteConfig();          // Target 默认 Off
-        cfg1.Sn.MesUrl = "";
-        using (var f1 = new SettingsForm(cfg1, "U171"))
+        var cfg = new AppConfig();
+        using (var f = new SettingsForm(cfg, "U171"))
         {
-            f1.StartPosition = FormStartPosition.Manual;
-            f1.Location = new Point(-3000, -3000);
-            f1.Show();
+            f.StartPosition = FormStartPosition.Manual;
+            f.Location = new Point(-3000, -3000);
+            f.Show();
             Application.DoEvents();
             try
             {
-                var cmb = (Kaleidoscope.UI.WinForms.KxPillComboBox)f1.Controls.Find("cmbSnTarget", true)[0];
-                var txt = (TextBox)f1.Controls.Find("txtMesUrl", true)[0];
-                var lbl = (Label)f1.Controls.Find("lblMesUrl", true)[0];
-
-                Eq("下拉项数=3（Off/Plc/Mes 三选一）", 3, cmb.Items.Count);
-                Eq("默认 target=Off → 下拉选中第0项", 0, cmb.SelectedIndex);
-                Check("选 Off 时 MES 地址框置灰", !txt.Enabled && !lbl.Enabled);
-
-                // ── V2.18.17 下拉观感锚点（库 V1.6.1）──────────────────────────────
-                // 为什么要测：用户反馈"下拉框很丑、圆角没处理好"，实测定论是
-                //   ① 展开列表字体退化成系统 9pt（独立弹出窗口取不到宿主字体继承链）；
-                //   ② 行高 22px 太挤；③ 各窗体列表圆角不统一（8 偏方/14 偏鼓）。
-                // 这里锁住三条：宿主圆角=10（UiRound.StyleComboBoxes 下发）、
-                // 列表字体=宿主字体、列表行高≥24。以后谁删掉 ApplyDialog 里的调用会在这里爆红。
-                Eq("下拉列表圆角统一 10px（UiRound.StyleComboBoxes 下发）", 10, cmb.DropDownCornerRadius);
-                cmb.GetType().GetMethod("EnsureDropList", BindingFlags.NonPublic | BindingFlags.Instance)
-                    .Invoke(cmb, null);
-                var dropField = cmb.GetType().GetField("_dropList", BindingFlags.NonPublic | BindingFlags.Instance);
-                var drop = dropField == null ? null : dropField.GetValue(cmb) as Kaleidoscope.UI.WinForms.KxDropList;
-                Check("展开列表已懒创建", drop != null);
-                if (drop != null)
-                {
-                    Check("列表字体与宿主一致（V1.6.1 前退化成系统 9pt 小一号）",
-                        drop.Font.Name == cmb.Font.Name
-                        && Math.Abs(drop.Font.SizeInPoints - cmb.Font.SizeInPoints) < 0.01f);
-                    Check("列表行高 ≥ 24（V1.6.1 由 22px 放宽）", drop.ItemHeight >= 24);
-                }
-
                 // 相机表：V2.18.17 删除只剩一个 "Ftp" 选项的「取图方式」列（方形下拉按钮纯噪音）
-                var gridCam = (DataGridView)f1.Controls.Find("gridCameras", true)[0];
+                var gridCam = (DataGridView)f.Controls.Find("gridCameras", true)[0];
                 Eq("相机表列数=7（V2.18.17 删除取图方式列）", 7, gridCam.Columns.Count);
                 Check("相机表无 ImageSource 列", gridCam.Columns["ImageSource"] == null);
 
-                // 切到【上传 MES】→ 地址框解禁（联动生效）
-                cmb.SelectedIndex = 2;
-                Application.DoEvents();
-                Check("切到 Mes 后 MES 地址框解禁", txt.Enabled && lbl.Enabled);
+                // V2.18.22：SN 去向的两个控件必须彻底消失（防有人"顺手加回来"）
+                Check("设置页已无【SN 传往】下拉", f.Controls.Find("cmbSnTarget", true).Length == 0);
+                Check("设置页已无【MES 地址】框", f.Controls.Find("txtMesUrl", true).Length == 0);
 
-                // 切到【写 PLC 寄存器】→ 地址框重新置灰
-                cmb.SelectedIndex = 1;
-                Application.DoEvents();
-                Check("切到 Plc 后 MES 地址框置灰", !txt.Enabled && !lbl.Enabled);
-
-                // 填地址 → 调 OnSave（私有）→ 断言写回配置
-                cmb.SelectedIndex = 2;
-                Application.DoEvents();
-                txt.Text = "http://19.87.6.50:8080/api/sn";
-                f1.GetType().GetMethod("OnSave", BindingFlags.NonPublic | BindingFlags.Instance)
-                    .Invoke(f1, new object[] { null, EventArgs.Empty });
-                Eq("保存写回 target=Mes", "Mes", cfg1.Sn.Target);
-                Eq("保存写回 mesUrl", "http://19.87.6.50:8080/api/sn", cfg1.Sn.MesUrl);
-            }
-            finally { f1.Close(); }
-        }
-
-        // ② 配置为 Mes → 打开即选中第 2 项、地址框有值且可编辑
-        var cfg2 = new AppConfig();
-        cfg2.Sn = new SnRouteConfig { Target = "Mes", MesUrl = "http://x/api/sn" };
-        using (var f2 = new SettingsForm(cfg2, "U171"))
-        {
-            f2.StartPosition = FormStartPosition.Manual;
-            f2.Location = new Point(-3000, -3000);
-            f2.Show();
-            Application.DoEvents();
-            try
-            {
-                var cmb = (Kaleidoscope.UI.WinForms.KxPillComboBox)f2.Controls.Find("cmbSnTarget", true)[0];
-                var txt = (TextBox)f2.Controls.Find("txtMesUrl", true)[0];
-                Eq("target=Mes → 下拉选中第2项", 2, cmb.SelectedIndex);
-                Eq("MES 地址回填", "http://x/api/sn", txt.Text);
-                Check("选 Mes 时地址框可编辑", txt.Enabled);
-            }
-            finally { f2.Close(); }
-        }
-
-        // ③ 脏值/空值 → 兜底落到 Off（第0项），且保存后写回规范值 Off
-        var cfg3 = new AppConfig();
-        cfg3.Sn = new SnRouteConfig { Target = "bogus" };
-        using (var f3 = new SettingsForm(cfg3, "U171"))
-        {
-            f3.StartPosition = FormStartPosition.Manual;
-            f3.Location = new Point(-3000, -3000);
-            f3.Show();
-            Application.DoEvents();
-            try
-            {
-                var cmb = (Kaleidoscope.UI.WinForms.KxPillComboBox)f3.Controls.Find("cmbSnTarget", true)[0];
-                Eq("脏 target → 下拉兜底第0项(Off)", 0, cmb.SelectedIndex);
-                f3.GetType().GetMethod("OnSave", BindingFlags.NonPublic | BindingFlags.Instance)
-                    .Invoke(f3, new object[] { null, EventArgs.Empty });
-                Eq("脏 target 保存后归一为 Off", "Off", cfg3.Sn.Target);
-            }
-            finally { f3.Close(); }
-        }
-
-        // ④ V2.18.0：S7 中转配置按钮存在且可打开弹窗（纯构造，不 Show）
-        var cfg4 = new AppConfig();
-        using (var f4 = new SettingsForm(cfg4, "U171"))
-        {
-            f4.StartPosition = FormStartPosition.Manual;
-            f4.Location = new Point(-3000, -3000);
-            f4.Show();
-            Application.DoEvents();
-            try
-            {
-                var btn = f4.Controls.Find("btnS7Config", true).FirstOrDefault() as Button;
+                var btn = f.Controls.Find("btnS7Config", true).FirstOrDefault() as Button;
                 Check("设置页存在【S7 中转配置…】按钮", btn != null);
                 if (btn != null)
                     Check("S7 按钮文字含 S7", btn.Text.Contains("S7"));
 
                 // 弹窗只构造不 Show（避免模态阻塞用例集），验预载值正确
-                using (var dlg = new S7RelayConfigForm(cfg4.S7Relay))
+                using (var dlg = new S7RelayConfigForm(cfg.S7Relay))
                 {
                     var txtIp = dlg.Controls.Find("txtIp", true).FirstOrDefault() as TextBox;
                     var nudSlot = dlg.Controls.Find("nudSlot", true).FirstOrDefault() as NumericUpDown;
@@ -297,6 +199,30 @@ internal static class UiProbe
                     Eq("结果发送下拉有 2 项", 2, cmbMode == null ? -1 : cmbMode.Items.Count);
                     Eq("默认选中【整件汇总】(索引0)", 0, cmbMode == null ? -1 : cmbMode.SelectedIndex);
                     Eq("S7 弹窗预载超长兜底=300000（V2.18.5 默认 5 分钟）", 300000, nudIdle == null ? -1 : (int)nudIdle.Value);
+
+                    // ── V2.18.17 下拉观感锚点（V2.18.22 从已删除的 cmbSnTarget 迁到这里）──────
+                    // 为什么要测：用户反馈"下拉框很丑、圆角没处理好"，实测定论是
+                    //   ① 展开列表字体退化成系统 9pt（独立弹出窗口取不到宿主字体继承链）；
+                    //   ② 行高 22px 太挤；③ 各窗体列表圆角不统一（8 偏方/14 偏鼓）。
+                    // 这里锁住三条：宿主圆角=10（UiRound.StyleComboBoxes 经 MakeFormRound→ApplyDialog 下发）、
+                    // 列表字体=宿主字体、列表行高≥24。以后谁删掉 ApplyDialog 里的调用会在这里爆红。
+                    Eq("下拉列表圆角统一 10px（UiRound.StyleComboBoxes 下发）", 10,
+                        cmbMode == null ? -1 : cmbMode.DropDownCornerRadius);
+                    if (cmbMode != null)
+                    {
+                        cmbMode.GetType().GetMethod("EnsureDropList", BindingFlags.NonPublic | BindingFlags.Instance)
+                            .Invoke(cmbMode, null);
+                        var dropField = cmbMode.GetType().GetField("_dropList", BindingFlags.NonPublic | BindingFlags.Instance);
+                        var drop = dropField == null ? null : dropField.GetValue(cmbMode) as Kaleidoscope.UI.WinForms.KxDropList;
+                        Check("展开列表已懒创建", drop != null);
+                        if (drop != null)
+                        {
+                            Check("列表字体与宿主一致（V1.6.1 前退化成系统 9pt 小一号）",
+                                drop.Font.Name == cmbMode.Font.Name
+                                && Math.Abs(drop.Font.SizeInPoints - cmbMode.Font.SizeInPoints) < 0.01f);
+                            Check("列表行高 ≥ 24（V1.6.1 由 22px 放宽）", drop.ItemHeight >= 24);
+                        }
+                    }
 
                     // V2.18.4 详细写入日志：界面必须有开关，且默认关闭（心跳每秒一条，常开会刷屏）
                     var chkVerbose = dlg.Controls.Find("chkVerboseLog", true).FirstOrDefault() as CheckBox;
@@ -327,7 +253,7 @@ internal static class UiProbe
                     Check("新件清零=false 预载 → 不勾选", chkClear2 != null && !chkClear2.Checked);
                 }
             }
-            finally { f4.Close(); }
+            finally { f.Close(); }
         }
     }
 
@@ -593,7 +519,7 @@ internal static class UiProbe
     private static void TestWindowEditing()
     {
         Console.WriteLine();
-        Console.WriteLine("── ② 窗口点位编辑：SwapCells禁用跟随 + HighlightFor三态 + Clone + 联动 + Flush去重 ──");
+        Console.WriteLine("── ② 窗口点位编辑：SwapCells禁用跟随 + EmphasisFor三态 + 拖拽换位回归锁 + Clone + 联动 + Flush去重 ──");
         var cams = ProbeCameras();
         var form = NewProbeForm(cams);
         try
@@ -623,23 +549,122 @@ internal static class UiProbe
             Eq("Swap自交/越界不动", before, string.Join(",",
                 map2.Select(p => p == null ? "null" : p.CameraId + ":" + p.StationNo)));
 
-            // —— HighlightFor 三态优先级：绿 > 天蓝 > 浅黄 > null ——
-            Color selC = (Color)t.GetField("SelectedColor", BindingFlags.NonPublic | BindingFlags.Static).GetValue(null);
-            Color startC = (Color)t.GetField("SwapStartColor", BindingFlags.NonPublic | BindingFlags.Static).GetValue(null);
-            Color doneC = (Color)t.GetField("SwapDoneColor", BindingFlags.NonPublic | BindingFlags.Static).GetValue(null);
+            // —— EmphasisFor 三态优先级（V2.18.21 取代 HighlightFor）：绿 > 蓝 > 浅黄 > 无 ——
+            // 拖拽换位改为直接拖格子后，旧"交换起点天蓝"已删除，改为"拖拽目标蓝"。
             SetField(form, "_swapFlash", new List<int> { 2 });
-            SetField(form, "_swapping", true);
-            SetField(form, "_swapA", 1);
+            SetField(form, "_dragging", true);
+            SetField(form, "_dragFrom", 0);
+            SetField(form, "_dropTarget", 1);
             SetField(form, "_selectedIdx", 1);
-            Eq("绿优先（flash盖过起点/选中）", doneC, (Color)Call(form, "HighlightFor", 2));
-            Eq("起点天蓝", startC, (Color)Call(form, "HighlightFor", 1));
+            Eq("绿优先（flash盖过目标/选中）", 3, (int)Call(form, "EmphasisFor", 2));   // SwapDone=3
+            Eq("拖拽目标蓝", 2, (int)Call(form, "EmphasisFor", 1));                    // DropTarget=2
             SetField(form, "_swapFlash", new List<int>());
-            Eq("清flash后起点仍天蓝", startC, (Color)Call(form, "HighlightFor", 1));
-            SetField(form, "_swapping", false);
-            Eq("退交换后普通选中浅黄", selC, (Color)Call(form, "HighlightFor", 1));
+            Eq("清flash后目标仍蓝", 2, (int)Call(form, "EmphasisFor", 1));
+            SetField(form, "_dragging", false);
+            Eq("结束拖拽后普通选中浅黄", 1, (int)Call(form, "EmphasisFor", 1));        // Selected=1
             SetField(form, "_selectedIdx", -1);
-            Check("全清无高亮", Call(form, "HighlightFor", 1) == null);
-            Check("未选中窗无高亮", Call(form, "HighlightFor", 3) == null);
+            Eq("全清无强调", 0, (int)Call(form, "EmphasisFor", 1));                    // None=0
+            Eq("未选中窗无强调", 0, (int)Call(form, "EmphasisFor", 3));
+
+            // —— 旧"交换位置"按钮/交换模式彻底移除（V2.18.21 回归锁）——
+            Check("btnSwap已删除", form.Controls.Find("btnSwap", true).Length == 0);
+            Check("_swapping字段已删除", t.GetField("_swapping", BindingFlags.NonPublic | BindingFlags.Instance) == null);
+            Check("_swapA字段已删除", t.GetField("_swapA", BindingFlags.NonPublic | BindingFlags.Instance) == null);
+            Check("SwapStartColor已删除", t.GetField("SwapStartColor", BindingFlags.NonPublic | BindingFlags.Static) == null);
+            // 格子改成双层自绘控件：类型必须是 WindowSlotCell（旧版是 KxPillButton）
+            var cellsField = (Array)GetField(form, "_cells");
+            Check("格子已是WindowSlotCell", cellsField != null && cellsField.Length > 0
+                && cellsField.GetValue(0, 0) is IrisVision.Controls.WindowSlotCell);
+
+            // —— 布局回归锁（V2.18.21 实拍 bug）：自动标题栏腾位后，两行提示不能被矩阵盖住 ——
+            // 病根：库 ShiftTopContentDown 只挪"Top<32"的 lblHint，矩阵不动 → 提示第二行被 pnlMatrix
+            // 压住（截图坐实）。修法=MakeRoomForAutoHeader 整体 +32。这里锁住"不重叠 + 完整可显示"。
+            var lbl = (Label)GetField(form, "lblHint");
+            var pnlM = (Panel)GetField(form, "pnlMatrix");
+            var grpP = (GroupBox)GetField(form, "grpProgram");
+            var btnOkP = (Button)GetField(form, "btnOk");
+            Check("V2.18.21 提示标签在标题栏下方(Top≥32)", lbl.Top >= 32);
+            Check("V2.18.21 提示标签与矩阵不重叠(Bottom≤Matrix.Top)", lbl.Bottom <= pnlM.Top);
+            Check("V2.18.21 提示完整可显示(PreferredHeight≤Height)", lbl.PreferredHeight <= lbl.Height);
+            Check("V2.18.21 提示与矩阵间距≥4", pnlM.Top - lbl.Bottom >= 4);
+            Check("V2.18.21 程序区在矩阵下方不重叠", grpP.Top >= pnlM.Bottom);
+            Check("V2.18.21 确定按钮在程序区下方", btnOkP.Top >= grpP.Bottom);
+            var tipObj = (ToolTip)GetField(form, "_cellTip");
+            Check("V2.18.21 提示标签有完整说明 ToolTip",
+                tipObj != null && tipObj.GetToolTip(lbl).Length > lbl.Text.Length);
+
+            // —— 拖拽换位端到端（V2.18.21）：MouseDown→超阈值→拖到目标→MouseUp 即交换 ——
+            var cells2 = (Array)GetField(form, "_cells");
+            var c00 = (IrisVision.Controls.WindowSlotCell)cells2.GetValue(0, 0);
+            var c01 = (IrisVision.Controls.WindowSlotCell)cells2.GetValue(0, 1);
+            var mapD = (List<WindowPointItem>)Call(form, "_windowEditMap");
+            int d0 = mapD[0] == null ? -1 : mapD[0].StationNo;
+            int d1 = mapD[1] == null ? -1 : mapD[1].StationNo;
+            var leftDown = new MouseEventArgs(MouseButtons.Left, 1, 10, 10, 0);
+            Call(form, "OnCellMouseDown", 0, c00, leftDown);
+            Check("拖拽:按下后进入待拖", (bool)GetField(form, "_dragArmed"));
+            // 把按下点挪到 300px 外（Cursor.Position 是真实光标，阈值比较用它）→ 必超拖拽阈值
+            SetField(form, "_dragStartScreen",
+                new Point(Cursor.Position.X - 300, Cursor.Position.Y - 300));
+            Call(form, "OnCellMouseMove", 0, new MouseEventArgs(MouseButtons.Left, 0, 10, 10, 0));
+            Check("拖拽:超阈值后开始拖拽", (bool)GetField(form, "_dragging"));
+            Check("拖拽:幽灵胶囊已出现", GetField(form, "_dragGhost") != null);
+            Point farTarget = c01.PointToScreen(new Point(c01.Width / 2, c01.Height / 2));
+            Call(form, "UpdateDropTarget", farTarget);
+            Eq("拖拽:目标格=1", 1, (int)GetField(form, "_dropTarget"));
+            Call(form, "OnCellMouseUp", 0, c00, new MouseEventArgs(MouseButtons.Left, 1, 10, 10, 0));
+            var mapD2 = (List<WindowPointItem>)Call(form, "_windowEditMap");
+            int a0 = mapD2[0] == null ? -1 : mapD2[0].StationNo;
+            int a1 = mapD2[1] == null ? -1 : mapD2[1].StationNo;
+            Check("拖拽:松手后点位互换", a0 == d1 && a1 == d0);
+            Check("拖拽:松手后幽灵销毁", GetField(form, "_dragGhost") == null);
+            Check("拖拽:松手后结束拖拽", !(bool)GetField(form, "_dragging"));
+            var flashD = (List<int>)GetField(form, "_swapFlash");
+            Check("拖拽:交换完成绿色高亮0/1", flashD.Contains(0) && flashD.Contains(1));
+
+            // —— Esc 取消拖拽：点位不变、幽灵销毁、标记吞掉随后 MouseUp ——
+            var mapE = (List<WindowPointItem>)Call(form, "_windowEditMap");
+            int e0 = mapE[0] == null ? -1 : mapE[0].StationNo;
+            Call(form, "OnCellMouseDown", 0, c00, leftDown);
+            SetField(form, "_dragStartScreen",
+                new Point(Cursor.Position.X - 300, Cursor.Position.Y - 300));
+            Call(form, "OnCellMouseMove", 0, new MouseEventArgs(MouseButtons.Left, 0, 10, 10, 0));
+            Check("Esc:已进入拖拽", (bool)GetField(form, "_dragging"));
+            var msg = new Message();
+            bool handled = (bool)typeof(WindowPointForm)
+                .GetMethod("ProcessCmdKey", BindingFlags.NonPublic | BindingFlags.Instance)
+                .Invoke(form, new object[] { msg, Keys.Escape });
+            var mapE2 = (List<WindowPointItem>)Call(form, "_windowEditMap");
+            int e0After = mapE2[0] == null ? -1 : mapE2[0].StationNo;
+            Check("Esc:取消返回true", handled);
+            Check("Esc:拖拽状态已清", !(bool)GetField(form, "_dragging"));
+            Check("Esc:幽灵已销毁", GetField(form, "_dragGhost") == null);
+            Check("Esc:点位未变", e0 == e0After);
+            Check("Esc:标记吞掉随后单击", (bool)GetField(form, "_suppressNextClick"));
+            SetField(form, "_suppressNextClick", false);   // 复位，别让后续用例误吞
+
+            // —— 未拖动松手 = 单击选中（拖拽阈值以下仍保留"选中"语义）——
+            Call(form, "OnCellMouseDown", 2, (IrisVision.Controls.WindowSlotCell)cells2.GetValue(1, 0), leftDown);
+            Call(form, "OnCellMouseUp", 2, (IrisVision.Controls.WindowSlotCell)cells2.GetValue(1, 0),
+                new MouseEventArgs(MouseButtons.Left, 1, 10, 10, 0));
+            Eq("单击:选中窗3", 2, (int)GetField(form, "_selectedIdx"));
+
+            // —— 空窗口拖入：把点位拖进空窗口（点位搬过去、原窗口变空）——
+            var mapK = (List<WindowPointItem>)Call(form, "_windowEditMap");
+            mapK[3] = null;
+            Call(form, "RefreshCells");
+            var c03 = (IrisVision.Controls.WindowSlotCell)cells2.GetValue(1, 1);
+            int k0 = mapK[0] == null ? -1 : mapK[0].StationNo;
+            Call(form, "OnCellMouseDown", 0, c00, leftDown);
+            SetField(form, "_dragStartScreen",
+                new Point(Cursor.Position.X - 300, Cursor.Position.Y - 300));
+            Call(form, "OnCellMouseMove", 0, new MouseEventArgs(MouseButtons.Left, 0, 10, 10, 0));
+            Call(form, "UpdateDropTarget", c03.PointToScreen(new Point(c03.Width / 2, c03.Height / 2)));
+            Eq("空窗口:目标格=3", 3, (int)GetField(form, "_dropTarget"));
+            Call(form, "OnCellMouseUp", 0, c00, new MouseEventArgs(MouseButtons.Left, 1, 10, 10, 0));
+            var mapK2 = (List<WindowPointItem>)Call(form, "_windowEditMap");
+            Check("空窗口:点位已搬入窗4", mapK2[3] != null && mapK2[3].StationNo == k0);
+            Check("空窗口:原窗口变为空", mapK2[0] == null);
 
             // —— ClonePoints / CloneTable 深拷贝 ——
             var srcPts = new List<WindowPointItem>

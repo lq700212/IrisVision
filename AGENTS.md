@@ -41,7 +41,7 @@
   **【V2.18.15 圆角口径定稿（离屏渲染四组对照定案，勿推翻）】**：
   ① **Region 与绘制路径必须完全一致**（同尺寸、同半径、同圆心）——Region 是
      1-bit 硬裁剪，差 1px 就把抗锯齿描边切成锯齿、差 2px 就让胶囊端头错位
-     （实拍：序列号框只剩上半圆、MES 地址框右侧圆弧断开）；
+     （实拍：序列号框只剩上半圆、长输入框右侧圆弧断开）；
   ② **描边画在"内缩 1px 的路径"上**（库 `KxRoundPath.StrokePath`）——
      1px Pen 画在路径中线会有一半落在 Region 外 → 被切；
   ③ **纯色控件不要用 Region 裁**（裁出来是"直线+一小段弧"的**假圆角**，
@@ -82,6 +82,12 @@
      （DirTreeEditForm 实拍坐实）。做法见 `DirTreeEditForm.MakeRoomForAutoHeader`：**客户区
      `Height += 32` + 全部 `Dock=None` 控件 `Top += 32`**，在 `MakeFormRound` **之前**调用；
      相对间距不变、底部按钮不被挤出窗沿。改回 Dock 布局时务必删除该方法。
+     **同一坑第二轮（WindowPointForm，V2.18.21 实拍）**：该窗只有 `lblHint` 是 Top=14（<32）、
+     矩阵在 Top=64（≥32）→ 库只挪 `lblHint`、矩阵不动 → 提示第二行被矩阵压住（截图上完全看不见）。
+     **两条附加口径**：① 腾位必须在 `InitializeComponent()` 之后**立刻**做，且**早于任何
+     `ApplyHintHeightForLanguage` 类布局校准**（校准里的基准常量已按"设计器值 +32"起算，晚挪会二次下移）；
+     ② 这类"按语言实测高度再整体下移"的方法里，**基准常量必须全部同步 +32**（`zhMatrixTop`/`zhGrpTop`/
+     `zhBtnTop`/`zhClientH`），否则切语言会跳回腾位前的旧位置、又叠回提示上。
   ④ **原生程序（测试探针）写 stderr 不代表失败**：`uitests.ps1` 跑探针期间临时把
      `$ErrorActionPreference` 放宽为 `Continue`，只认进程退出码——否则一行 `libpng` 警告就能让
      "全 PASS 的测试"以退出码 1 收场。
@@ -144,12 +150,12 @@
   计算，禁止各层再各写一套**。**勾选"自适应"只决定行列是否自动算**：`AutoFit=true` 时行/列输入框置灰
   （行列按上述规则自动铺排）；不勾时手填行×列**即窗口总数**（填满显示区、所见即所得），两模式区别只在
   "行列怎么来"。**空窗口约定（V2.14.18）**：默认铺排 = `ResolveWindowPointMap(cameras, windowCount, model, maps)`
-  前 N（=点位数）张按"前上相机后下相机"填 `WindowPointItem`、**尾部 null=空窗口**；空窗口可【交换位置】
-  （把点位搬进空窗口的唯一入口，含空↔空无效果），**不支持【编辑点位】【禁用/启用】**（WindowPointForm 选中
+  前 N（=点位数）张按"前上相机后下相机"填 `WindowPointItem`、**尾部 null=空窗口**；空窗口可**拖入点位**
+  （把点位搬进空窗口的唯一入口，V2.18.21 起由【交换位置】两击模式改为鼠标拖拽，含空↔空无效果），**不支持【编辑点位】【禁用/启用】**（WindowPointForm 选中
   空窗口时按钮自动置灰 + 方法内防御提示），WindowEnabled/WindowStationMap/WindowPointMaps 全部按行列乘积
   占位对齐；空窗口不参与协调器 PLC 轮询/点位匹配（null 条目天然跳过）。**存图点位统一 = 相机点位号（StationNo）**（上下相机各自从 1 起会重复，靠
   ImageStore 归档子目录 **`{相机}` 层隔开**——`SubDirs` 默认含 `{相机}`，旧配置加载自动补，绝不拿
-   WindowStationMap/windowIndex 当存图点位）；手动点位编辑（编辑点位/交换位置/恢复默认）在 WindowPointForm
+   WindowStationMap/windowIndex 当存图点位）；手动点位编辑（编辑点位/拖拽换位/恢复默认）在 WindowPointForm
   里两种模式**都可编辑（V2.13 恢复）**：结果按型号分表存 `DisplayConfig.WindowPointMaps`
    （`WindowPointItem{CameraId,StationNo}`（V2.13.5 起，此前 V2.13 为 `CameraIndex` 列表下标），
    默认=前上相机后下相机铺排、不编辑行为与旧版零差异；
@@ -158,23 +164,35 @@
   （被其他窗口占用的项标"当前窗口N，选中即互换"、选中自动与该窗口【互换点位】保持唯一性；
   V2.14.2 前实现是"排除已被占用组合"，但窗口总数=点位表条目和、一一对应下候选恒剩自己一个、
   换不了点位——已修；同"相机+点位"仍只对应一个窗口，`ProductionCoordinator.TryResolveActiveWindow`
-  据此反查唯一窗口）；**交换位置任意两窗口可互换（含跨相机，V2.13.1 放开）**——窗口↔点位映射本来就是
+  据此反查唯一窗口）；**拖拽换位任意两窗口可互换（含跨相机，V2.13.1 放开；V2.18.21 起入口=按住点位胶囊拖到目标格松手）**——窗口↔点位映射本来就是
    "归属相机+点位号"二元组（`WindowPointItem{CameraId,StationNo}`），上相机·点位3 与下相机·点位3
   是不同点位，反查键=(相机,点位) 在两窗口互换后仍唯一（值集合不变），故跨相机交换不会让反查混乱；
   交换只改"窗口↔点位"对应（写回 WindowPointMaps），**不改各相机点位表/程序映射 ModelStationPrograms**；
   恢复默认=重置该型号出厂铺排+全部窗口重新启用。
-  **禁用状态跟随点位迁移（V2.14.20）**：交换位置（SwapCells）与编辑点位触发自动互换（EditSelectedPoint）
+  **禁用状态跟随点位迁移（V2.14.20）**：拖拽换位（SwapCells）与编辑点位触发自动互换（EditSelectedPoint）
   时，**禁用标志 `_enabled[a]/_enabled[b]` 必须随点位条目一起互换**——禁用语义="该窗口对应的点位停了"，
   点位搬到哪扇窗、禁用就跟到哪扇窗，绝不能互换后禁用还留在旧窗口（否则旧窗口换来的点位照常拍、
   新窗口搬入的被禁点位却还在跑）。存储层 WindowEnabled 仍是"窗口序号→布尔"、与 WindowPointMaps 同长
   对齐，交换时成对搬移即等效"禁用跟点位走"；两处交换都带下标越界防御。
-  **格子高亮三态配色（V2.14.21，UI 视觉约定）**：WindowPointForm 的格子有三种高亮颜色、互不混淆——
-  普通选中=浅黄（`SelectedColor`，禁用/编辑按钮定位）、交换模式下第一次点选的起点=天蓝（`SwapStartColor`）、
+  **格子高亮四态配色（V2.14.21 三态 → V2.18.21 四态，UI 视觉约定）**：WindowPointForm 的格子（`Controls/WindowSlotCell.cs`）有四种高亮状态、互不混淆——
+  普通选中=浅黄（`SelectedColor`，禁用/编辑按钮定位）、拖拽中悬停的目标格=天蓝（`DropTargetColor`）、
   交换完成（SwapCells / EditSelectedPoint 自动互换）后参与互换的两扇窗=绿色（`SwapDoneColor`，现场 OK=绿
-  成功语义）闪烁约 1.6s 后熄灭（`_swapFlash` + `_flashTimer`，FormClosed 手动 Dispose 防句柄泄漏）。
-  高亮判定统一走 `HighlightFor`（优先级：交换完成绿 > 交换起点天蓝 > 普通选中浅黄），渲染统一走
-  `ApplyCellHighlight`；**被禁用的格子高亮时保持灰底、只加同色粗边框，绝不能换底色**（否则丢失
+  成功语义）以 80ms 呼吸脉冲显示约 1.6s 后熄灭（`_swapFlash` + `_flashTimer`，FormClosed 手动 Dispose 防句柄泄漏）、
+  拖拽源格=虚化占位（点位胶囊变"移动中…"）。
+  高亮判定统一走 `EmphasisFor`（优先级：交换完成绿 > 拖拽目标天蓝 > 普通选中浅黄），渲染统一走
+  `RefreshCells` + `WindowSlotCell.ApplyState`；**被禁用的格子高亮时保持灰底、只加同色粗边框，绝不能换底色**（否则丢失
   "已禁用"视觉语义）。改高亮渲染先读这两处，禁止各分支各写一套。
+  **拖拽换位实现红线（V2.18.21，改拖拽先读）**：不用原生 DragDrop，用手工状态机
+  （`MouseDown/MouseMove/MouseUp` + `Capture` + 顶层 ghost `Panel`）：① 超 4px 阈值才进入拖拽，
+  未超阈值松手 = 单击选中（保留【编辑点位】【禁用/启用】定位语义）；② `EndDrag` **必须先把
+  `_dragging=false` 再释放 `Capture`**——`Capture=false` 会同步触发 `MouseCaptureChanged`，
+  顺序反了会重复收尾（ghost 二次 Dispose/状态错乱），`MouseUp` 里也是先 `EndDrag` 再释放；
+  ③ ghost 是窗体顶层 `Panel`（不参与命中测试），位置用 `PointToClient` 换算、右下偏移 (14,10)；
+  ④ Esc / 松手在空白处 = 取消（不调用 SwapCells，点位零改动），并置 `_suppressNextClick` 吞掉随后的单击；
+  ⑤ 落点必须是不同格且该格不是空↔空（空↔空无效果），交换一律走 `SwapCells`（禁用状态跟随点位迁移的唯一实现）。
+  **提示文案两层（V2.18.21）**：`lblHint` 常驻只显示两行核心操作（"按住胶囊拖到目标窗口松手"+ "Esc/空白处取消"），
+  完整规则（窗口序号不交换、拖入空窗口、右键禁用、单击选中、编辑按钮定位…）放 `HintDetailText()` 作
+  悬停 ToolTip——**别把 7 行规则塞回标签**（42px 高只放得下两行，多出的会被矩阵盖住，实拍坐实）。
 - **DataGridView ComboBox 列选中行高亮（V2.15.22 血泪）**：`DataGridViewComboBoxColumn` 的单元格使用
   ComboBox 渲染引擎画背景，会**忽略** `DefaultCellStyle.SelectionBackColor`——设置再醒目的蓝色，
   选中行也只显示系统默认的极淡蓝色，与未选中行几乎无区别。**必须用 `CellPainting` 事件强制覆盖**：
@@ -193,42 +211,22 @@
    无文件分支直接 new AppConfig() 连相机列表也是空的，窗口=0→兜底 1 个的回归根因）；`ConfigStore.Load`
    把"空段兜底+数组对齐"抽成 `ApplyDefaults`，有/无配置文件统一走。
 - **PLC 握手协议（V2.7 定稿，从站模式）**：现场 PLC(汇川)做主站、上位机做从站监听本机 502；
-  **"请求-结果-复位"三拍握手**，寄存器固定 40001~40024（完整协议见 `docs/IrisVision.md` §5.5）：
+  **"请求-结果-复位"三拍握手**，寄存器固定 40001~40012（完整协议见 `docs/IrisVision.md` §5.5）：
   请求区（PLC只写）：`40001 扫码请求`(0/1)、`40002 上相机拍照请求`(1~255=点位)、`40003 下相机拍照请求`；
   结果区（PLC只读，上位机写）：`40004 扫码结果`(0/1/2)、`40005 上相机`、`40006 下相机`(0/1/2，相机结果
   另支持 **3=点位禁用跳过**）；型号区：**`40007`=型号序号（V2.14.13，查 `PlcConfig.ModelIndexes`
   映射，默认 Z121=1、U171=2）+ `40008~40012`=型号 ASCII 字符串**（每寄存器 2 字符 ASCII、高字节
-  在前、不足补 0x00、最多 10 字符；PLC 优先用 40007 序号区分型号）。**SN 序列号区（V2.15.17）**：
-  **`40013` 起（`plc.scanSerialNumberAddress` 默认 13）连续 `scanSerialNumberLen` 个寄存器（默认
-  12=24 字符）存本件扫码 SN**——编码规则与型号字符串完全一致、**无独立握手信号（与产品名称同一套
-  设定）**，PLC 读到 40004=1 后读本区即得本件 SN；写入时机=扫码 OK 写实际 SN / 失败·超时整区清 0 /
-  **人工补录覆盖成 1 前先写补录 SN**（`ProductionCoordinator.StepScanChannel` 四处 + 
-  `PlcService.WriteSerialNumber`）/ 建站成功回写最近缓存（`_currentSerial`）/ 上电初始化整区清 0；
-  SN 超容量截断记 WARN（调大 `scanSerialNumberLen` 即可）。**SN 去向三选一（V2.15.19 引入，
-  V2.15.20 收紧为"默认传 MES"、V2.17.3 改回"默认传 PLC"、**V2.18.0 改为默认 `Off`**）**：
-  顶层配置段 `sn`（`SnRouteConfig`：`target`/`mesUrl`/`mesTimeoutMs`）三选路由——
-  **`Off`（V2.18.0 起默认：既不写汇川 SN 区、也不上传 MES，SN 改由 `s7Relay` 段的 S7-300
-  中转交给 MES）** / `Plc`（SN 写 40013 起既有流程、不传 MES）/ `Mes`（SN 不写 PLC、SN 区保持
-  全 0，改由 `Services/MesService.cs` 后台 HTTP POST JSON `{sn,model,time}` 给 `sn.mesUrl`，
-  **Task.Run 异步绝不阻塞扫码通道/40004 写结果**，URL 空 WARN 一次、失败只记日志不重试、
-  在途超 10 丢弃；报文为通用占位格式，**客户 MES 协议定稿后只改 `MesService.BuildPayload`/
-  发送方式，对接要点与代码修改位置见 `docs/MES对接说明.md`**）。**【V2.18.0 变更缘由：用户
-  明确要求"去掉向汇川 PLC 写入 SN 的逻辑"】**现场 SN 改由 S7-300 中转给 MES；**写汇川 SN 的
-  代码保留未删**，显式配 `sn.target=Plc` 即可恢复（用户选择"保留代码，只默认不写"）。
-  `SerialNumberTargets` 新增 `Off` 常量，`Normalize()` 的**空/非法值一律回落 `Off`**。
-  **设置页有界面入口（V2.17.3 恢复、V2.18.0 扩为 3 项）**——【设置】→【系统配置】（登录后可进）PLC 区行尾放"SN 传往"下拉（不写汇川(走 S7 中转) / 写 PLC 寄存器 / 上传 MES）、
-  显示窗口行尾放"MES 地址"框；**仅选【上传 MES】时地址框可编辑**，其余自动置灰（三者互斥，
-  防"填了地址以为会发"）。映射统一走 `SettingsForm` 的
-  `SnTargetValueToIndex`/`SnTargetIndexToValue` 两个方法（禁止各写一套字符串比较）；
-  保存走 `SettingsForm.OnSave` 回写 `_cfg.Sn.Target/_cfg.Sn.MesUrl` → 上层 `ConfigStore.Save`
-  写盘 → `MainForm.ApplyRuntimeConfig` 重建协调器与 MES/S7 服务 → **热生效、无需重启**。
-  （配置变量 `sn` 段仍是唯一事实来源，界面只是它的编辑入口；json 手改同样有效。）**分流唯一收口 = `ProductionCoordinator.DeliverSerialNumber`**
-  （`StepScanChannel` 四处 SN 写入点全部改走它，`target` 判定统一走 `SerialNumberTargets`
-  Normalize/WritesPlc/SendsMes，禁止各处再写一套字符串比较）；**无论 target 是什么，40004 结果
-  1/2 握手与补录覆盖流程完全不变**；**且无论 target 是什么都调 `_s7.SetSerialNumber(serial)`**
-  （S7 中转与 sn.target 解耦，是"MES 拿 SN"的正式通路）；`MesService`/`S7RelayService` 归
-  MainForm 所有（BuildServices 创建、热更/关窗 Dispose、切型号只重建协调器复用同实例）；
-  `HttpClient` 用框架自带 System.Net.Http（csproj 框架引用，不进 libs）。
+  在前、不足补 0x00、最多 10 字符；PLC 优先用 40007 序号区分型号）。
+  **【V2.18.22 定稿：SN 只走 S7-300 中转，写汇川 SN 区的能力已彻底删除】** 历史上曾有
+  `40013` 起（`plc.scanSerialNumberAddress`/`scanSerialNumberLen`）的 SN 序列号区、顶层 `sn` 配置段
+  （`SnRouteConfig` + `SerialNumberTargets`）与 `Services/MesService.cs`（HTTP 直传 MES）三选一路由；
+  **V2.18.22 按用户明确要求"一起删干净"全部移除**（本项目根本用不上，SN 一律由 `s7Relay` 段的
+  S7-300 中转交给 MES）。**`ProductionCoordinator.DeliverSerialNumber` 仍是唯一收口**，现在只做两件事：
+  更新 S7 缓存（`S7RelayService.SetSerialNumber`）+ 给本地报表补 SN（`ReportService.SetSerial`），
+  **绝不写汇川任何寄存器**；`StepScanChannel` 四处 SN 时机（扫码 OK / 失败·超时 / 人工补录 / 空值）
+  全部走它，**40004 结果 1/2 握手与人工补录覆盖流程完全不变**。旧的 `appconfig.json` 里残留的 `sn`
+  段会被 Newtonsoft 忽略，无需手改。`S7RelayService`/`ReportService` 归 MainForm 所有（BuildServices
+  创建、热更/关窗 Dispose、切型号只重建协调器复用同实例）。
 - **S7-300 / MES 协议中转（V2.18.0，配套 `docs/S7-300_MES中转_上位机二次开发指南.md`）**：
   现场主控 PLC 是汇川、客户 MES 只有西门子/三菱驱动，故加一台 S7-300 做**数据缓冲区**：
   `汇川 → 上位机 → S7-300(DB1) → MES`（**S7-300 不参与生产控制**，写它不影响产线运行）。
@@ -329,7 +327,7 @@
   字段与方法注释；同步 `docs/IrisVision.md` §7.2、README 配置表与回归用例 ㉓-c。
   **三拍流程**：PLC 写请求≠0 → 上位机处理完
   写结果≠0 → PLC 读走并复位请求=0 → 上位机看请求清零再复位结果=0 → 进入下一拍。**复位确认改"边沿记忆"（V2.14.41 前期段，通道释放被拖住；"NG 收不到"残留窗口治柄见 V2.14.42）**：三拍中的"复位请求=0"是**即逝中间态**——PLC 读到结果≠0 后把请求写 0、随即立刻写下一拍的新请求（≠0），PLC 扫描/轮询周期越短"0"窗口越窄；而上位机相机通道释放又多卡在 `_taskDone`（FTP 取图+归档 3~5s，远晚于 PLC 复位），旧"**当前**读到请求==0"这种瞬态判定必被错过（读到的是 PLC 已提前写入的下一个请求≠0）→ `_activeCh` 永锁相机ID、后续请求一律不受理 → PLC 拿不到 OK/NG。修复：`StepScanChannel` 步骤1/`StepCameraChannel` 步骤2 改"复位边沿记忆"（观察到一次请求==0 即永久记下 `_scanReqResetSeen`/`_reqResetSeen`，PLC 写 0 本身就是"已读走本拍结果"的回执）+ 相机通道加**点位推进兜底**（请求变成另一个点位≠本拍 `_pendStation` → PLC 必然已"读结果→复位→进下一拍"，V2.14.42 起**不再要求 `_taskDone`**）；still==0/==本拍点位（同点位连拍）时继续等真实复位，**绝不提前清零**（V2.12.5 丢结果红线不回退）、`_taskDone` 闸门保留（V2.13.7 防同相机并发取图不回退）。**"结果尽早清零"（V2.14.42，现场"每个点位都拍了、log 每次写了 1/2、但 PLC 收不到 NG（OK 正常）"根治）**：判定即写把 1/2 落进结果寄存器后，旧实现要等 `_taskDone`（FTP 取图+归档 3~5s）才清 0 → 结果寄存器存在 3~5s **残留窗口**，PLC 快轮询时下一拍 <1s 就来读走上一拍残留值、把本拍 NG（基恩士 NG 判定比 OK 更久、写入更晚）提前消费掉 → PLC 侧丢 NG。修复：`StepCameraChannel` 步骤2 拿到"PLC 已读走本拍结果"回执（`_reqResetSeen`）就**立即 `WriteCameraResult(0)`**（新增 `_resultCleared` 只清一次），残留窗口 3~5s 缩到 ~100ms；`_taskDone && _resultCleared` 才释放通道，清 0 与释放解耦、互不拖累。**【V2.14.44 保护版收紧（2026-08-16，现场"PLC 读不到 40005"疑似被"点位推进推断立即清 0"抢清）】**"立即清 0"改为**只认真回执 `_reqResetSeen`**（PLC 把请求写 0 = 真已读走本拍结果）；原"点位推进推断"（still>0 且 != `_pendStation`）拆到新增 `_reqAdvancedSeen`，**只作通道释放兜底、不再触发立即清 0**——防 PLC"先推进请求、后读走结果"（不同拍）时上位机拿推断当回执、抢在 PLC 读之前把本拍 1/2 清成 0（DevTest 读 0 / PLC 读不到）。推断放行时结果寄存器残留的上一拍值，由**下一拍 `BeginCameraChannel` 受理时统一 `WriteCameraResult(cfg, 0)` 清掉**（此刻本拍尚未写结果，清的是上拍残留，绝不误清新拍）。通道释放条件改 `_taskDone && (_resultCleared || _reqAdvancedSeen)`。恢复 V2.14.42 原行为=把"立即清 0"条件改回 `_reqResetSeen || _reqAdvancedSeen`（见 StepCameraChannel 步骤2 与 `_reqAdvancedSeen` 字段注释）。改动握手复位判定先读本段与 `docs/IrisVision.md` §5.3/5.4。改动握手复位判定先读本段与 `docs/IrisVision.md` §5.3/5.4。**【V2.14.46 协议红线（2026-08-17，现场日志坐实"PLC 读不到结果"的第一拍断点）】**上位机日志缺失上相机 2,4,6,8,10,12,14,16,19 九个点位 + 点位18 后 30s 空白，用户确认缺失点位 = **PLC 写 40002 后立刻清零（脉冲式请求）**——请求保持 < 上位机轮询周期(100ms)，上位机轮询抓不到 → 无触发日志 → 点位缺失（收不到就没日志，只看日志误以为正常）；"有的点位收到、有的缺失" = 轮询相位碰运气。**所有权澄清：请求寄存器 40002/40003 由 PLC 写、PLC 清；上位机只写/清结果寄存器（40005/40006）**——"写入后立刻清零"只可能来自 PLC 梯形图，别往上位机头上安。**要求（写给 PLC 工程师，与 V2.14.45"读后复位"合并即完整协议）**：PLC 写请求后**必须保持该值**，直到读到对应结果≠0 才清零并推进下一拍；**禁止"写入请求后立刻清零"**。上位机侧无需改（它从不写请求寄存器）。改动握手复位判定先读本段与 docs §5.3/5.5。**新一轮清窗（V2.14.11）**：`ProductionCoordinator.BeginScanChannel`（收到 40001=1 扫码请求、本轮生产启动）触发 `RoundStarted` 事件，MainForm 订阅后清空各窗口图片（`SetImage(null)` 回深灰空态）——新的一轮第一个动作就是扫码，上一轮图片已过时，提前清掉避免与新结果混淆，**同时徽标一并重置为默认绿 OK（V2.14.47——上一轮判定随旧件作废，避免旧件的 NG 红框残留误导）**；**标题栏计数随扫码清零（V2.14.28）**：同一事件里 `_total/_ok/_ng` 归 0 并 `RefreshTitle()`——扫码=新的检测件到位，总数/OK/NG 统计的是**当前一个工件**的检测点，完成一件清一件、不跨件累加；事件在轮询后台线程触发、UI 侧 BeginInvoke 回 UI 线程再遍历 `_windowControls` 清空。**上电/开机初始化复位（V2.13.8）**：PLC 与上位机各把各的结果寄存器先写 0，防断电重启残留旧值（上次 1/2/3）被误当新结果——PLC 侧由梯形图上电清 0；上位机侧 `PlcService.EnsureConnected` 每次成功建站（软件启动/断线重建/热更重建）都自动调 `ResetResultRegisters()` 把扫码结果（`ScanResultAddress`）+ 各相机结果（`PlcResultAddress`，MainForm.BuildServices 经 `SetCameraResultAddresses` 注册，0=未配置跳过）清 0，日志见"上电初始化：上位机结果寄存器已全部复位为 0"。**热更重建必须释放旧从站网络（V2.14.23 血泪，改动重建/释放必须遵守）**：热更重建或 `Dispose` PlcService 时，除 `_cts.Cancel()`/`_listener.Stop()` 外**必须调用 `_network?.Dispose()`**（NModbus 3.0.83 `ModbusTcpSlaveNetwork` 实现了 IDisposable，其 Dispose() 会停止 TcpListener 并逐个关闭所有已连入的 master TCP 会话 `ModbusMasterTcpConnection`；只 Stop listener 已 accept 的 master socket 会残留 → SettingsForm 保存后 PLC 主站认为连接还活着、不重连新从站 → 主界面 PLC 灯卡黄、PLC 发请求上位机收不到，必现）。三处清理点统一补：`EnsureConnected` 重建前/catch 分支、`ResetConnection`（被 Dispose 复用）与 `Dispose` 锁外强停分支。**相机结果"判定即写"（V2.13.7 定稿，重要）**：相机 OK/NG 判定在 T2 触发+读判定返回时就已知，`DoCameraShot` 判定一返回**立即** `WriteCameraResult` 落 PLC 结果（1/2），**不等 FTP 取图+归档**（那会让 PLC 陪跑数百 ms~2s 图传输）——取图/归档/显示降级为纯异步补充，图中途没到/归档失败只记日志+报警、**结果不回退**（以相机判定为准，图缺失只影响显示/存图）；同时通道释放必须等"PLC 已复位请求 **且** `_taskDone`（拍照 Task 完全结束）"（`StepCameraChannel` step2 闸门），否则判定即写让 PLC 提前复位请求、通道过早释放，下一拍请求进来会开新 Task 造成**同相机并发取图/删源混图**——改动握手流程必须同步本段与 `docs/IrisVision.md` §5.3/5.4。**地址约定（V2.12.3 定稿）**：配置里统一存** DataStore 索引**（PLC 协议号 = 索引 + 40000，如协议 40002 上相机请求 → 索引 2，就是汇川 D2/D3/D5 这类数字，填 2 就是 2）；现场实测 PLC 写 40002 → 从站 DataStore[2]（曾误以为"零偏移直接用协议号"导致读 DataStore[40002] 永远读不到请求；V2.12.2 曾做"协议号-40000 换算"中间方案，V2.12.3 起按"改就改干净"删掉 `ProtocolToIndex`，业务层【零换算】）；地址全部收进 `PlcConfig`（`ScanRequestAddress/ScanResultAddress/
-ProductModelIndexAddress/ProductModelAddress/ProductModelLen/ModelIndexes/ScanSerialNumberAddress/ScanSerialNumberLen`）+ 顶层 `ProductModel`
+ProductModelIndexAddress/ProductModelAddress/ProductModelLen/ModelIndexes`）+ 顶层 `ProductModel`
    （**V2.14.24 当前型号入口唯一化：删掉设置页"产品型号"下拉（lblModel+cmbModel，与"产品型号配置…"
    弹窗功能重复）——当前型号只在主界面标题栏型号下拉 `cmbModel`（V2.8，操作员日常切型号用，候选恒
    预置 U171/Z121 ∪ 顶层 `ProductModels`）：`SwitchModel` 更新 ProductModel + 写盘 + 只重建协调器**
@@ -547,7 +545,7 @@ OK/NG 才回退标准格式逐位判定。改动相机读应答/判定逻辑必�
 | `IrisVision/Services/ReportService.cs` | **本地数据报表（V2.18.2）**：SQLite 两级表 `piece_report`（SN/型号/时间/上相机/下相机/总结果/点位数/OK/NG/耗时）+ `station_report`（相机/点位/程序号/结果/耗时/归档图片路径）；复用 `KxSqliteStore` 唯一写线程（业务只入队）、过期清理定时器、`QueryPieces/QueryStations` 查询。**改动先读下方"本地数据报表"八条红线** |
 | `IrisVision/Views/ReportForm.cs` | 本地数据报表窗口（V2.18.2 引入，V2.18.3 改版：无边框 + 自定义蓝色菜单栏〔图标/标题/副标题 + 右上角最小化/最大化/关闭，可拖动、双击最大化，最大化用 Bounds=屏幕工作区不盖任务栏〕；【导出 Excel】生成 .xlsx 两张表；主界面【设置】→【数据报表…】）：时间+SN 查件级、选中件看点位明细、双击明细打开归档图；查询/导出后台线程，`AppTheme`/`I18n` 双语 |
 | `IrisVision/Utils/SimpleXlsxWriter.cs` | **零依赖 XLSX 生成器（V2.18.3）**：`System.IO.Compression.ZipArchive` + 手写最小 OOXML（不引 NPOI/ClosedXML），支持多工作表、表头加粗灰底、冻结首行、自定义/自动列宽、inlineStr 文本 + 数字单元格、XML 转义与非法控制字符过滤、表名清洗/重名加序号；报表窗口导出 Excel 用 |
-| `IrisVision/Models/AppConfig.cs` | 全部可配置项模型（相机/PLC/显示/图像/扫码/安全/SN 去向/S7 中转/**本地报表**） |
+| `IrisVision/Models/AppConfig.cs` | 全部可配置项模型（相机/PLC/显示/图像/扫码/安全/S7 中转/本地报表）。**V2.18.22 起不再有 `sn`（SN 去向）配置段**——SN 只走 S7-300 中转 |
 | `IrisVision/Utils/ConfigStore.cs` | appconfig.json 读写（小驼峰序列化） |
 | `IrisVision/Utils/I18n.cs` | 界面国际化（V2.15.0）：`I18n.T("中文","English")` 双参内联翻译，`I18n.Language`（zh-CN/en-US，默认中文，setter 触发 LanguageChanged 由 MainForm 热刷新）；日志保持中文，OK/NG/PLC/IP/SN 专有名词不翻译。新增界面文本一律用 `I18n.T` 双语。**切换入口在主界面标题栏【设置 ▾】下拉菜单（V2.17.0 起收进菜单，V2.18.16 随按钮更名；V2.18.19 起菜单前部按权限插入系统配置/软件调试两项，语言项位置不再固定为第一；此前 V2.15.1 为独立 `btnToggleLanguage`，点击即切即存）** |
 | `IrisVision/Utils/AppTheme.cs` | 界面深浅色主题（V2.16.2，与 I18n 对等）：`AppTheme.Theme`（Light/Dark，默认浅色，setter 触发 ThemeChanged 由 MainForm.ApplyTheme 热刷新）+ `ApplyTo/ApplyOne` 递归上色 + `ApplyGridTheme` 表格适配 + `IsSemanticColor` 语义色保留（OK绿/NG红/PLC黄/主按钮蓝/白字命中保留，新增语义色先加进它）。**切换入口在【设置 ▾】下拉菜单（V2.17.0 起收进菜单，V2.18.16 随按钮更名；V2.18.19 起位置不再固定为第二——前部按权限插入系统配置/软件调试；此前为独立 `btnToggleTheme`，点击即切即存）**；新窗体构造末尾调 `ApplyTheme()`（模态打开瞬间上色，无需订阅事件）；老式 csproj 新文件须显式注册 Compile Include，否则 CS0103 |
@@ -566,8 +564,9 @@ OK/NG 才回退标准格式逐位判定。改动相机读应答/判定逻辑必�
 | `IrisVision/Views/ScannerFailForm.cs` | 扫码枪异常提醒对话框（V2.14.32）：扫码枪读码失败（推 ERROR 等错误文本）时弹窗，提醒检查扫码枪或【人工补录】接手本件；外观对齐 LoginForm（蓝横幅+白面板+【人工补录】蓝主按钮/【稍后处理】白次按钮），回 OK 由 MainForm 调 PromptManualSerial 接手；【稍后处理】**不是放行本件**（V2.14.33：PLC 死等 2，需稍后补录覆盖成 1）；**☐ 今日不再提醒 复选框（V2.14.32 增强）**：勾选后 MainForm 记 `_scannerFailMuteDate=Today`，当日后续失败不再弹窗（次日自动恢复，业务照常）；**打开期间读到真码自动关闭（V2.14.48）**：构造新增可选 `scanners` 参数，订阅每台枪 `SerialNumberScanned`，读到真码自动以"稍后处理"语义关闭（免人工补录） |
 | `IrisVision/Views/ModelIndexEditForm.cs` | 产品型号配置对话框（V2.14.14，按钮入口在设置窗体 PLC 区"产品型号配置…"）：表格维护型号↔PLC序号(40007)映射（V2.14.25 起三列=选中勾选列/序号/型号名称，全居中；右上角【新增】/【删除选中】按钮，勾选多行批量删；**V2.14.29 起新增行必须点【新增】按钮（禁用 DataGridView 自带"* 新行"，防"无法删除未提交的新行"异常）；Delete 键与删除按钮共用同一 DeleteRows 逻辑（优先勾选行、无勾选退选中行），编辑单元格中按 Delete 仅删字符不删行**），前几行预载已有映射、确定才写回 `plc.modelIndexes`（编辑副本深拷贝、取消不影响原配置），由设置窗体【保存】统一写盘；外观对齐 LoginForm 横幅+白面板+蓝主按钮 |
 | `IrisVision/Controls/CameraDisplayControl.cs` | 相机显示窗 + 右下角自绘 OK/NG 徽标（主界面不显示点位标识，点位只走设置界面查询）；左上角窗口编号显隐由配置 `DisplayConfig.WindowIndexVisible` 控制（V2.10.6）。**窗口徽标显隐只随开关走（V2.14.26 还原 V2.14.24 前逻辑）**：`DisplayConfig.WindowOkNgVisible`（默认 true）开着就显示（未判定时默认绿 OK、拿到判定按结果变色），不再受"该窗口是否已拿到相机结果"限制——现场反馈空窗口/未接图时徽标也应在，图异步没取到不能把徽标整个藏掉 |
+| `IrisVision/Controls/WindowSlotCell.cs` | **窗口点位双层格子自绘控件（V2.18.21）**：底层槽位=窗口序号固定标签，上层点位胶囊（"相机·点位N" + ≡ 抓手）可拖动换格；三种模式 `Point/Empty/Disabled`、四种高亮 `None/Selected/DropTarget/SwapDone`（`ApplyState` 唯一入口）、悬停上浮+阴影、80ms 呼吸脉冲 `SetPulse`；**Region 与绘制路径同尺寸（`UiRound.RoundPath`/`RoundStrokePath(Rectangle,…)`）、只 Dispose 自建字体副本** |
 | `IrisVision/Views/DirTreeEditForm.cs` | 图片存储目录结构可视化配置（逐级目录 + 文件名规则 + 实时预览 + 时间戳后缀开关 + 存图保留天数，V2.14.12） |
-| `IrisVision/Views/WindowPointForm.cs` | 窗口↔存图点位 + 点位↔相机程序号 可视化配置（格子矩阵编辑点位/交换/恢复默认，V2.13 恢复编辑并按型号存 WindowPointMaps + 相机下拉点位程序表，V1.12.25 同页混排、V1.12.26 两列改下拉选择、V2.12.0 自适应下按相机表铺排矩阵/格子标"相机名·点位号"；**相机↔型号单向联动（V2.14.5）**：cmbCamera 恒列所有相机、选定后 cmbModel 只列该相机有点位的型号、切型号不再反过滤相机——见 `ModelCandidatesFor`/`SyncModelForCamera`/`ApplySelections`；**选中行高亮（V2.15.22）**：DataGridViewComboBoxColumn 的 ComboBox 渲染引擎忽略 SelectionBackColor，用 CellPainting 事件强制铺蓝色背景） |
+| `IrisVision/Views/WindowPointForm.cs` | 窗口↔存图点位 + 点位↔相机程序号 可视化配置（格子矩阵编辑点位/**拖拽换位**/恢复默认，V2.13 恢复编辑并按型号存 WindowPointMaps + 相机下拉点位程序表，V1.12.25 同页混排、V1.12.26 两列改下拉选择、V2.12.0 自适应下按相机表铺排矩阵/格子标"相机名·点位号"；**拖拽换位（V2.18.21，取代【交换位置】按钮）**：格子=双层自绘 `Controls/WindowSlotCell`（固定"窗口 N"槽位 + 可拖点位胶囊），手工状态机 MouseDown/Move/Up + Capture + ghost，Esc/空白处取消，单击仍选中；`EmphasisFor` 四态高亮、`MakeRoomForAutoHeader` 给自动标题栏腾位；**相机↔型号单向联动（V2.14.5）**：cmbCamera 恒列所有相机、选定后 cmbModel 只列该相机有点位的型号、切型号不再反过滤相机——见 `ModelCandidatesFor`/`SyncModelForCamera`/`ApplySelections`；**选中行高亮（V2.15.22）**：DataGridViewComboBoxColumn 的 ComboBox 渲染引擎忽略 SelectionBackColor，用 CellPainting 事件强制铺蓝色背景） |
 | `docs/IrisVision.md` | **项目文档（V2.10 合并版）**：① 用户使用说明（操作手册）② 系统总览与设备清单 ③ 扫码枪对接 ④ 相机对接 ⑤ PLC 通讯对接与对外协议定义（§5.5）⑥ 计数与结果流转 ⑦ IP/参数速查 ⑧ 版本演进 |
 | `docs/上位机通讯封装范式.md` | 通讯架构技术总结（连接/心跳/重连/UI 解耦范式，跨项目可复用，独立保留） |
 | `IrisVision/tools/Obfuscar/Obfuscar.Console.exe` | 代码混淆器本体（V2.14.31，离线单体 exe，发布时由 build-obfuscated.ps1 调用） |
@@ -599,13 +598,13 @@ OK/NG 才回退标准格式逐位判定。改动相机读应答/判定逻辑必�
 powershell -ExecutionPolicy Bypass -File ".opencode\skills\irisvision-test\scripts\run-all.ps1"
 ```
 
-- **三层验证一条命令跑完**：① 构建（MSBuild Debug 零 error）→ ② 回归用例集（**1084 条**，
+- **三层验证一条命令跑完**：① 构建（MSBuild Debug 零 error）→ ② 回归用例集（**1027 条**，
   `TestRunner.cs` 经 Roslyn csc 编译到 `bin\Debug` 运行，覆盖 SN/型号 ASCII 打包、PLC 从站读写往返、
   配置默认值与旧 json 兼容、扫码错误文本过滤、窗口布局统一模型、点位→程序号映射、密码哈希/DPAPI、
-  SN 去向路由、**S7-300 中转（配置/偏移/Boolean 写法/条码截断/新件清零状态机）**、**本地数据报表（建库/件级汇总/
+  **S7-300 中转（配置/偏移/Boolean 写法/条码截断/新件清零状态机）**、**本地数据报表（建库/件级汇总/
   点位明细/异步写入/未启用 no-op/显示上限 maxRows）**、**报表导出 Excel（XLSX zip 结构/转义/多表名）**、
   **软件授权 ECDsa（产品身份/设备码/payload/临时密钥签发验签/门禁隔离）**、**用户系统（角色归一/账号名合法性/会话时效/播种/校验/改密/增删/坏行容错）**、I18n；
-  离线可跑不需要现场设备）→ ③ UI 交互回归（**136 条**，真实窗体探针）→ ④ 进程冒烟
+  离线可跑不需要现场设备）→ ③ UI 交互回归（**173 条**，真实窗体探针）→ ④ 进程冒烟
   （启动真实 exe 两轮：存活 + 建站/上电初始化日志关键字）。
 - 任一层失败即非零退出并打印 FAIL 明细（含"期望=…实际=…"）；先甄别是"产品 bug（修代码）"还是
   "既有行为锚点变更（确认约定后同步文档再改断言）"，**禁止为了让测试变绿而盲改断言**。

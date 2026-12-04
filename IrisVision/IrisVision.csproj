@@ -162,7 +162,7 @@
     <Compile Include="Views\DirTreeEditForm.Designer.cs">
       <DependentUpon>DirTreeEditForm.cs</DependentUpon>
     </Compile>
-    <!-- WindowPointForm：窗口→存图点位映射的可视化配置对话框（格子矩阵：编辑点位/交换位置/恢复默认） -->
+    <!-- WindowPointForm：窗口→存图点位映射的可视化配置对话框（格子矩阵：编辑点位/拖拽换位/恢复默认） -->
     <Compile Include="Views\WindowPointForm.cs">
       <SubType>Form</SubType>
     </Compile>
@@ -227,6 +227,10 @@
     <Compile Include="Controls\OkNgBadge.cs">
       <SubType>Component</SubType>
     </Compile>
+    <!-- V2.18.21：窗口/点位矩阵的"双层格子"（固定序号槽位 + 可拖点位胶囊） -->
+    <Compile Include="Controls\WindowSlotCell.cs">
+      <SubType>Component</SubType>
+    </Compile>
     <Compile Include="Models\AppConfig.cs" />
     <Compile Include="Models\WindowData.cs" />
     <Compile Include="Services\PlcService.cs" />
@@ -235,7 +239,6 @@
     <Compile Include="Services\ScannerService.cs" />
     <Compile Include="Services\ScannerTcpService.cs" />
     <Compile Include="Services\ProductionCoordinator.cs" />
-    <Compile Include="Services\MesService.cs" />
     <!-- S7-300 / MES 中转（V2.18.0）：SN/判定/心跳按固定偏移写进 S7-300 的 DB1，MES 只读 DB1 -->
     <Compile Include="Services\S7RelayService.cs" />
     <!-- 本地数据报表（V2.18.2）：件级 + 点位级记录进 SQLite，复用 Kaleidoscope.Stores.KxSqliteStore -->

@@ -11,13 +11,13 @@ namespace IrisVision.Views
     /// 系统配置窗体：直接编辑 AppConfig（引用同一实例，保存由上层 ConfigStore 完成）。
     ///
     ///     ┌─────────────────────────────────────────────────────────────┐
-    /// │ PLC IP:  [19.87.6.1]  端口:[502] [产品型号配置…]  SN 传往:[▾]     │
-    /// │ 显示窗口: 行[4] 列[7] [√自适应]        MES 地址:[http://…]      │
+    /// │ PLC IP:  [19.87.6.1] 端口:[502] [产品型号配置…] [S7 中转配置…] │
+    /// │ 显示窗口: 行[4] 列[7] [√自适应]                                 │
     /// │ 图片保存根目录: [E:\Images]                                    │
     /// │ 目录结构: [配置目录结构...] {年月日}/{SN}/{OKNG}             │
     /// │           ↑ 下方与文件名模板行留 12px 空隙（上下一致）      │
     /// │ 文件名模板:   [{点位}]   （占位符提示见界面）              │
-    /// │ 窗口点位: [窗口/点位配置...] [√显示窗口编号] [√悬停提示] 点格改存图点位/可交换窗口位置 │
+    /// │ 窗口点位: [窗口/点位配置...] [√显示窗口编号] [√悬停提示] 拖点位胶囊换格/右键禁用 │
     /// │ OK/NG显示: [√标题栏高亮] [√窗口徽标]                        │
     /// │ 相机列表: ┌────┬────────┬────┬──────────┬────────────────────────┐ │
     /// │            │相机ID│ 相机IP│端口│ 取图方式  │ FTP上传目录            │ │
@@ -51,13 +51,10 @@ namespace IrisVision.Views
     /// 返回后把当前目录结构刷进该按钮的 ToolTip（原常驻预览标签 lblDirPreview 已删，
     /// 界面说明统一用悬停气泡，见 SettingsForm.Designer.cs 的 tip）。
     /// "窗口/点位配置..."按钮打开 WindowPointForm，可视化设置每个窗口的存图点位
-    /// （默认点位=窗口编号，可自定义、可交换窗口位置，见 DisplayConfig.WindowStationMap）。
-    /// V2.15.19 曾在设置页摆"SN 传往"下拉与"MES 地址"框，V2.15.20 起删除（SN 去向
-    /// 改纯配置变量控制），**V2.17.3 恢复**（现场"PLC 需要扫码信息"，而 sn 段无界面入口 →
-    /// 每台现场机器都得手改 appconfig.json，漏改一台就漏一台）：cmbSnTarget 放 PLC 区行尾
-    /// （SN 去向二选一：写 PLC 的 40013~40024 / 上传 MES），txtMesUrl 放显示窗口行尾
-    /// （MES 接收地址）；选【MES 上传】时地址框才可编辑，选【PLC 寄存器】自动置灰（二者互斥）。
-    /// 保存后由上层写盘并热生效（ApplyRuntimeConfig 重建协调器与 MES 服务，无需重启）。
+    /// （默认点位=窗口编号，可自定义、可拖拽换位，见 DisplayConfig.WindowStationMap）。
+    /// V2.15.19 曾在设置页摆"SN 传往"下拉与"MES 地址"框（V2.15.20 删过、V2.17.3 恢复）；
+    /// **V2.18.22 起彻底删除**：现场 SN 实际只走 S7-300 中转，写汇川 SN 区 / 直传 MES 两条路
+    /// 从未启用，连底层 sn 配置段与 MesService 一并移除（详见 CHANGELOG V2.18.22）。
     /// </summary>
     public partial class SettingsForm : Form
     {
@@ -123,13 +120,6 @@ namespace IrisVision.Views
             // PLC 基础参数
             txtPlcIp.Text = _cfg.Plc.IpAddress;
             nudPlcPort.Value = _cfg.Plc.Port;
-            // V2.17.3 恢复 SN 去向界面（V2.15.19 加过、V2.15.20 删除；现场"PLC 要扫码信息"，
-            // sn 段无界面入口 → 现场改 json 易漏改，故 V2.17.3 把入口放回设置页）：
-            // 下拉 = SN 去向二选一（Plc 写 PLC 的 40013~40024 / Mes 传 MES），地址框 = MES 接收 URL。
-            // 下拉索引与 target 值的映射见 SnTargetIndexToValue / SnTargetValueToIndex（禁止各写一套）。
-            cmbSnTarget.SelectedIndex = SnTargetValueToIndex(_cfg.Sn?.Target);
-            txtMesUrl.Text = _cfg.Sn?.MesUrl ?? "";
-            UpdateMesUrlEnabled();   // 联动：选【MES 上传】才允许编辑地址框
             // V2.18.0：S7 中转配置按钮的悬停提示带上当前配置摘要（一眼看到连的是哪个 IP/偏移，
             // 不用打开弹窗就能核对——现场排查"到底连的哪台 S7"最常用）。
             tip.SetToolTip(btnS7Config, S7RelayConfigForm.DescribeConfig(_cfg.S7Relay)
@@ -168,9 +158,9 @@ namespace IrisVision.Views
         /// V2.14.18 非自适窗口总数=行列乘积）：
         ///   - 窗口总数 = ResolveLayout.windowCount：自适应 = 各相机按当前型号点位表条目和；
         ///     非自适 = 手填行×列（放不下点位时自动补行），点位不够多出的格子是【空窗口】——
-        ///     主界面照样建窗占满显示区，空窗口默认无点位、可用"窗口/点位配置"的【交换位置】分配；
+        ///     主界面照样建窗占满显示区，空窗口默认无点位、可把点位胶囊拖进"窗口/点位配置"的空槽来分配；
         ///   - 【勾选自适应】行/列输入框置灰（行列由相机点位表自动算，回填只读参考值）；
-        ///   - 【V2.13 起】点位编辑（编辑/交换/恢复默认）在自适应与非自适应下【都可用】——
+        ///   - 【V2.13 起】点位编辑（编辑/拖拽换位/恢复默认）在自适应与非自适应下【都可用】——
         ///     只影响矩阵行列形状，不影响"窗口↔点位"编辑（结果存 DisplayConfig.WindowPointMaps）。
         /// 本方法在 LoadFromConfig 与 CheckedChanged 两处调用；内部的 AutoFitLayout 用 _cfg.Cameras
         /// 计算（保存前表格未提交的新增相机不参与，行列只是给用户看的参考值，不写回配置）。
@@ -197,48 +187,7 @@ namespace IrisVision.Views
             tip.SetToolTip(btnEditPoints, AutoFitPointsButtonTipText());
         }
 
-        /// <summary>
-        /// SN 去向下拉索引 ↔ 配置值 target 的映射（V2.17.3；V2.18.0 加 Off 项）。
-        /// 下拉第 0 项 = 不写汇川 PLC（默认，SN 走 S7-300 中转给 MES）、第 1 项 = 写汇川 PLC 的 SN 区
-        /// （40013~40024）、第 2 项 = 上传 MES（HTTP）。
-        /// 【为什么抽成两个方法】"下拉顺序"是界面表现（可调整），"配置值"是稳定契约
-        /// （SerialNumberTargets.Off/Plc/Mes，对应 appconfig.json 的 sn.target）。加载与保存两处
-        /// 必须用同一套映射，禁止各写一套字符串比较（漏一处=保存后去向与显示对不上）。
-        /// </summary>
-        /// <param name="target">配置里的 sn.target（可能为空/脏值）</param>
-        /// <returns>下拉索引（0=Off，1=Plc，2=Mes）；空/非法值按 Normalize 口径落到 Off</returns>
-        private static int SnTargetValueToIndex(string target)
-        {
-            string t = SerialNumberTargets.Normalize(target);
-            if (string.Equals(t, SerialNumberTargets.Plc, StringComparison.OrdinalIgnoreCase)) return 1;
-            if (string.Equals(t, SerialNumberTargets.Mes, StringComparison.OrdinalIgnoreCase)) return 2;
-            return 0;   // Off（默认：不写汇川 SN 区，SN 走 S7-300 中转）
-        }
-
-        /// <summary>
-        /// 下拉索引 → 配置值 target（SnTargetValueToIndex 的逆映射，保存时用）。
-        /// </summary>
-        /// <param name="index">下拉索引（0=Off，1=Plc，2=Mes；越界一律当 Off）</param>
-        /// <returns>规范配置值 "Off" / "Plc" / "Mes"</returns>
-        private static string SnTargetIndexToValue(int index)
-        {
-            if (index == 1) return SerialNumberTargets.Plc;
-            if (index == 2) return SerialNumberTargets.Mes;
-            return SerialNumberTargets.Off;
-        }
-        /// <summary>
-        /// SN 去向下拉与 MES 地址框的联动（V2.17.3；V2.18.0 加 Off 项）：
-        /// 只有选【上传 MES】才允许编辑 MES 地址；选【不写汇川（S7 中转）】或【写 PLC 寄存器】
-        /// 时地址框与标签置灰——三者互斥，不置灰会让人误以为"填了地址就会发"。
-        /// </summary>
-        private void UpdateMesUrlEnabled()
-        {
-            bool mes = SnTargetIndexToValue(cmbSnTarget.SelectedIndex) == SerialNumberTargets.Mes;
-            txtMesUrl.Enabled = mes;
-            lblMesUrl.Enabled = mes;
-        }
-
-        /// <summary>勾选"自适应"后弹出的提示文案：明示自适下的行为（V2.12.1 统一模型说明；V2.13 更新；V2.14.18 非自适=行列乘积；V2.15.0 国际化改方法按语言返回）。</summary>
+        /// <summary>勾选"自适应"后弹出的提示文案：明示自适下的行为（V2.12.1 统一模型说明；V2.13 更新；V2.14.18 非自适=行列乘积；V2.15.0 国际化改方法按语言返回；V2.18.21 换位改拖拽）。</summary>
         private string AutoFitDisabledHintText()
         {
             return I18n.T(
@@ -246,34 +195,36 @@ namespace IrisVision.Views
             "自适应只影响【行/列形状】，不影响【点位配置】：\r\n" +
             "· 显示窗口 行/列（勾选自适应时由系统自动计算；不勾时手填【行×列】即窗口总数，\r\n" +
             "   点位不够多出的格子是\"空窗口\"——主界面照常建窗占满显示区，可在\"窗口/点位配置\"里\r\n" +
-            "   用【交换位置】把点位分配过去）；\r\n" +
-            "· 窗口/点位配置里的【编辑点位】【交换位置】【恢复默认】两模式下都可用（结果存按型号的 WindowPointMaps）；\r\n" +
-            "  空窗口不支持【编辑点位】【禁用/启用】（选中时按钮自动置灰），只可【交换位置】。\r\n" +
+            "   按住点位胶囊拖到空窗口，把点位分配过去）；\r\n" +
+            "· 窗口/点位配置里的【编辑点位】【恢复默认】两模式下都可用（结果存按型号的 WindowPointMaps），\r\n" +
+            "  换位直接按住点位胶囊拖到另一个窗口即可（可跨相机）；\r\n" +
+            "  空窗口不支持【编辑点位】【禁用/启用】（选中时按钮自动置灰），但可以把点位拖进去。\r\n" +
             "仍可用：【禁用/启用】窗口、相机程序映射（点位→程序号）。",
             "Auto Fit enabled: the window matrix is laid out automatically by the current product model +\r\n" +
             "each camera's point table (rows/columns are auto-computed).\r\n" +
             "Auto Fit only affects the row/column shape, not point assignment:\r\n" +
             "· Display rows/columns (auto-computed when checked; otherwise manual rows×columns = total windows;\r\n" +
-            "   extra cells are \"empty windows\" — still shown to fill the display area, assign points to them\r\n" +
-            "   via Swap Position in Window/Point Config);\r\n" +
-            "· Edit Point / Swap Position / Reset Default work in both modes (stored per-model in WindowPointMaps);\r\n" +
-            "   Empty windows do NOT support Edit Point / Disable (buttons greyed out), only Swap Position.\r\n" +
+            "   extra cells are \"empty windows\" — still shown to fill the display area; drag a point pill onto\r\n" +
+            "   an empty window in Window/Point Config to assign it);\r\n" +
+            "· Edit Point / Reset Default work in both modes (stored per-model in WindowPointMaps);\r\n" +
+            "   swap points by dragging the point pill onto another window (cross-camera allowed);\r\n" +
+            "   Empty windows do NOT support Edit Point / Disable (buttons greyed out), but accept dropped points.\r\n" +
             "Still available: Disable/Enable windows, camera program mapping (point → program).");
         }
 
-        /// <summary>"窗口/点位配置..."按钮 ToolTip（V2.12.1 统一模型；V2.13 起支持手动编辑；V2.13.1 交换放开跨相机；V2.14.2 编辑点位自动互换 + 取消不生效；V2.15.0 国际化改方法按语言返回）。</summary>
+        /// <summary>"窗口/点位配置..."按钮 ToolTip（V2.12.1 统一模型；V2.13 起支持手动编辑；V2.13.1 交换放开跨相机；V2.14.2 编辑点位自动互换 + 取消不生效；V2.15.0 国际化改方法按语言返回；V2.18.21 换位改拖拽）。</summary>
         private string AutoFitPointsButtonTipText()
         {
             return I18n.T(
-            "窗口/点位配置：格子显示\"归属相机·点位号\"，矩阵跟随【型号】联动。\r\n" +
+            "窗口/点位配置：格子显示\"窗口编号 + 归属相机·点位号\"，矩阵跟随【型号】联动。\r\n" +
             "默认按\"前上相机后下相机\"铺排；可【编辑点位】（从相机点位表全部点位里选，选到被占用点位\r\n" +
-            "自动与该窗口互换）、【交换位置】（任意两窗口互换点位，含跨相机；交换的是\"窗口↔点位\"对应，\r\n" +
-            "不改相机点位/程序表）、【恢复默认】（重置该型号铺排并全部启用）、【禁用/启用】窗口、\r\n" +
+            "自动与该窗口互换）、【按住点位胶囊拖到另一个窗口即交换位置】（可跨相机；交换的是\"窗口↔点位\"\r\n" +
+            "对应，不改相机点位/程序表）、【恢复默认】（重置该型号铺排并全部启用）、【禁用/启用】窗口、\r\n" +
             "并配置【相机程序映射】（相机+型号 → 点位 → 相机程序号）。改动点【确定】才写回，点【取消】不生效。",
-            "Window/Point Config: each cell shows \"camera·point number\", the matrix follows the selected model.\r\n" +
+            "Window/Point Config: each cell shows \"window number + camera·point number\"; the matrix follows the model.\r\n" +
             "Default layout: up camera first, then down camera. You can Edit Point (pick from all points of the\r\n" +
-            "model's camera tables; picking an occupied point auto-swaps with that window), Swap Position\r\n" +
-            "(swap two windows' points, including cross-camera; swaps the window↔point mapping, does NOT change\r\n" +
+            "model's camera tables; picking an occupied point auto-swaps with that window), drag the point pill\r\n" +
+            "onto another window to swap (cross-camera OK; swaps the window↔point mapping, does NOT change\r\n" +
             "camera point/program tables), Reset Default (reset this model's layout and enable all windows),\r\n" +
             "Disable/Enable windows, and configure Camera Program Mapping (camera+model → point → program).\r\n" +
             "Changes apply on OK; Cancel keeps the old values.");
@@ -588,10 +539,6 @@ namespace IrisVision.Views
                     tip.Show(AutoFitDisabledHintText(), chkAutoFit, 150, 28, 9000);
             };
 
-            // V2.17.3：SN 去向下拉 → MES 地址框联动。选【MES 上传】才允许编辑地址，
-            // 选【PLC 寄存器】/【不写汇川】时置灰（地址填了也不会生效，三者互斥——避免现场误解）。
-            cmbSnTarget.SelectedIndexChanged += (s, e) => UpdateMesUrlEnabled();
-
             // V2.18.0：S7-300 / MES 中转配置按钮 → 打开配置弹窗（直接编辑 _cfg.S7Relay 引用，
             // 确定才写回；保存由设置窗体底部【保存】统一写盘，取消关窗不落盘）。
             btnS7Config.Click += (s, e) =>
@@ -672,7 +619,7 @@ namespace IrisVision.Views
             };
             // 打开"窗口/点位与相机程序配置"对话框（V1.12.25 起同页混排两个映射）：
             // ① 窗口↔相机点位（格子矩阵，V2.12.1 统一模型：点位由相机点位表唯一决定，
-            //    编辑点位/交换位置/恢复默认锁定；矩阵跟随对话框内"型号"下拉联动刷新）；
+            //    编辑点位/拖拽换位/恢复默认锁定；矩阵跟随对话框内"型号"下拉联动刷新）；
             // ② 点位→相机程序号（每台相机各自一张表，触发时按点位切相机程序）。
             // 注意：行列数取【界面 nud 上的最新值】（用户可能刚改了行/列还没保存），
             // 而不是 _cfg.Display.Rows/Columns（那是上次已保存的旧值）——保证格子矩阵
@@ -779,20 +726,7 @@ namespace IrisVision.Views
             lblPlcIp.Text = I18n.T("PLC IP:", "PLC IP:");
             lblPlcPort.Text = I18n.T("端口:", "Port:");
             btnModelConfig.Text = I18n.T("产品型号配置…", "Model Config…");
-            // V2.17.3：SN 去向下拉 + MES 地址标签/输入框（含下拉项文案）。
-            // ⚠️ 改 ComboBox 的 Items 会把 SelectedIndex 重置为 -1——必须先记住索引、
-            //    改完再恢复，否则切语言会把用户刚选的去向清掉（现场表现为"保存后去向变回默认"）。
-            lblSnTarget.Text = I18n.T("SN 传往:", "SN Route:");
-            lblMesUrl.Text = I18n.T("MES 地址:", "MES URL:");
             btnS7Config.Text = I18n.T("S7 中转配置…", "S7 Relay…");
-            int keepIdx = cmbSnTarget.SelectedIndex;
-            cmbSnTarget.Items.Clear();
-            // V2.18.0：第 0 项=不写汇川（默认，SN 走 S7-300 中转给 MES）、第 1 项=写 PLC 寄存器、第 2 项=上传 MES
-            cmbSnTarget.Items.Add(I18n.T("不写汇川（S7 中转）", "None (via S7 relay)"));
-            cmbSnTarget.Items.Add(I18n.T("写 PLC 寄存器", "PLC registers"));
-            cmbSnTarget.Items.Add(I18n.T("上传 MES", "Upload to MES"));
-            cmbSnTarget.SelectedIndex = keepIdx >= 0 ? keepIdx : 0;   // -1（尚未加载）时兜底选第 0 项（Off）
-            UpdateMesUrlEnabled();
             lblRows.Text = I18n.T("显示窗口行:", "Display Rows:");
             lblCols.Text = I18n.T("列:", "Columns:");
             lblDir.Text = I18n.T("图片保存根目录:", "Image Root Dir:");
@@ -885,8 +819,8 @@ namespace IrisVision.Views
                 "鼠标放到主界面任一显示窗口内停留片刻，是否弹出【双击放大/还原】气泡提示。\r\n默认勾选（方便新手操作员发现双击功能）；现场嫌气泡挡画面可取消勾选，保存后即时生效。",
                 "Show the \"double-click to zoom\" bubble when hovering over a display window.\r\nOn by default; uncheck if the bubble blocks the view. Takes effect immediately after Save."));
             tip.SetToolTip(chkAutoFit, I18n.T(
-                "勾选【自适应】后主界面窗口矩阵【不再手动指定行列】，而是按当前产品型号 + 各相机\r\n\"点位→程序号\"表自动铺排（窗口总数=各相机点位和、前上相机后下相机）。\r\n\r\n【自适应只影响行/列形状，不影响点位配置】\r\n· 显示窗口 行/列 输入框（勾选时行列由系统自动算，不勾时可手填排列宽度）；\r\n· 窗口/点位配置里的【编辑点位】【交换位置】【恢复默认】两模式下都可编辑；\r\n仍可用：【禁用/启用】窗口、相机程序映射（点位→程序号）。",
-                "Auto Fit: the window matrix is no longer sized manually — rows/columns are computed from\r\nthe current model + each camera's point→program table (total = sum of camera points,\r\nup camera first then down camera).\r\n\r\nAuto Fit only affects the row/column shape, not point assignment:\r\n· Rows/columns inputs are auto-computed while checked;\r\n· Edit Point / Swap Position / Reset Default stay available in both modes;\r\nStill available: Disable/Enable windows, camera program mapping."));
+                "勾选【自适应】后主界面窗口矩阵【不再手动指定行列】，而是按当前产品型号 + 各相机\r\n\"点位→程序号\"表自动铺排（窗口总数=各相机点位和、前上相机后下相机）。\r\n\r\n【自适应只影响行/列形状，不影响点位配置】\r\n· 显示窗口 行/列 输入框（勾选时行列由系统自动算，不勾时可手填排列宽度）；\r\n· 窗口/点位配置里的【编辑点位】【恢复默认】两模式下都可编辑，换位直接拖拽点位胶囊；\r\n仍可用：【禁用/启用】窗口、相机程序映射（点位→程序号）。",
+                "Auto Fit: the window matrix is no longer sized manually — rows/columns are computed from\r\nthe current model + each camera's point→program table (total = sum of camera points,\r\nup camera first then down camera).\r\n\r\nAuto Fit only affects the row/column shape, not point assignment:\r\n· Rows/columns inputs are auto-computed while checked;\r\n· Edit Point / Reset Default stay available in both modes; swap points by dragging the pill;\r\nStill available: Disable/Enable windows, camera program mapping."));
             tip.SetToolTip(btnDelCam, I18n.T(
                 "删除选中的相机行；未选中时先点选要删的行。",
                 "Delete the selected camera row; select a row first if none is selected."));
@@ -962,13 +896,6 @@ namespace IrisVision.Views
 
             _cfg.Plc.IpAddress = txtPlcIp.Text.Trim();
             _cfg.Plc.Port = (int)nudPlcPort.Value;
-            // V2.17.3 恢复 SN 去向的界面保存（V2.15.19 加过、V2.15.20 删掉改纯配置变量）：
-            // 下拉 → sn.target（Plc/Mes 二选一），地址框 → sn.mesUrl。
-            // 写盘与热生效由上层（MainForm.OpenSettings → ApplyRuntimeConfig）统一处理：
-            // 热更会重建协调器与 MES 服务，故改完保存即生效、无需重启软件。
-            if (_cfg.Sn == null) _cfg.Sn = new SnRouteConfig();
-            _cfg.Sn.Target = SnTargetIndexToValue(cmbSnTarget.SelectedIndex);
-            _cfg.Sn.MesUrl = txtMesUrl.Text.Trim();
             // 固定产品型号（V2.7 协议）：保存后每次扫码上位机把型号写入 PLC 40007~40011；
             // V2.8：型号同时决定"点位→相机程序号"查哪张表。
             // V2.14.24：设置页已删"产品型号"下拉，_currentModel = 打开时主界面标题栏选中值（或

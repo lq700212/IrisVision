@@ -66,15 +66,6 @@ namespace IrisVision.Services
         private readonly ImageStore _imageStore;
         private readonly List<bool> _windowEnabled;         // 窗口→是否启用（V1.12.28）
         private readonly string _productModel;              // 固定产品型号（V2.7，每次扫码写入 PLC）
-        /// <summary>SN 去向配置（V2.15.19，V2.17.3 起默认 "Plc"，sn 段）：Target 决定扫码 SN 写 PLC
-        /// 寄存器区（40013~40024，默认）还是经 MesService 后台 HTTP 上传 MES
-        /// （判定走 SerialNumberTargets，见 DeliverSerialNumber）；
-        /// MesUrl/MesTimeoutMs 由 MesService 自己读取。可为 null（未传时按 Target=Plc 兜底）。</summary>
-        private readonly SnRouteConfig _snRoute;
-        /// <summary>MES 上传服务（V2.15.19）：target 为 Mes 时 SN 经它后台 HTTP 上传；
-        /// 归 MainForm 所有（BuildServices 创建/释放），协调器只调用不 Dispose。可为 null（未传时
-        /// Mes 目标等于丢了上传通路，DeliverSerialNumber 已做空判防御，不影响 PLC 流程）。</summary>
-        private readonly MesService _mes;
         /// <summary>S7-300 / MES 中转服务（V2.18.0）：本件 SN 与判定写进 S7-300 的 DB1，MES 只读 DB1。
         /// 归 MainForm 所有（BuildServices 创建/释放），协调器只调用不 Dispose。可为 null（未启用/未传时
         /// 等于没有 S7 中转通路，不影响汇川 PLC 的扫码/相机流程）。</summary>
@@ -307,8 +298,6 @@ namespace IrisVision.Services
                                      string productModel,
                                      List<ModelWindowPointMap> windowPointMaps,
                                      int windowCount,
-                                     SnRouteConfig snRoute = null,
-                                     MesService mes = null,
                                      S7RelayService s7 = null,
                                      ReportService report = null)
         {
@@ -318,11 +307,6 @@ namespace IrisVision.Services
             _imageStore = imageStore;
             _windowEnabled = windowEnabled;
             _productModel = productModel ?? "";
-            // V2.15.19：SN 去向（Mes=默认传 MES / Plc=写寄存器）与 MES 上传服务。两者都可空：
-            // snRoute 空按默认 "Off" 兜底（DeliverSerialNumber 内 Normalize 归一，V2.18.0 起默认不写汇川）；
-            // mes 空只丢 MES 上传通路，不影响 PLC 流程（MainForm.BuildServices 正常都传）。
-            _snRoute = snRoute;
-            _mes = mes;
             // V2.18.0：S7-300 中转服务（SN/判定写 DB1 给 MES 读）。可空——未启用时传 null，
             // 协调器只是少了 S7 那条上报通路，汇川扫码/相机/握手流程完全不受影响。
             _s7 = s7;
@@ -650,34 +634,24 @@ namespace IrisVision.Services
         }
 
         /// <summary>
-        /// 扫码 SN 去向分流（V2.15.19；V2.18.0 起默认 "Off" + 新增 S7-300 中转）：
-        /// 本协调器内所有"把 SN 交给外部"的动作【唯一收口】，按 sn.target 路由到汇川 PLC，
-        /// 同时【无条件】把 SN 交给 S7-300 中转（MES 走 S7 这条路，与 sn.target 无关）——
-        ///   - "Off"（【V2.18.0 起默认】）：不写汇川 PLC 的 SN 寄存器区（协议 40013~40024），
-        ///     也不上传 MES；汇川 SN 区保持不动（既不写值也不清零）。
-        ///     现场 SN 改由 S7-300 中转交给 MES（见 S7RelayService），用户明确要求去掉写汇川 SN 的逻辑；
-        ///   - "Plc"：写汇川 PLC SN 寄存器区（协议 40013~40024，既有流程，含传 "" 整区清 0），
-        ///     不上传 MES。写 PLC 的代码保留，需要时改配置即可恢复；
-        ///   - "Mes"：不写汇川 SN 区（保持全 0），SN 经 MesService 后台 HTTP 上传。
-        /// 【S7-300 中转（V2.18.0）】无论 sn.target 是什么，都调 _s7.SetSerialNumber(serial) 更新缓存，
-        /// 由 S7RelayService 的后台线程按周期写 DB1——这条路是"MES 读 SN"的正式通路。
-        /// 传 "" 时同样更新（写空 S7 String），防上一件条码残留被 MES 误读。
-        /// 配置无界面入口，只改 appconfig.json 的 sn.target（见 SnRouteConfig 与 docs/MES对接说明.md）。
-        /// 【时序红线】PLC 目标的写入是同步的——调用点保证在 WriteScanResult(1) 之前完成，
-        /// "SN 先于结果落地"（PLC 读到 40004=1 时 SN 区必已就绪）；MES 上传是后台异步的，
-        /// S7 中转只是更新缓存（微秒级），绝不阻塞扫码通道（S7 慢/断网都不影响 PLC 握手节拍）。
-        /// 【结果握手不受影响】无论 target 是什么，扫码结果 40004 的 1/2 写入与补录覆盖流程
-        /// 完全不变——SN 去向只路由 SN 本身，不碰 PLC 握手协议。
+        /// 扫码 SN 交付（V2.15.19 引入三分流，V2.18.22 收敛为单一通路）：
+        /// 本协调器内所有"把 SN 交给外部"的动作【唯一收口】，现在只做两件事：
+        ///   ① 交 S7-300 中转（MES 拿 SN 的正式通路，见 S7RelayService）；
+        ///   ② 交本地数据报表补充本件 SN（V2.18.2）。
+        /// 【历史与删除缘由】V2.15.19~V2.18.21 曾按 sn.target 三选一路由（写汇川 40013 区 / 上传 MES /
+        /// 都不做）。现场 SN 实际只走 S7-300 中转，另两条路从未启用；V2.18.22 按用户要求（"当前项目
+        /// 根本用不上"）彻底删除：MesService、SnRouteConfig、SerialNumberTargets、写汇川 SN 的
+        /// PlcService.WriteSerialNumber 及配置项 plc.scanSerialNumberAddress/Len 全部移除。
+        /// 若将来现场又要求汇川 PLC 直接读 SN，需按 docs/IrisVision.md §5.5 的协议重新实现写入。
+        /// 【时序红线】S7 中转只是更新内存缓存（微秒级），绝不阻塞扫码通道；调用点在 WriteScanResult(1)
+        /// 之前完成，保证"MES 先拿到 SN、再拿到扫码结果"的先后关系不受影响。
+        /// 【结果握手不受影响】扫码结果 40004 的 1/2 写入与人工补录覆盖流程完全不变。
         /// </summary>
-        /// <param name="serial">本件 SN；传 "" 表示"本件无有效 SN"——Plc 目标下清汇川 SN 区防旧件残留，
-        /// MES 侧没有"空 SN"上报的概念不会发送，S7 中转则写空 S7 String 防残留。</param>
+        /// <param name="serial">本件 SN；传 "" 表示"本件无有效 SN"——S7 写空 String 防上一件条码残留被 MES 误读。</param>
         private void DeliverSerialNumber(string serial)
         {
-            // 配置为空按 "Off" 兜底（Normalize 同时把非法脏值归一到规范值，json 手改不崩流程）
-            string target = Models.SerialNumberTargets.Normalize(_snRoute?.Target);
-
-            // S7-300 中转（V2.18.0）：无条件更新缓存，后台线程按周期写 DB1 → MES 读。
-            // 放在最前面：这是"MES 拿到 SN"的正式通路，与 sn.target 解耦（现场口径已改）。
+            // S7-300 中转（V2.18.0）：更新缓存，后台线程按周期写 DB1 → MES 读。
+            // 这是"MES 拿到 SN"的正式通路（现场唯一通路），空 SN 也照传（写空 String 清残留）。
             try { _s7?.SetSerialNumber(serial); }
             catch (Exception ex) { LogHelper.Warn("S7 中转更新 SN 失败（不影响汇川流程）：" + ex.Message); }
 
@@ -687,20 +661,6 @@ namespace IrisVision.Services
             {
                 try { _report?.SetSerial(serial); }
                 catch (Exception ex) { LogHelper.Warn("本地报表记录 SN 失败（不影响生产流程）：" + ex.Message); }
-            }
-
-            // 汇川 PLC 侧：仅 target=Plc 才写 SN 区（V2.18.0 起默认 Off=不写，
-            // serial="" 时整区清 0 是 Plc 目标下的既有语义）；Mes/Off 跳过。
-            if (Models.SerialNumberTargets.WritesPlc(target))
-                _plc.WriteSerialNumber(serial);
-
-            // MES 侧：Mes 且拿到有效 SN 才上传（空 SN 只属于 PLC 清区语义）
-            if (Models.SerialNumberTargets.SendsMes(target) && !string.IsNullOrEmpty(serial))
-            {
-                if (_mes != null)
-                    _mes.SendSerialAsync(serial, _productModel);
-                else
-                    LogHelper.Warn($"sn.target={target} 但 MES 服务未创建，SN 未上传：{serial}");
             }
         }
 
@@ -716,11 +676,8 @@ namespace IrisVision.Services
                 if (_serialReceived)
                 {
                     _plc.WriteProductModel(_productModel);
-                    // V2.15.17：本件 SN 写进 PLC 的 SN 区（协议 40013 起），与型号同一套设定——
-                    // 无独立握手信号，PLC 在读到 40004=1 后读 SN 区即得本件序列号。
-                    // V2.15.19：改走 DeliverSerialNumber 分流——target=Plc 照写本区（顺序保证
-                    // "SN 先于结果落地"），target=Mes 不写本区、SN 改走 MES 上传（后台异步）。
-                    // 顺序保证"SN 先于结果落地"，PLC 读到结果≠0 时 SN 区必已就绪。
+                    // V2.18.22：SN 只交给 S7-300 中转（MES 从 DB1 读），汇川 PLC 不再有 SN 区。
+                    // DeliverSerialNumber 内部只更新 S7 缓存 + 本地报表，微秒级不阻塞扫码通道。
                     // 【V2.18.5 顺序红线】先 BeginS7Piece（重置本批 _resultReady/_result）再
                     // DeliverSerialNumber（改 _serial）——反过来的话，后台写线程可能在两者之间
                     // 读到"新 SN + 上一批旧判定（_resultReady 仍为 true）"，把错配数据发给 MES。

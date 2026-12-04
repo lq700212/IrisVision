@@ -1,5 +1,118 @@
 # 版本改动记录
 
+## V2.18.22（2026-12-04）删除「SN 传往」与 MES 直传：SN 只走 S7-300 中转
+
+> **背景**：用户要求删掉【设置】→【系统配置】里的「SN 传往」下拉与「MES 地址」输入框："这两处控件删掉吧，
+> 没有保留的意义了，当前这个项目根本也用不上"。追问后明确选择**一起删干净**——不只删界面，连底层
+> "SN 传往 PLC / 传 MES"的能力、配置段、服务与寄存器写入代码全部移除，代码里不再保留这套概念。
+
+### 改动范围（删除项）
+
+- **界面（`Views/SettingsForm.cs` / `.Designer.cs`）**：删除 PLC 区行尾「SN 传往」下拉（`cmbSnTarget`）、
+  显示窗口行尾「MES 地址」框（`txtMesUrl`）及其标签，共 4 个控件；同步删除加载/保存/双语/ToolTip/
+  "仅上传 MES 时可编辑"联动代码；ASCII 布局图去 SN 行。
+- **配置模型（`Models/AppConfig.cs`）**：删除顶层 `Sn` 属性、`SnRouteConfig` 类、`SerialNumberTargets`
+  常量类，以及 `PlcConfig.ScanSerialNumberAddress` / `ScanSerialNumberLen`（40013 SN 区配置）。
+- **服务（`Services/`）**：
+  - 删除 `MesService.cs`（HTTP POST `{sn,model,time}` 直传 MES），`IrisVision.csproj` 同步移除 `<Compile>`；
+  - `ProductionCoordinator`：删除 `_snRoute` / `_mes` 字段、构造参数与分流逻辑；`DeliverSerialNumber`
+    收敛为只做两件事——`S7RelayService.SetSerialNumber`（S7 缓存，后台写 DB1）+ `ReportService.SetSerial`
+    （本地报表补 SN），**不再写汇川任何寄存器**；
+  - `PlcService`：删除 `_currentSerial` 缓存、`WriteSerialNumber`、建站回写 SN、上电清 SN 区；
+    `EnsureConnected` 现在只复位结果寄存器 + 回写当前型号；
+  - `MainForm`：删除 `_mes` 字段、`new MesService(...)`、两处构造传参与两处 Dispose。
+- **配置加载（`Utils/ConfigStore.cs`）**：删除 `sn` 段兜底逻辑；旧 `appconfig.json` 里残留的 `sn` 段
+  由 Newtonsoft 直接忽略（不迁移、不报错、不写汇川）。
+- **协议与文档**：汇川寄存器表只到 `40012`，`40013~40024` 的"扫码 SN 序列号区"整段删除；
+  SN 唯一去向 = S7-300 的 DB1（`s7Relay` 段）。`docs/MES对接说明.md` 加"已作废（V2.18.22）"横幅，
+  仅作历史存档；`docs/上位机PLC通信接口定义文档.md`、`README.md`、`docs/IrisVision.md` 与两份培训手册
+  同步改为"SN 只走 S7 中转"口径。
+
+### 为什么这么改
+
+- 现场 MES 只支持西门子驱动，SN 从一开始就得经 S7-300 中转；直传 MES 需要一个**不存在的** MES HTTP
+  接口，写汇川 SN 区也与现场 PLC 点表对不上——两条通路都是"备而不用"的历史包袱，
+  留着只会让配置页多两个让人误配的控件（V2.17.3 就曾因它们默认值配错导致"SN 哪儿也没去"）。
+- 删干净而不是隐藏：隐藏仍要维护配置模型/服务/测试，且旧 `sn` 段会继续误导现场排查；
+  彻底删除后"SN 去哪"只有一个答案，排查链路最短。
+
+### 验证与测试沉淀
+
+- MSBuild Debug 构建零 error。
+- **回归用例（1027 条）全 PASS**：
+  - 删除原 ⑨ / ⑳ 组（SerialNumberTargets 判定、MES 报文）与 ⑰ 组两条 SN 写入用例；
+  - ③ 组新增防回退断言：配置 JSON 不含 `sn` 段、`AppConfig` 不再有 `Sn` 属性；
+  - ⑰ 组 `DeliverSerialNumber` 改为"只更新 S7 缓存 + 报表，**不写 PLC 任何寄存器**"锚点。
+- **UI 探针（173 条）全 PASS**：原 `TestSettingsSnRoute` 替换为 `TestSettingsS7Page`
+  （断言设置页已无 `cmbSnTarget`/`txtMesUrl`、S7 中转弹窗参数预载、下拉观感三锚点迁到
+  `S7RelayConfigForm.cmbResultMode`）；进程冒烟两轮通过（建站/上电初始化日志关键字）。
+- **文档同步**：`AGENTS.md`（PLC 协议段、`PlcConfig` 字段、AppConfig 导航）、`README.md`、
+  `docs/IrisVision.md`（§5.5 寄存器表/时序/示例，保留第八部分历史版本记录）、
+  `docs/上位机PLC通信接口定义文档.md`、`docs/光阑视界客户技术手册.md`、`docs/光阑视界内部手册.md`。
+  第八部分（版本演进）与 `CHANGELOG` 的旧版本记录**保持原样**，作为历史留痕。
+
+## V2.18.21（2026-12-04）窗口点位配置改「拖拽换位」：删交换按钮 + 双层灵动格子 + 提示两行化
+
+> **背景**：用户要求去掉 `WindowPointForm` 底部的【交换位置】按钮——"点两格交换"要多点一次、还要记住
+> 先点哪个，现场操作员容易懵；改为**鼠标按住点位胶囊直接拖到目标格松手**，并要求整体观感"有灵动感、
+> 有创意、简洁易学"。同时明确一条设计边界：**窗口序号永不交换**（序号是槽位属性），只有点位换格。
+
+### 改动范围（`IrisVision` 宿主；库不变，仍 V1.6.2）
+
+- **新增 `Controls/WindowSlotCell.cs`（双层格子自绘控件）**
+  - 底层槽位 = 左上角固定「窗口 N」徽标（永不参与交换）；上层 = 中央可拖点位胶囊
+    「相机·点位N」+ ≡ 抓手；空窗口画虚线槽 + 「拖入点位」提示；禁用窗口灰底 + 灰胶囊。
+  - 三种模式 `WindowSlotMode{Point,Empty,Disabled}`、四种高亮
+    `WindowSlotEmphasis{None,Selected,DropTarget,SwapDone}`，状态统一走 `ApplyState`。
+  - 动效：悬停胶囊轻微上浮 + 投影、拖拽目标格呼吸边框、交换完成绿色呼吸脉冲（80ms 一跳 ≈1.6s 熄灭）。
+  - 绘制与 Region 用**同一尺寸、同一半径**的圆角路径；只 Dispose 自己 new 的字体副本，绝不碰 `Control.Font`。
+- **`Views/WindowPointForm.cs`（核心改写）**
+  - 删除 `btnSwap`、`_swapping`、`_swapA` 与"点两格交换"整套逻辑；新增拖拽状态机：
+    `MouseDown` 记录起点 → 超 4px 阈值进入拖拽（建顶层 ghost `Panel`、`Capture` 鼠标）→
+    `MouseMove` 高亮目标格 → `MouseUp` 落点即 `SwapCells(a,b)`（含禁用状态跟随点位迁移）。
+  - 取消路径：Esc、松手在空白处/同一格、空↔空 → 一律不交换，并置 `_suppressNextClick` 吞掉随后单击。
+  - 未超阈值松手 = 单击选中（保留【编辑点位】【禁用/启用】定位语义）；右键禁用照旧。
+  - `HighlightFor`/`ApplyCellHighlight`/`ApplyCellBorderOnly` 删除，改为 `EmphasisFor` + `RefreshCells`
+    （优先级：交换完成绿 > 拖拽目标蓝 > 普通选中黄；禁用格灰底只加粗边框）。
+  - `FlashSwap` 由一次性 1600ms 闪烁改为 80ms 呼吸脉冲（`_pulsePhase` 驱动，20 跳后熄灭）。
+  - `_cells` 类型 `KxPillButton[,]` → `WindowSlotCell[,]`；`BuildMatrix` 挂鼠标事件、不再订阅 Click。
+  - 提示文案两层：`lblHint` 常驻只留两行核心操作；完整 7 条规则移到 `HintDetailText()` 作悬停 ToolTip
+    （`ScanFailForm` 同款"先看两行、要细节悬停"思路，降低现场学习成本）。
+  - 顺带修既有布局 bug（V2.18.18 引入）：纯绝对定位窗补自动标题栏时，库只把 `Top<32` 的 `lblHint`
+    下移、矩阵不动 → 提示第二行被 `pnlMatrix` 压住（截图上完全不可见）。新增
+    `MakeRoomForAutoHeader()`（客户区 +32、全部 `Dock=None` 控件 +32，借鉴 `DirTreeEditForm`），
+    并在 `InitializeComponent()` 后立即调用；`ApplyHintHeightForLanguage` 的布局基准常量同步 +32，
+    且中英文统一走"实测文本高度（下限 42px）"，高 DPI 下也不再截断。
+- **`Views/WindowPointForm.Designer.cs`**：删除 `btnSwap` 声明/初始化/`Controls.Add`；底部按钮重排为
+  编辑点位(20) / 恢复默认(130) / 禁用启用(240) / 确定(540) / 取消(640)；头注释 ASCII 图与
+  `lblHint.Text` 同步为拖拽口径。
+- **`Views/SettingsForm.cs`**：设置页所有旧"交换位置"提示文案（自适应提示、点位按钮 ToolTip、
+  行列 ToolTip、注释）统一改为"拖拽换位"口径，避免入口文案与配置窗内实际操作不符。
+- **`Utils/UiRound.cs`**：新增 `RoundPath(Rectangle)` / `RoundStrokePath(Rectangle)` /
+  `RoundRegion(Rectangle)` 三个转发方法，宿主不直连库。
+  **实测坑**：库 `KxRoundPath.InnerPath(Rectangle)` 只按宽高从 (0,0) 建路径、**忽略 rect.X/Y**，
+  直接拿来裁非零坐标控件会整块偏移（截图：徽标/胶囊画到别处）。库给另一项目复用、不宜改行为 →
+  在 `UiRound.RoundPath` 内做平移补偿，新增 `RoundStrokePath(Rectangle,...)` 重载，
+  **禁止各调用方自己补偏移**。
+
+### 为什么这么改
+
+- 拖拽 = "所见即所拖"：按住点位、看到 ghost 跟随、目标格亮蓝、松手即换，比"先点按钮、再点两格"少一步、
+  且不需要记住起点；单击/右键/编辑点位等既有操作全部保留，老用户零迁移成本。
+- 窗口序号是槽位属性（存图目录、PLC 通道、禁用标志都按窗口序号对齐），**只换点位不换序号**才不会
+  把"窗口 N"的语义搅乱——因此做成"固定槽位 + 浮动胶囊"两层，视觉上直接表达"什么能动、什么不能动"。
+- 交换仍只走 `SwapCells`：禁用状态跟随点位迁移（V2.14.20）等既有语义零改动，不会出现"两条交换路径两套规则"。
+
+### 验证与测试沉淀
+
+- 构建 Debug 零 error；四态截图（默认/选中/拖拽目标/交换完成）与深色主题截图目检通过：
+  徽标、胶囊、抓手、空槽虚框、ghost 位置均正常，提示两行完整无遮挡。
+- **UiProbe `TestWindowEditing` 扩充**：拖拽端到端（MouseDown→超阈值→拖到目标→MouseUp 即互换）、
+  Esc 取消（点位零改动 + 吞单击）、未拖动松手=单击选中、空窗口拖入（点位搬入/原窗变空）、
+  以及布局回归锁（提示标签 Top≥32 / 不与矩阵重叠 / PreferredHeight≤Height / 间距≥4 / ToolTip 更详细）
+  + 删除锚点（`btnSwap`/`_swapping`/`_swapA` 不存在、`_cells` 元素是 `WindowSlotCell`）。
+- 全量 `run-all.ps1`：构建 OK + 回归用例 **1095/1095** + UI 交互回归 **183/183** + 两轮进程冒烟，全部通过。
+
 ## V2.18.20（2026-12-04）修复【软件调试】弹窗崩溃：KxPillButton 误释放父容器字体
 
 > **背景**：用户点击【设置】→【软件调试】时弹出 WinForms 未处理异常框（标题「光阑视界」，

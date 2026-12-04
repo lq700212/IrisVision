@@ -111,19 +111,6 @@ namespace IrisVision.Models
         public string Theme { get; set; } = "Light";
 
         /// <summary>
-        /// 扫码 SN 序列号去向配置（V2.15.19，V2.17.3 起二选一默认 Plc，JSON 段 `sn`，见 SnRouteConfig）。
-        /// 【为什么独立成顶层段而不放进 PlcConfig】SN 去向（上传 MES / 写 PLC 寄存器）
-        /// 是"扫码数据流到哪去"的业务路由决策，不是 PLC 通讯参数——放进 PlcConfig 会把
-        /// "PLC 连接/寄存器地址"与"SN 路由"两个不相关的关注点搅在一起；独立成段后，
-        /// MES 对接地址/超时与路由目标在一处配齐，客户 MES 方案调整时只动这一段。
-        /// 【V2.15.20】本段无设置页界面，只通过配置变量（appconfig.json 的 sn 段）控制，
-        /// 对接要点见 docs/MES对接说明.md。
-        /// 【V2.18.0 起默认 Target=Off】现场改为"SN 经 S7-300 中转给 MES"（见 S7RelayConfig），
-        /// 不再往汇川 PLC 的 SN 区写（用户明确要求去掉该逻辑）；写 PLC 的代码保留、改配置即可恢复。
-        /// </summary>
-        public SnRouteConfig Sn { get; set; } = new SnRouteConfig();
-
-        /// <summary>
         /// S7-300 / MES 中转配置（V2.18.0，JSON 段 `s7Relay`，见 S7RelayConfig）。
         /// 现场主控 PLC 是汇川、客户 MES 只支持西门子驱动，故增加一台 S7-300 做协议中转：
         /// 上位机按固定偏移把 SN/判定/心跳写进 S7-300 的 DB1，MES 只读 DB1（点表不改）。
@@ -490,7 +477,7 @@ namespace IrisVision.Models
     /// - ModelName：产品型号名（与 AppConfig.ProductModel/ProductModels 对应，如 "U171"）；
     /// - Points：窗口→(相机,点位) 映射（长度 = 该型号窗口总数 = 各相机点位表条目和）。
     /// 默认铺排 = "前上相机后下相机、各相机点位表顺序"（DefaultWindowPointMap）；
-    /// 手动编辑点位/交换位置后此表偏离默认；恢复默认=重置为默认铺排。
+    /// 手动编辑点位/拖拽换位后此表偏离默认；恢复默认=重置为默认铺排。
     /// </summary>
     public class ModelWindowPointMap
     {
@@ -551,26 +538,10 @@ namespace IrisVision.Models
         /// 配置=索引 8（协议 40008）——40007 已让给型号序号，型号字符串整体后移一位从 40008 起写。</summary>
         public ushort ProductModelAddress { get; set; } = 8;
 
-        /// <summary>产品型号寄存器数（V2.14.13，每个寄存器 2 字符，默认 5 个=10 字符；超 10 字符按文档
-        /// 从索引 13（协议 40013）扩展地址后调整本值，40007 序号位不受影响）。</summary>
+        /// <summary>产品型号寄存器数（V2.14.13，每个寄存器 2 字符，默认 5 个=10 字符；型号超 10 字符时
+        /// 调大本值即可，40007 序号位不受影响。V2.18.22 起原本紧随其后的 SN 区已删除，型号区之后
+        /// 没有其他寄存器占用，扩展无需再顾虑重叠）。</summary>
         public int ProductModelLen { get; set; } = 5;
-
-        /// <summary>
-        /// 上位机→PLC：扫码 SN 序列号起始地址（V2.15.17，协议 40013）。
-        /// 【为什么是 40013】产品型号字符串默认占 40008~40012（5 寄存器=10 字符），SN 区紧随其后
-        /// 从 40013 起连续排布，与既有"地址向后扩展"的布局原则一致；若手改过 ProductModelAddress/
-        /// ProductModelLen，请同步把本地址挪到型号区之后、避免两区重叠。
-        /// 编码方式与产品型号字符串完全一致：每寄存器存 2 个 ASCII 字符（高字节在前）、不足补 0x00、
-        /// PLC 以 0x00 作字符串结束符。无独立握手信号——PLC 在扫码结果 40004 读到 1 时读本区即得本件 SN。
-        /// </summary>
-        public ushort ScanSerialNumberAddress { get; set; } = 13;
-
-        /// <summary>
-        /// 扫码 SN 序列号寄存器数（V2.15.17，每个寄存器 2 字符，默认 12 个 = 最多 24 字符）。
-        /// SN 长度不固定且通常比型号长，故单独可配：现场条码超长时调大本值即可（SN 超出容量会
-        /// 截断并记 WARN 日志）；PLC 侧读取长度需与本值×2 字符对齐。
-        /// </summary>
-        public int ScanSerialNumberLen { get; set; } = 12;
 
         /// <summary>
         /// 产品型号 → PLC 型号序号 映射表（V2.14.13，JSON `modelIndexes`）：
@@ -612,7 +583,7 @@ namespace IrisVision.Models
     /// V2.12.1 起窗口总数由"相机点位表"唯一决定（见 WindowCountFor），Rows/Columns
     /// 只在非自适模式下决定"排列宽度"（列数），行数不够自动补（见 ResolveLayout）。
     /// 【V2.13 窗口↔点位独立映射（WindowPointMaps）】在"窗口总数=各相机点位表条目和"的
-    /// 前提下，允许手动调整"每个窗口显示哪个相机的哪个点位"（编辑点位/交换位置/恢复默认），
+    /// 前提下，允许手动调整"每个窗口显示哪个相机的哪个点位"（编辑点位/拖拽换位/恢复默认），
     /// 见 WindowPointMaps 字段注释。
     /// </summary>
     public class DisplayConfig
@@ -1262,93 +1233,6 @@ namespace IrisVision.Models
         /// 超时后点【设置】→【系统配置】会重新弹登录框；生产检测不受影响。
         /// </summary>
         public int SessionTimeoutMinutes { get; set; } = 30;
-    }
-
-    /// <summary>
-    /// 扫码 SN 序列号去向配置（V2.15.19，V2.15.20 起简化为二选一，JSON 段 `sn`）。
-    ///
-    /// 【背景】客户提出后续 SN 可能改为"上位机直接传 MES、不再写 PLC 寄存器区（40013 起）"，
-    /// 但 MES 对接方案未最终定稿。为两头都不堵死，"SN 到哪去"做成二选一路由：
-    /// Mes = SN 走 HTTP 上传（Services/MesService）；Plc = 走既有 PLC 寄存器写入（协议 40013~40024）。
-    /// 客户 MES 协议定稿后只改 MesService 的报文格式，配置结构与路由架构不再动。
-    ///
-    /// 【配置方式（V2.15.20，重要）】本段【没有界面入口】——设置页不提供下拉/输入框，
-    /// 只通过配置变量（appconfig.json 的 `sn` 段）控制，手改后重启软件生效：
-    /// <code>
-    /// "sn": { "target": "Plc", "mesUrl": "", "mesTimeoutMs": 3000 }
-    /// </code>
-    /// 对接要点与代码修改位置见 docs/MES对接说明.md。
-    ///
-    /// 【字段说明】
-    ///   - Target：SN 去向目标（"Mes"/"Plc"，见 SerialNumberTargets 常量与判定）；
-    ///   - MesUrl：MES 接收地址（完整 http/https URL）；Target 为 Mes 时必须配置，
-    ///     留空时 MesService 会 WARN 提示（每进程一次）且不上传；
-    ///   - MesTimeoutMs：MES 上传超时（毫秒）。上传走后台线程，超时只影响该次上传的
-    ///     失败判定，绝不阻塞协调器扫码通道与 40004 结果写入。
-    /// </summary>
-    public class SnRouteConfig
-    {
-        /// <summary>SN 去向目标（V2.18.0 起默认 "Off"）：'Off'=不往汇川 PLC 写 SN（【当前默认】——
-        /// 现场 SN 改由 S7-300 中转交给 MES，汇川不再要 SN，见 S7RelayConfig）；
-        /// 'Plc'=写汇川 PLC SN 寄存器区（协议 40013 起，PLC 读到 40004=1 后读本区即得本件 SN，
-        /// 代码保留、需要时改配置即可恢复）；'Mes'=SN 后台 HTTP POST 上传给 MES。
-        /// 无界面入口，只改 appconfig.json 的 sn.target（大小写不敏感）；
-        /// 空/非法值由 ConfigStore.ApplyDefaults 归一为 "Off"（见 SerialNumberTargets.Normalize）。
-        /// 【注意】三者互斥：Target=Off 时既不写汇川 SN 区也不上传 MES。</summary>
-        public string Target { get; set; } = SerialNumberTargets.Off;
-
-        /// <summary>MES 接收 SN 的完整 URL（V2.15.19，如 http://19.87.x.x:8080/api/sn）。
-        /// 仅 Target 为 "Mes" 时生效；MesService 以 HTTP POST JSON 提交。</summary>
-        public string MesUrl { get; set; } = "";
-
-        /// <summary>MES 上传超时毫秒（V2.15.19，默认 3000）。上传在后台线程执行，
-        /// 超时不会拖慢 PLC 握手节拍，只决定该次上传多久判失败（失败记 WARN 日志）。</summary>
-        public int MesTimeoutMs { get; set; } = 3000;
-    }
-
-    /// <summary>
-    /// SN 去向目标的常量与判定规则（V2.15.19；V2.15.20 起二选一：Mes / Plc，互斥不再有"都传"）。
-    /// 【为什么收敛成静态类】"该目标要不要写 PLC / 要不要传 MES"的判定在协调器（DeliverSerialNumber）、
-    /// 测试用例两处都要用——收敛到这里统一维护，禁止各处再各写一套字符串比较
-    /// （改目标名/改默认值时漏一处就是隐性 bug）。
-    /// 存储值大小写不敏感（json 手写 "plc" 也能识别），但落盘统一用常量规范值。
-    /// 【默认方向 V2.18.0 起 = Off（不写汇川 PLC 的 SN 区）】现场改由 S7-300 中转把 SN 交给 MES
-    /// （见 S7RelayConfig），用户明确要求"去掉向汇川 PLC 写入 SN 的逻辑"。空/非法值一律归一到 Off，
-    /// 即**不做任何配置也不会再写汇川 SN 区**；需要恢复写汇川时把 sn.target 显式配成 "Plc"。
-    /// 【历史】V2.15.19 默认 Plc → V2.15.20~V2.17.2 默认 Mes → V2.17.3 改回 Plc（现场 PLC 要扫码
-    ///  信息）→ V2.18.0 改为 Off（SN 改走 S7-300 中转，汇川不再要 SN）。
-    /// </summary>
-    public static class SerialNumberTargets
-    {
-        /// <summary>上传 MES（HTTP POST，见 Services/MesService）——需显式配置才走</summary>
-        public const string Mes = "Mes";
-
-        /// <summary>写汇川 PLC 的 SN 寄存器区（协议 40013 起）——需显式配置才走（V2.18.0 起不再默认）</summary>
-        public const string Plc = "Plc";
-
-        /// <summary>不往汇川 PLC 写 SN（V2.18.0 起【默认】）：SN 只经 S7-300 中转交给 MES。
-        /// 选它时汇川 SN 区保持不动（既不写值也不清零），避免与"SN 改走 S7"的现场口径打架。</summary>
-        public const string Off = "Off";
-
-        /// <summary>
-        /// 把任意输入归一成规范目标值：空串/ null /非法值一律回落 "Off"（V2.18.0 起默认不写汇川 SN 区；
-        /// V2.17.3~V2.17.x 曾回落 Plc、V2.15.20 曾回落 Mes）。
-        /// 显式配 "Plc" 恢复写汇川 SN 区、配 "Mes" 走 HTTP 上传。
-        /// ConfigStore.ApplyDefaults 统一走本方法，json 手改脏值不会让流程崩溃。
-        /// </summary>
-        public static string Normalize(string target)
-        {
-            if (string.Equals(target, Mes, StringComparison.OrdinalIgnoreCase)) return Mes;
-            if (string.Equals(target, Plc, StringComparison.OrdinalIgnoreCase)) return Plc;
-            return Off;   // 空/非法值归一到规范 Off（默认不写汇川 SN 区）
-        }
-
-        /// <summary>该目标下是否要写汇川 PLC SN 寄存器区（Plc 为 true；Mes/Off 为 false）。
-        /// 注意：无论目标是什么，PLC 扫码结果 40004 的 1/2 握手照常——SN 去向只影响 SN 区，不影响握手。</summary>
-        public static bool WritesPlc(string target) => string.Equals(Normalize(target), Plc, StringComparison.OrdinalIgnoreCase);
-
-        /// <summary>该目标下是否要上传 MES（Mes 为 true；Plc/Off 为 false）。</summary>
-        public static bool SendsMes(string target) => string.Equals(Normalize(target), Mes, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>

@@ -76,7 +76,7 @@ namespace IrisVision.Services
     ///   - 写失败不抛异常给调用方：本服务是"尽力而为"的数据上报，生产流程不依赖它。
     ///
     /// 【生命周期】归 MainForm 所有（BuildServices 创建、FormClosing/热更 Dispose），
-    /// 与 PlcService/MesService 同级；协调器只持有引用调用，不负责释放。
+    /// 与 PlcService/ReportService 同级；协调器只持有引用调用，不负责释放。
     /// </summary>
     public class S7RelayService : IDisposable
     {

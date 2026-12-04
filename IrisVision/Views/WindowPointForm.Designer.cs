@@ -5,11 +5,12 @@ namespace IrisVision.Views
     /// <summary>
     /// WindowPointForm 的窗体设计器分部文件（自动生成风格，可手动维护）。
     /// 布局请对照 WindowPointForm.cs 类注释里的 ASCII 布局图：
-    ///   顶部说明标签（lblHint，随"交换模式"提示实时切换文案）
-    ///   窗口↔点位矩阵（pnlMatrix + tblMatrix，格子是运行时代码生成的 Button，不在设计器里）
+    ///   顶部说明标签（lblHint，提示文案随操作状态实时切换）
+    ///   窗口↔点位矩阵（pnlMatrix + tblMatrix，格子是运行时代码生成的 WindowSlotCell，不在设计器里；
+    ///     V2.18.21 起点位可直接鼠标拖拽换位，【交换位置】按钮已删除）
     ///  相机程序映射区（grpProgram）：相机下拉 cmbCamera + 点位/程序号表格 dgvPrograms +
     ///     btnAddProg/btnDelProg 新增删除（V1.12.25 同页混排新增；lblProgNote 说明已删）
-    ///   底部：编辑点位 / 交换位置 / 恢复默认 / 确定 / 取消
+    ///   底部：编辑点位 / 恢复默认 / 禁用启用 / 确定 / 取消
     /// </summary>
     partial class WindowPointForm
     {
@@ -30,7 +31,6 @@ namespace IrisVision.Views
             this.pnlMatrix = new System.Windows.Forms.Panel();
             this.tblMatrix = new System.Windows.Forms.TableLayoutPanel();
             this.btnEditPoint = new Kaleidoscope.UI.WinForms.KxPillButton();
-            this.btnSwap = new Kaleidoscope.UI.WinForms.KxPillButton();
             this.btnReset = new Kaleidoscope.UI.WinForms.KxPillButton();
             this.btnDisable = new Kaleidoscope.UI.WinForms.KxPillButton();
             this.btnOk = new Kaleidoscope.UI.WinForms.KxPillButton();
@@ -58,7 +58,7 @@ namespace IrisVision.Views
             this.lblHint.Name = "lblHint";
             this.lblHint.Size = new System.Drawing.Size(720, 42);
             this.lblHint.TabIndex = 0;
-            this.lblHint.Text = "每个格子 = 主界面一个显示窗口。上方是【窗口编号】（随界面语言显示\"窗口N\"或\"Windows N\"）；下方是【归属相机·相机点位号】。\r\n默认按\"前上相机后下相机\"铺排；可选中窗口后点【编辑点位】【交换位置】【恢复默认】，右键或选中后点\"禁用/启用\"停用窗口。";
+            this.lblHint.Text = "每格 = 一个显示窗口：左上角【窗口编号】固定不动，中央胶囊是【归属相机·点位号】。\r\n【按住胶囊拖到另一格松手】即交换（可跨相机、可拖进空窗口）；单击选中、右键禁用、下方配程序映射。";
             // 
             // pnlMatrix
             // 
@@ -210,18 +210,9 @@ namespace IrisVision.Views
             this.btnEditPoint.Text = "编辑点位";
             this.btnEditPoint.UseVisualStyleBackColor = true;
             // 
-            // btnSwap
-            // 
-            this.btnSwap.Location = new System.Drawing.Point(130, 614);
-            this.btnSwap.Name = "btnSwap";
-            this.btnSwap.Size = new System.Drawing.Size(100, 30);
-            this.btnSwap.TabIndex = 3;
-            this.btnSwap.Text = "交换位置";
-            this.btnSwap.UseVisualStyleBackColor = true;
-            // 
             // btnReset
             // 
-            this.btnReset.Location = new System.Drawing.Point(240, 614);
+            this.btnReset.Location = new System.Drawing.Point(130, 614);
             this.btnReset.Name = "btnReset";
             this.btnReset.Size = new System.Drawing.Size(100, 30);
             this.btnReset.TabIndex = 4;
@@ -230,7 +221,7 @@ namespace IrisVision.Views
             // 
             // btnDisable
             // 
-            this.btnDisable.Location = new System.Drawing.Point(350, 614);
+            this.btnDisable.Location = new System.Drawing.Point(240, 614);
             this.btnDisable.Name = "btnDisable";
             this.btnDisable.Size = new System.Drawing.Size(100, 30);
             this.btnDisable.TabIndex = 15;
@@ -267,7 +258,6 @@ namespace IrisVision.Views
             this.Controls.Add(this.btnOk);
             this.Controls.Add(this.btnDisable);
             this.Controls.Add(this.btnReset);
-            this.Controls.Add(this.btnSwap);
             this.Controls.Add(this.btnEditPoint);
             this.Controls.Add(this.grpProgram);
             this.Controls.Add(this.pnlMatrix);
@@ -293,7 +283,6 @@ namespace IrisVision.Views
         private Panel pnlMatrix;
         private TableLayoutPanel tblMatrix;
         private Kaleidoscope.UI.WinForms.KxPillButton btnEditPoint;
-        private Kaleidoscope.UI.WinForms.KxPillButton btnSwap;
         private Kaleidoscope.UI.WinForms.KxPillButton btnReset;
         private Kaleidoscope.UI.WinForms.KxPillButton btnDisable;
         private Kaleidoscope.UI.WinForms.KxPillButton btnOk;

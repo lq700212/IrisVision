@@ -29,6 +29,7 @@
 
 using System;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.Windows.Forms;
 using Kaleidoscope.UI.WinForms;
 
@@ -336,6 +337,82 @@ namespace IrisVision.Utils
             // 自绘按钮的颜色不随 AppTheme 递归换肤（AppTheme 跳过库内控件），
             // 换肤后必须在这里按新主题重刷底/字/描边（V2.18.16）。
             StyleButtons(root);
+        }
+
+        // ────────────────────────────────────────────────────────────────────
+        // 自绘路径转发（V2.18.21）
+        //
+        // 【为什么加这层】AGENTS.md 约定"宿主代码不直接调库的圆角控件族"——圆角
+        // 形状口径（半径/胶囊判定/描边内缩）是工程级视觉约定，必须只有一处事实源。
+        // 新建的宿主自绘控件（WindowSlotCell 窗口槽位卡片）需要自己画圆角矩形与
+        // 胶囊，因此在这里转发三个纯函数：宿主控件调 UiRound，UiRound 调库。
+        // 【调用方注意】返回的 GraphicsPath / Region 都是 GDI+ 句柄，调用方
+        // using/Dispose，不能长期缓存（控件尺寸变化后要重建）。
+        // ────────────────────────────────────────────────────────────────────
+
+        /// <summary>
+        /// 圆角矩形 / 胶囊的绘制路径（V2.18.21）。
+        /// <para>与 <see cref="RoundRegion"/> 用同一套尺寸/半径，保证"裁剪边界 ==
+        /// 绘制边界"（V2.18.15 红线，差 1px 圆角就会被 1-bit Region 切成锯齿）。</para>
+        /// <para><b>X/Y 偏移补偿（V2.18.21 实测坑）</b>：库内 <c>KxRoundPath.InnerPath(Rectangle)</c>
+        /// 只按 Width/Height 从 (0,0) 建路径，<b>完全忽略 rect.X / rect.Y</b>——直接转发会把
+        /// "画在卡片中下部"的点位胶囊、左上角徽标、抓手短横全部画到控件左上角（错位/重叠）。
+        /// 故这里统一在返回前按 rect.X/Y 平移；调用方传任意偏移矩形都正确，禁止各自再补平移。</para>
+        /// </summary>
+        /// <param name="rect">绘制矩形（可带 X/Y 偏移，内部会补偿）。</param>
+        /// <param name="pill">true=胶囊（半径=短边一半）；false=圆角矩形（取 radius）。</param>
+        /// <param name="radius">圆角半径（px），仅 pill=false 时生效。</param>
+        public static GraphicsPath RoundPath(Rectangle rect, bool pill, int radius = 8)
+        {
+            GraphicsPath path = KxRoundPath.InnerPath(rect, pill, radius);
+            TranslatePathTo(path, rect);
+            return path;
+        }
+
+        /// <summary>
+        /// 内缩描边路径（V2.18.21）：描边画在内缩 1px 的路径上，整条描边都落在
+        /// Region 内侧，不会被硬裁出断口（见库 KxRoundPath 头注释实测记录）。
+        /// <para>按宽高从 (0,0) 建路径，用于"控件自身边框"（卡片/胶囊本体通常就是整个控件）。
+        /// 若要给带偏移的矩形描边，请用接收 <see cref="Rectangle"/> 的重载。</para>
+        /// </summary>
+        public static GraphicsPath RoundStrokePath(int width, int height, bool pill,
+            int radius = 8, int inset = 1)
+        {
+            return KxRoundPath.StrokePath(width, height, pill, radius, inset);
+        }
+
+        /// <summary>
+        /// 内缩描边路径（带偏移重载，V2.18.21）：语义同上，但支持 rect.X/Y 非零的矩形
+        /// （库内 StrokePath 只收宽高、从 (0,0) 起，这里补平移）。
+        /// </summary>
+        public static GraphicsPath RoundStrokePath(Rectangle rect, bool pill,
+            int radius = 8, int inset = 1)
+        {
+            GraphicsPath path = KxRoundPath.StrokePath(rect.Width, rect.Height, pill, radius, inset);
+            TranslatePathTo(path, rect);
+            return path;
+        }
+
+        /// <summary>
+        /// 把"从 (0,0) 构建的路径"平移到 rect.X / rect.Y（偏移为 0 时原样返回）。
+        /// 内部小工具，供 <see cref="RoundPath(Rectangle,bool,int)"/> 与描边重载共用。
+        /// </summary>
+        private static void TranslatePathTo(GraphicsPath path, Rectangle rect)
+        {
+            if (path == null || (rect.X == 0 && rect.Y == 0)) return;
+            using (Matrix m = new Matrix())
+            {
+                m.Translate(rect.X, rect.Y);
+                path.Transform(m);
+            }
+        }
+
+        /// <summary>
+        /// 圆角 / 胶囊 Region（自绘控件裁剪区，V2.18.21）。调用方负责 Dispose 旧 Region。
+        /// </summary>
+        public static Region RoundRegion(int width, int height, bool pill, int radius = 8)
+        {
+            return KxRoundPath.OuterRegion(width, height, pill, radius);
         }
 
         /// <summary>
