@@ -137,7 +137,7 @@ namespace IrisVision.Views
 
         // ────────────── 拖拽换位状态（V2.18.21，取代旧"交换位置"按钮两击模式）──────────────
         // 交互：左键按住有点位的格子 → 移动超过系统拖拽阈值 → 进入拖动（点位胶囊变虚线
-        // "移动中"、ghost 跟随鼠标）→ 移到另一格上方（目标格浅蓝呼吸）→ 松手调 SwapCells。
+        // "移动中"、ghost 跟手移动）→ 移到另一格上方（目标格浅蓝呼吸）→ 松手调 SwapCells。
         // 未超过阈值就松手 = 普通单击（选中/取消选中），保证"编辑点位/禁用启用"仍有定位目标。
 
         /// <summary>拖拽源格序号（-1=当前没有按住格子）。</summary>
@@ -160,6 +160,14 @@ namespace IrisVision.Views
 
         /// <summary>拖动时跟随鼠标的"点位胶囊幽灵"（加到窗体顶层，位置随鼠标）。</summary>
         private DragGhostPanel _dragGhost;
+
+        /// <summary>
+        /// 拖拽"抓取偏移"（V2.18.23）：ghost 左上角相对鼠标屏幕坐标的差值，进入拖动时
+        /// 由 <see cref="AnchorGhostToSource"/> 算一次、整个拖动期间保持不变。
+        /// <para>有了它，MoveGhost 就能做到"鼠标移多少、幽灵移多少"——幽灵不再固定贴在
+        /// 鼠标右下角，而是从被按住的那颗点位胶囊的原位浮起，像用手指捏着胶囊拖动。</para>
+        /// </summary>
+        private Size _dragGrabOffset;
 
         /// <summary>格子共用字体（只建一次；WindowSlotCell 按它的字体族再建自用副本）。</summary>
         private Font _cellFont;
@@ -1442,7 +1450,9 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
             };
             Controls.Add(_dragGhost);
             _dragGhost.BringToFront();
-            MoveGhost(Cursor.Position);
+            // 【V2.18.23 跟手】幽灵先在"源点位胶囊"原位浮起，并记下鼠标抓取偏移；
+            // 之后 MoveGhost 按该偏移平移，绝不把幽灵瞬移到鼠标旁边。
+            AnchorGhostToSource(_dragFrom);
             if (_cellTip != null) _cellTip.Active = false;   // 拖动时别弹悬停提示，干扰视线
             EnsurePulseTimer();
             RefreshCells();
@@ -1478,12 +1488,80 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
             if (refresh) RefreshCells();
         }
 
-        /// <summary>ghost 跟随鼠标（右下偏移 14,10，避免挡住命中点与目标格）。</summary>
+        /// <summary>
+        /// 幽灵跟随鼠标（V2.18.23 跟手口径）：保持进入拖动时记录的"抓取偏移"不变，
+        /// 鼠标屏幕坐标减去该偏移就是幽灵应到的窗体客户区位置——鼠标移多少、幽灵移多少。
+        /// <para>V2.18.21 的旧实现把幽灵固定钉在鼠标右下 (14,10)，按住一拖就"瞬移"到
+        /// 鼠标旁边，手感像点位被甩出去；现在按"捏住胶囊"处理，见 <see cref="_dragGrabOffset"/>。</para>
+        /// </summary>
         private void MoveGhost(Point screen)
         {
             if (_dragGhost == null || _dragGhost.IsDisposed) return;
-            Point p = PointToClient(screen);
-            _dragGhost.Location = new Point(p.X + 14, p.Y + 10);
+            Point ghostScreen = new Point(screen.X - _dragGrabOffset.Width,
+                                         screen.Y - _dragGrabOffset.Height);
+            _dragGhost.Location = PointToClient(ghostScreen);
+        }
+
+        /// <summary>
+        /// 进入拖动时把幽灵锚定到源格的点位胶囊上，并记录鼠标抓取偏移（V2.18.23）。
+        /// <para>【锚定口径】幽灵左上角 = 以源胶囊中心为基准、按幽灵自身尺寸居中。这样
+        /// 幽灵正好"盖"在用户按下的那颗胶囊上（略有尺寸差异也同心），视觉上就是
+        /// "点位胶囊原地浮起、被鼠标带走"，而不是从别处凭空冒出来。</para>
+        /// <para>【兜底】格子尚未绘制过（PointPillBounds 为空）时退到整格中心，
+        /// 再退到鼠标位置，确保幽灵一定出现在源格附近，绝不回到"鼠标右下"旧行为。</para>
+        /// </summary>
+        private void AnchorGhostToSource(int idx)
+        {
+            if (_dragGhost == null || _dragGhost.IsDisposed) return;
+
+            // ① 优先对齐点位胶囊（用户实际按住的东西）
+            Rectangle anchor = GetPillBoundsOnForm(idx);
+            if (anchor.Width <= 0 || anchor.Height <= 0)
+                anchor = GetCellBoundsOnForm(idx);            // ② 兜底：整格
+            if (anchor.Width <= 0 || anchor.Height <= 0)
+            {
+                // ③ 最后兜底：控件尚未布局（理论上只在探针/极端时序下出现）
+                Point mouse = PointToClient(Cursor.Position);
+                anchor = new Rectangle(mouse, Size.Empty);
+            }
+
+            int x = anchor.X + (anchor.Width - _dragGhost.Width) / 2;
+            int y = anchor.Y + (anchor.Height - _dragGhost.Height) / 2;
+            _dragGhost.Location = new Point(x, y);
+
+            // 抓取偏移 = 鼠标屏幕坐标 − 幽灵左上角屏幕坐标；之后保持不变 = "捏住哪就从哪拖"
+            Point ghostScreen = PointToScreen(_dragGhost.Location);
+            Point cursor = Cursor.Position;
+            _dragGrabOffset = new Size(cursor.X - ghostScreen.X, cursor.Y - ghostScreen.Y);
+        }
+
+        /// <summary>取某格点位胶囊在本窗体客户区里的矩形（格子还没绘制过时返回空矩形）。</summary>
+        private Rectangle GetPillBoundsOnForm(int idx)
+        {
+            WindowSlotCell cell = GetCellAt(idx);
+            if (cell == null) return Rectangle.Empty;
+            Rectangle pill = cell.PointPillBounds;
+            if (pill.Width <= 0 || pill.Height <= 0) return Rectangle.Empty;
+            Point origin = PointToClient(cell.PointToScreen(Point.Empty));
+            return new Rectangle(origin.X + pill.X, origin.Y + pill.Y, pill.Width, pill.Height);
+        }
+
+        /// <summary>取某格整格在本窗体客户区里的矩形（幽灵锚定兜底用）。</summary>
+        private Rectangle GetCellBoundsOnForm(int idx)
+        {
+            WindowSlotCell cell = GetCellAt(idx);
+            if (cell == null) return Rectangle.Empty;
+            return new Rectangle(PointToClient(cell.PointToScreen(Point.Empty)), cell.Size);
+        }
+
+        /// <summary>按 0 起序号取格子（越界/未建矩阵返回 null，所有拖拽辅助方法共用）。</summary>
+        private WindowSlotCell GetCellAt(int idx)
+        {
+            if (_cells == null || _cols <= 0 || idx < 0) return null;
+            int r = idx / _cols;
+            int c = idx % _cols;
+            if (r < 0 || r >= _cells.GetLength(0) || c < 0 || c >= _cells.GetLength(1)) return null;
+            return _cells[r, c];
         }
 
         /// <summary>按屏幕坐标找命中格（0 起序号；空白处/行尾空格返回 -1）。</summary>
@@ -1994,8 +2072,9 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
         /// 拖动时跟随鼠标的"点位胶囊幽灵"（V2.18.21）。
         /// <para>为什么不直接复用 WindowSlotCell：幽灵要半透明感、不响应鼠标、尺寸随文字自适应，
         /// 用一个极薄的 Panel 自绘即可（约 40 行），比拼一个通用控件简单。</para>
-        /// <para><b>Enabled=false 是红线</b>：幽灵浮在鼠标右下、会盖住目标格的一部分；若它参与
-        /// 命中测试，拖到格子边缘时命中会打到幽灵上，导致目标格闪断。禁用后它只画不接收鼠标。</para>
+        /// <para><b>Enabled=false 是红线</b>：幽灵会盖住鼠标下方的目标格（V2.18.23 起幽灵严格跟手、
+        /// 中心基本就在指针处）；若它参与命中测试，拖到格子边缘时命中会打到幽灵上，导致目标格闪断。
+        /// 禁用后它只画不接收鼠标。</para>
         /// </summary>
         private sealed class DragGhostPanel : Panel
         {

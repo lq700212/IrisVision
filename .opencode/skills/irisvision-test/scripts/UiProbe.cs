@@ -609,6 +609,26 @@ internal static class UiProbe
             Call(form, "OnCellMouseMove", 0, new MouseEventArgs(MouseButtons.Left, 0, 10, 10, 0));
             Check("拖拽:超阈值后开始拖拽", (bool)GetField(form, "_dragging"));
             Check("拖拽:幽灵胶囊已出现", GetField(form, "_dragGhost") != null);
+
+            // —— V2.18.23 跟手口径：幽灵从源胶囊"原地浮起"，不再瞬移到鼠标右下 ——
+            // ① 初始位置必须与源格点位胶囊同心（说明是"从按住的胶囊上浮起"）；
+            // ② 之后移动鼠标 (37,23)，幽灵必须同幅平移（抓取偏移恒定 = 跟手，不甩出去）。
+            var ghostPanel = (Panel)GetField(form, "_dragGhost");
+            Point ghost0 = ghostPanel.Location;
+            Rectangle pillD = c00.PointPillBounds;
+            if (pillD.Width <= 0 || pillD.Height <= 0) pillD = new Rectangle(0, 0, c00.Width, c00.Height);
+            Point pillCenter = form.PointToClient(c00.PointToScreen(new Point(
+                pillD.X + pillD.Width / 2, pillD.Y + pillD.Height / 2)));
+            int ghostCx = ghost0.X + ghostPanel.Width / 2;
+            int ghostCy = ghost0.Y + ghostPanel.Height / 2;
+            Check("拖拽:幽灵从源胶囊原位浮起(不贴鼠标右下)",
+                Math.Abs(ghostCx - pillCenter.X) <= 3 && Math.Abs(ghostCy - pillCenter.Y) <= 3);
+            Point mouseNow = Cursor.Position;
+            Call(form, "MoveGhost", new Point(mouseNow.X + 37, mouseNow.Y + 23));
+            Point ghost1 = ghostPanel.Location;
+            Check("拖拽:幽灵跟手平移(鼠标移37,23幽灵移37,23)",
+                ghost1.X - ghost0.X == 37 && ghost1.Y - ghost0.Y == 23);
+
             Point farTarget = c01.PointToScreen(new Point(c01.Width / 2, c01.Height / 2));
             Call(form, "UpdateDropTarget", farTarget);
             Eq("拖拽:目标格=1", 1, (int)GetField(form, "_dropTarget"));
