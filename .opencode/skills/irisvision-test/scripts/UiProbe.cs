@@ -942,6 +942,19 @@ internal static class UiProbe
             var cmbM2 = (Control)GetField(form, "cmbModel");
             var btnOkP = (Button)GetField(form, "btnOk");
             var btnResetP = (Button)GetField(form, "btnReset");
+            var btnAddWinP = (Button)GetField(form, "btnAddWindow");
+            var nudAddP = (NumericUpDown)GetField(form, "nudAddCount");
+            // V2.18.35：恢复默认从底部移到型号行右侧（用户要求"放弹窗右上角、让 toast 尽量居中"）。
+            // 锁住三件事：在矩阵上方、在型号下拉右边、不越出客户区；底部只剩增加窗口+数量。
+            Check("V2.18.35 恢复默认在型号行右侧（矩阵上方）",
+                btnResetP.Top < pnlM.Top && btnResetP.Left >= cmbM2.Right);
+            Check("V2.18.35 恢复默认不越出客户区右缘",
+                btnResetP.Width > 0 && btnResetP.Right <= form.ClientSize.Width);
+            Check("V2.18.35 恢复默认与型号下拉垂直对齐（中心差 ≤4px）",
+                Math.Abs((btnResetP.Top + btnResetP.Bottom) / 2
+                         - (cmbM2.Top + cmbM2.Bottom) / 2) <= 4);
+            Check("V2.18.35 底部按钮行只剩增加窗口+数量（在矩阵下方）",
+                btnAddWinP.Top >= pnlM.Bottom && nudAddP.Left > btnAddWinP.Right);
             Check("V2.18.29 提示标签字段已删除",
                 t.GetField("lblHint", BindingFlags.NonPublic | BindingFlags.Instance) == null);
             Check("V2.18.29 格子ToolTip字段已删除",
@@ -970,8 +983,13 @@ internal static class UiProbe
             }
             Call(form, "ShowHint", "布局探针提示", 1000);
             Check("V2.18.29 ShowHint 后浮层可见", toast.Visible);
-            Check("V2.18.29 浮层落在按钮行空档（不压恢复默认/确定）",
-                toast.Left >= btnResetP.Right - 1 && toast.Right <= btnOkP.Left + 1);
+            // V2.18.35：恢复默认移走后，底部空档 = 数量框右边 → 确定左边；浮层不得压住它们。
+            Check("V2.18.35 浮层落在按钮行空档（不压数量框/确定）",
+                toast.Left >= nudAddP.Right - 1 && toast.Right <= btnOkP.Left + 1);
+            // V2.18.35 用户要求"下方 toast 尽量居中"：空档中心与窗体中心基本重合，
+            // 浮层宽度未占满空档时必须真的落在窗体中心附近（±40px 容忍 DPI 缩放/字号差异）。
+            Check("V2.18.35 浮层尽量居中（中心与窗体中心差 ≤40px）",
+                Math.Abs((toast.Left + toast.Right) / 2 - form.ClientSize.Width / 2) <= 40);
             Check("V2.18.29 浮层与按钮行垂直对齐",
                 toast.Top >= btnOkP.Top - 2 && toast.Bottom <= btnOkP.Bottom + 2);
             toast.Visible = false;   // 复位，别影响后续用例

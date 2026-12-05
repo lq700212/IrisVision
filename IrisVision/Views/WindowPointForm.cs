@@ -38,7 +38,7 @@ namespace IrisVision.Views
     ///
     /// ┌───────────────────────────────────────────────────────────────────┐
     /// │ 窗口/点位与相机程序配置                                              │
-    /// │ 型号: [cmbModel▾]   ← 选型号即切换矩阵预览（不改主界面运营型号）      │
+    /// │ 型号: [cmbModel▾]                          [恢复默认] ← V2.18.35 移到这 │
     /// │ ┌──────────────────────────────┐                                   │
     /// │ │ 窗口↔点位矩阵（序号 + 方块两行）                                   │
     /// │ │ ┌──────┬──────┬──────┬──────┐                                    │
@@ -47,7 +47,7 @@ namespace IrisVision.Views
     /// │ │ │P000·1│P001·2│P002·3│P003·4│ ← 第 2 行程序号·点位（双击整格编辑）  │
     /// │ │ └──────┴──────┴──────┴──────┘  每格右上角有禁用/启用圆钮：点击切换   │
     /// │ └──────────────────────────────┘  （右键同效；空窗口不显示该钮）    │
-    /// │ [恢复默认] [增加窗口] 数量[1▲▼]  〔HintToast〕      [确定] [取消]  │
+    /// │ [增加窗口] 数量[1▲▼]      〔HintToast 居中〕        [确定] [取消]  │
     /// └───────────────────────────────────────────────────────────────────┘
     ///
     /// 【V2.18.29 提示体系重做（用户："显示的东西太多了，看着烦"）】
@@ -1639,7 +1639,12 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
         /// 事件式操作提示（V2.18.29 取代 lblHint 常驻文案 + ToolTip）：在底部按钮行中间的空档
         /// 浮出一句话，durationMs 后自动隐藏。
         /// <para>【为什么放按钮行中间】矩阵占满上方，任何浮在矩阵上的提示都会挡住格子内容；
-        /// 按钮行中间（恢复默认 → 确定 之间）本来就是空白，浮层不遮任何可操作控件。</para>
+        /// 按钮行中间（增加窗口/数量 → 确定 之间）本来就是空白，浮层不遮任何可操作控件。</para>
+        /// <para>【V2.18.35 尽量居中】恢复默认移到型号行右侧后，底部左半区只剩【增加窗口】+ 数量
+        /// （结束于 x≈236），按钮行中部空档 248~630 的中心 ≈439，与窗体中心 430 基本重合。
+        /// 浮层横向定位改为"优先以窗体中心居中、再夹进空档范围"——即使将来左右控件再调整，
+        /// 也永远是"先居中、必要时才避让"，不会像旧版那样只能贴着左侧控件往右排、
+        /// 视觉重心偏左（用户反馈"下方 toast 要尽量居中"）。</para>
         /// <para>【为什么不占布局】浮层是 Controls.Add 的独立控件，平时 Visible=false，
         /// 只有动作发生时才显示，因此不改变矩阵/按钮任何坐标，也不参与键盘 Tab 顺序。</para>
         /// <para>【文案原则】只写"刚发生了什么 / 此刻该做什么"一句，完整操作规则不再常驻界面
@@ -1650,13 +1655,19 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
         private void ShowHint(string text, int durationMs = 3200)
         {
             if (IsDisposed || _toast == null || string.IsNullOrEmpty(text)) return;
-            // 宽度上限 = 按钮行中间的实际空档（恢复默认/增加窗口控件右边 → 确定左边），再留 10px 呼吸边距；
+            // 可用空档 = 左侧控件右边 → 确定左边，两端各留 10px 呼吸边距；
             // 文字更长时由控件内部用省略号收尾——提示只求"一眼看懂"，不承载完整手册。
             int left = nudAddCount.Right + 10;
             int right = btnOk.Left - 10;
             int avail = Math.Max(120, right - left);
             _toast.ShowText(text, avail);
-            _toast.Left = left + (avail - _toast.Width) / 2;
+            // 【先居中、再避让】首选"窗体客户区横向中心"，再夹到 [空档左, 空档右 - 浮层宽] 之间：
+            //   · 浮层比空档窄时 → 恰好落在窗体中心（V2.18.35 用户要求"尽量居中"）；
+            //   · 浮层几乎占满空档时 → 夹紧后仍完整落在空档内，绝不压住左右按钮。
+            int centered = (ClientSize.Width - _toast.Width) / 2;
+            int minLeft = left;
+            int maxLeft = Math.Max(minLeft, right - _toast.Width);
+            _toast.Left = Math.Max(minLeft, Math.Min(centered, maxLeft));
             _toast.Top = btnOk.Top + (btnOk.Height - _toast.Height) / 2;
             _toast.Visible = true;
             _toast.BringToFront();

@@ -13,11 +13,37 @@ $binDir = Split-Path -Parent $exe
 
 function Invoke-SmokeRound([int]$round) {
     Write-Host ("--- 冒烟第 {0} 轮 ---" -f $round)
+    # 【V2.18.35 加固】启动前等残留实例退净：前序 UI 探针/上一轮冒烟刚结束的几百毫秒内，
+    # 旧进程可能还占着单实例 Mutex（"IrisVision_SingleInstance"），新进程会弹"程序已在运行"
+    # 或被判定重复启动而提前退出（表现为"进程提前退出 ExitCode=0"，2026-12-05 实跑遇到一次）。
+    # 测试机上不该有真实生产实例在跑，等退净仍存在就强制结束（仅测试脚本行为，不影响产品代码）。
+    $left = @(Get-Process -Name IrisVision -ErrorAction SilentlyContinue)
+    if ($left.Count -gt 0) {
+        Write-Host ("  [WAIT] 发现残留 IrisVision 进程 {0} 个，等待退出（最多 15s）" -f $left.Count)
+        $deadline = (Get-Date).AddSeconds(15)
+        while ((Get-Date) -lt $deadline -and @(Get-Process -Name IrisVision -ErrorAction SilentlyContinue).Count -gt 0) {
+            Start-Sleep -Milliseconds 300
+        }
+        $left = @(Get-Process -Name IrisVision -ErrorAction SilentlyContinue)
+        if ($left.Count -gt 0) {
+            foreach ($q in $left) { try { $q.Kill() } catch { } }
+            Start-Sleep -Seconds 1
+            Write-Host "  [WAIT] 残留进程已强制结束（测试环境）"
+        }
+    }
     # 工作目录设为 bin\Debug：程序按相对路径读写 Config/Logs
     $p = Start-Process -FilePath $exe -WorkingDirectory $binDir -PassThru
     Start-Sleep -Seconds 8   # 给足建站/协调器磨合期时间
     if ($p.HasExited) {
         Write-Host ("[SMOKE-FAIL] 第 {0} 轮进程提前退出 ExitCode={1}" -f $round, $p.ExitCode)
+        # 提前退出时把当日日志尾部打出来，帮助区分"单实例/配置/启动崩溃"（日志为空=初始化前就退了）
+        $logNow = Get-ChildItem (Join-Path $binDir "Logs\运行日志_*.log") -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime -Descending | Select-Object -First 1
+        if ($logNow) {
+            Write-Host ("  最近日志尾部（{0}）：" -f $logNow.Name)
+            [IO.File]::ReadAllLines($logNow.FullName, [Text.Encoding]::UTF8) |
+                Select-Object -Last 15 | ForEach-Object { Write-Host ("    " + $_) }
+        }
         return $false
     }
     Write-Host ("  进程存活 (PID={0})" -f $p.Id)

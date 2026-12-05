@@ -10,9 +10,16 @@ namespace IrisVision.Views
     ///   窗口↔点位矩阵（pnlMatrix + tblMatrix，格子是运行时代码生成的 WindowSlotCell，
     ///     不在设计器里；V2.18.21 起可拖拽换位；V2.18.25 起格子里直接显示/编辑相机程序号；
     ///     V2.18.28 起每格右上角自带禁用/启用小按钮）
-    ///   底部：恢复默认 / 增加窗口〔+数量〕/ 〔操作提示浮层 HintToast，运行时代码创建，不占设计器布局〕/ 确定 / 取消
+    ///   型号行右侧：恢复默认（V2.18.35 从底部移上来，给底部 toast 腾出居中空档）
+    ///   底部：增加窗口〔+数量〕/ 〔操作提示浮层 HintToast，运行时代码创建，不占设计器布局〕/ 确定 / 取消
     ///
-    /// 【V2.18.32 增加窗口（用户需求）】底部按钮行在【恢复默认】右侧新增：
+    /// 【V2.18.35 恢复默认移到型号行右侧（用户需求）】
+    ///   用户："把恢复默认按钮放在弹窗右上角（型号下拉右边），让下方的 toast 提示能尽量居中。"
+    ///   btnReset 从底部按钮行最左（20,360）移到型号行右侧（730,14，右缘与矩阵右缘 840 对齐），
+    ///   底部左侧只剩【增加窗口】+ 数量（整体左移 110px），按钮行中部空档 248~630 中心≈439，
+    ///   与窗体中心 430 基本重合——HintToast 得以"尽量居中"（见 WindowPointForm.ShowHint）。
+    ///
+    /// 【V2.18.32 增加窗口（用户需求）】底部按钮行：
     ///   - btnAddWindow【增加窗口】：点一次给当前型号追加 N 个【空窗口】（点位/程序号为空，
     ///     双击格子即可设置）；N 由右侧 nudAddCount 决定（1~100，默认 1）；
     ///   - lblAddCount「数量」+ nudAddCount：一次点击增加几个窗口。
@@ -108,16 +115,20 @@ namespace IrisVision.Views
             // 
             // btnReset
             // 
-            this.btnReset.Location = new System.Drawing.Point(20, 360);
+            // V2.18.35：从底部按钮行移到型号行右侧（用户要求"放在弹窗右上角红框位置"）。
+            // 右缘 730+110=840 与矩阵（20..840）右缘对齐；高度 30、Top=14 与 cmbModel（16..43）垂直居中对齐。
+            // 本窗是纯绝对定位、MakeRoomForAutoHeader 会统一 Top+=32，无需在这里预留标题栏高度。
+            this.btnReset.Location = new System.Drawing.Point(730, 14);
             this.btnReset.Name = "btnReset";
-            this.btnReset.Size = new System.Drawing.Size(100, 30);
+            this.btnReset.Size = new System.Drawing.Size(110, 30);
             this.btnReset.TabIndex = 4;
             this.btnReset.Text = "恢复默认";
             this.btnReset.UseVisualStyleBackColor = true;
             // 
             // btnAddWindow
             // 
-            this.btnAddWindow.Location = new System.Drawing.Point(130, 360);
+            // V2.18.35：恢复默认移走后整体左移 110px，底部左侧从 20 起排，给中间 toast 留出 248~630 的空档。
+            this.btnAddWindow.Location = new System.Drawing.Point(20, 360);
             this.btnAddWindow.Name = "btnAddWindow";
             this.btnAddWindow.Size = new System.Drawing.Size(110, 30);
             this.btnAddWindow.TabIndex = 7;
@@ -126,7 +137,7 @@ namespace IrisVision.Views
             // 
             // lblAddCount
             // 
-            this.lblAddCount.Location = new System.Drawing.Point(248, 360);
+            this.lblAddCount.Location = new System.Drawing.Point(138, 360);
             this.lblAddCount.Name = "lblAddCount";
             this.lblAddCount.Size = new System.Drawing.Size(40, 30);
             this.lblAddCount.TabIndex = 8;
@@ -135,7 +146,7 @@ namespace IrisVision.Views
             // 
             // nudAddCount
             // 
-            this.nudAddCount.Location = new System.Drawing.Point(290, 363);
+            this.nudAddCount.Location = new System.Drawing.Point(180, 363);
             this.nudAddCount.Maximum = new decimal(new int[] { 100, 0, 0, 0 });
             this.nudAddCount.Minimum = new decimal(new int[] { 1, 0, 0, 0 });
             this.nudAddCount.Name = "nudAddCount";

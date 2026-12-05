@@ -69,8 +69,11 @@ for m in TRIO:  # trio：md 必须有同名 pdf
         bad("缺手册: " + m)
 ok("PDF 配对检查完")
 
+# md_to_pdf 生成的中间 .html 必须删干净；但 docs/ui_design_mockups.html 是 UI 设计稿的
+# 正式交付物（界面设计方案那份单文件 HTML，随仓库入库），不是转换中间产物，白名单放行。
+HTML_ALLOW = {"ui_design_mockups.html"}
 leftover = [f for f in os.listdir(DOCS)
-            if f.endswith(".html") and os.path.isfile(os.path.join(DOCS, f))]
+            if f.endswith(".html") and f not in HTML_ALLOW and os.path.isfile(os.path.join(DOCS, f))]
 if leftover:
     bad("html 残留未清: " + ",".join(leftover))
 else:
