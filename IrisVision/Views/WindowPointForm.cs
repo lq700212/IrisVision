@@ -884,16 +884,11 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
 
             // 相机候选 = 全部相机（V2.18.36：新建点位必须先选相机；已有点位也要能切到别台相机）。
             var camIds = new List<int>();
-            var camNames = new List<string>();
             for (int i = 0; i < _cameras.Count; i++)
             {
                 var cam = _cameras[i];
                 if (cam == null) continue;
-                int camId = cam.CameraId > 0 ? cam.CameraId : i + 1;
-                camIds.Add(camId);
-                camNames.Add(string.IsNullOrWhiteSpace(cam.Name)
-                    ? I18n.T($"相机{camId}", $"Cam{camId}")
-                    : cam.Name.Trim());
+                camIds.Add(cam.CameraId > 0 ? cam.CameraId : i + 1);
             }
             if (camIds.Count == 0)
             {
@@ -918,168 +913,68 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
             if (initStationNo < 1) initStationNo = 1;
             if (initStationNo > 9999) initStationNo = 9999;
 
-            int chosenCam = -1;
-            int chosenStation = -1;
-            int chosenProgram = -1;
-            bool syncing = true;                     // 初始化期间抑制联动
-            using (var f = new Form
+            // ── 白色裸表盘弹窗（V2.18.37 光环转盘 → V2.18.38 白色裸表盘）─────────
+            // 弹窗只负责"选值"；新建点位/点位交换/禁用状态迁移/程序号写编辑副本等
+            // 业务判定全部留在本方法后半段，沿用 V2.18.36 的既有实现。
+            var editView = BuildEditCameraView();
+            var wheelCameras = new List<PointWheelCamera>();
+            for (int i = 0; i < _cameras.Count; i++)
             {
-                Text = I18n.T("窗口" + (idx + 1), "Window " + (idx + 1)),
-                FormBorderStyle = FormBorderStyle.FixedDialog,
-                MaximizeBox = false,
-                MinimizeBox = false,
-                StartPosition = FormStartPosition.CenterParent,
-                ClientSize = new Size(460, 188)
-            })
-            {
-                var lblCam = new Label
+                var cam = _cameras[i];
+                if (cam == null) continue;
+                int camId = cam.CameraId > 0 ? cam.CameraId : i + 1;
+                var wc = new PointWheelCamera
                 {
-                    Text = I18n.T("相机", "Camera"),
-                    Location = new Point(16, 12),
-                    AutoSize = true,
-                    ForeColor = AppTheme.TextSecondary
+                    Index = i,
+                    CameraId = camId,
+                    Name = string.IsNullOrWhiteSpace(cam.Name)
+                        ? I18n.T($"相机{camId}", $"Cam{camId}")
+                        : cam.Name.Trim()
                 };
-                var lblPoint = new Label
+                // 外环候选 = 编辑副本里该型号的点位表（未保存的新建点位也要可见）
+                var viewCam = i < editView.Count ? editView[i] : null;
+                if (viewCam != null)
                 {
-                    Text = I18n.T("点位号", "Point"),
-                    Location = new Point(160, 12),
-                    AutoSize = true,
-                    ForeColor = AppTheme.TextSecondary
-                };
-                var lblProg = new Label
-                {
-                    Text = I18n.T("程序号", "Program"),
-                    Location = new Point(268, 12),
-                    AutoSize = true,
-                    ForeColor = AppTheme.TextSecondary
-                };
-                // V2.18.16：临时弹窗也不留直角——下拉走库内自绘圆角框、按钮走自绘圆角按钮。
-                // 【坑】KxPillComboBox 是 Panel 外壳，必须同时给 Width 和 Height，只给 Width
-                // 会按默认高度算圆角、被画成扁椭圆（V2.18.25 实拍坐实）。
-                var cmbCam = new Kaleidoscope.UI.WinForms.KxPillComboBox
-                {
-                    DropDownStyle = ComboBoxStyle.DropDownList,
-                    Location = new Point(16, 34),
-                    Width = 132,
-                    Height = 30
-                };
-                foreach (var n in camNames) cmbCam.Items.Add(n);
-
-                // 点位号用 NumericUpDown（V2.18.36）：允许直接输入表里没有的新号 = 新建点位。
-                // 不用可编辑下拉，是因为"候选列表 + 新建"两件事混在一个控件里容易误选/误触发；
-                // 数字框上下限明确、输入即所见（信息标签同步提示"新建/已存在/在别的窗口"）。
-                var nudPoint = new NumericUpDown
-                {
-                    Location = new Point(160, 36),
-                    Width = 96,
-                    Minimum = 1,
-                    Maximum = 9999,
-                    TextAlign = HorizontalAlignment.Center
-                };
-
-                var cmbProg = new Kaleidoscope.UI.WinForms.KxPillComboBox
-                {
-                    DropDownStyle = ComboBoxStyle.DropDownList,
-                    Location = new Point(268, 34),
-                    Width = 176,
-                    Height = 30
-                };
-                cmbProg.Items.Add(NoSwitch);
-                for (int p = 0; p <= 127; p++)
-                    cmbProg.Items.Add(p.ToString(System.Globalization.CultureInfo.InvariantCulture));
-
-                var lblInfo = new Label
-                {
-                    Location = new Point(16, 74),
-                    Size = new Size(428, 52),
-                    AutoSize = false,
-                    ForeColor = AppTheme.TextSecondary
-                };
-
-                // 输入联动：相机/点位号变化 → 程序号自动带出该点位已配值，并提示
-                // "新建 / 未被占用 / 在别的窗口将交换 / 本窗口当前点位"。
-                Action syncFromInputs = () =>
-                {
-                    int ci = cmbCam.SelectedIndex;
-                    if (ci < 0 || ci >= camIds.Count) return;
-                    int camId = camIds[ci];
-                    int stationNo = (int)nudPoint.Value;
-
-                    int prog = ResolveProgramNo(camId, stationNo);
-                    // 防御：手改配置可能写入 0~127 之外的程序号，直接 +1 当索引会越界
-                    // （cmbProg 只有【不切换】+0~127 共 129 项）；越界按【不切换】处理。
-                    cmbProg.SelectedIndex = (prog >= 0 && prog <= 127) ? prog + 1 : 0;
-
-                    bool exists = HasStationRow(IndexOfCameraById(camId), stationNo);
-                    int occupied = FindWindowIndexByPoint(camId, stationNo, idx);
-                    if (!exists)
-                        lblInfo.Text = I18n.T(
-                            $"确定后将为【{camNames[ci]}】在型号「{_matrixModel}」下新建点位 {stationNo}（点位数 +1，窗口自动补齐）。",
-                            $"OK will create point {stationNo} for {camNames[ci]} under model \"{_matrixModel}\" (point count +1, windows auto-expanded).");
-                    else if (occupied >= 0)
-                        lblInfo.Text = I18n.T(
-                            $"该点位当前在【窗口 {occupied + 1}】，确定后两个窗口交换点位（禁用状态随点位迁移）。",
-                            $"This point is currently in Window {occupied + 1}; OK will swap the two windows' points (disabled state follows the point).");
-                    else if (item == null)
-                        lblInfo.Text = I18n.T(
-                            "该点位尚未分配给任何窗口，确定后放入本窗口。",
-                            "This point is not assigned to any window; OK will place it here.");
-                    else
-                        lblInfo.Text = I18n.T(
-                            $"本窗口当前点位：{FormatPointCandidate(item)}。",
-                            $"Current point of this window: {FormatPointCandidate(item)}.");
-                };
-
-                cmbCam.SelectedIndexChanged += (s, e) => { if (!syncing) syncFromInputs(); };
-                nudPoint.ValueChanged += (s, e) => { if (!syncing) syncFromInputs(); };
-
-                var ok = new Kaleidoscope.UI.WinForms.KxPillButton
-                {
-                    Text = I18n.T("确定", "OK"),
-                    DialogResult = DialogResult.OK,
-                    Location = new Point(268, 148),
-                    Width = 80,
-                    Height = 28,
-                    Accent = AppTheme.PrimaryBlue,
-                    ForeColor = Color.White
-                };
-                var cancel = new Kaleidoscope.UI.WinForms.KxPillButton
-                {
-                    Text = I18n.T("取消", "Cancel"),
-                    DialogResult = DialogResult.Cancel,
-                    Location = new Point(356, 148),
-                    Width = 84,
-                    Height = 28,
-                    Accent = AppTheme.SecondaryButtonBackground,
-                    ForeColor = AppTheme.TextPrimary,
-                    BorderColor = AppTheme.Border,
-                    BorderWidth = 1
-                };
-
-                f.Controls.Add(lblCam); f.Controls.Add(lblPoint); f.Controls.Add(lblProg);
-                f.Controls.Add(cmbCam); f.Controls.Add(nudPoint); f.Controls.Add(cmbProg);
-                f.Controls.Add(lblInfo);
-                f.Controls.Add(ok); f.Controls.Add(cancel);
-                f.AcceptButton = ok; f.CancelButton = cancel;
-
-                // 初始化：先选中相机/点位（syncing 抑制联动），再带出程序号、最后刷新提示。
-                cmbCam.SelectedIndex = initCam;
-                nudPoint.Value = initStationNo;
-                int initProg = item != null ? ResolveProgramNo(item.CameraId, item.StationNo) : -1;
-                cmbProg.SelectedIndex = (initProg >= 0 && initProg <= 127) ? initProg + 1 : 0;
-                syncing = false;
-                syncFromInputs();
-
-                if (f.ShowDialog(this) == DialogResult.OK && cmbCam.SelectedIndex >= 0)
-                {
-                    chosenCam = cmbCam.SelectedIndex;
-                    chosenStation = (int)nudPoint.Value;
-                    chosenProgram = cmbProg.SelectedIndex <= 0 ? -1 : cmbProg.SelectedIndex - 1;
+                    foreach (var sp in viewCam.ProgramsFor(_matrixModel))
+                    {
+                        if (sp == null || sp.StationNo < 1) continue;
+                        if (!wc.Stations.Contains(sp.StationNo)) wc.Stations.Add(sp.StationNo);
+                    }
                 }
+                wc.Stations.Sort();
+                wheelCameras.Add(wc);
             }
-            if (chosenCam < 0) return;               // 用户取消
 
-            int chosenCamId = camIds[chosenCam];
+            int chosenCamId;
+            int chosenStation;
+            int chosenProgram;
+            using (var f = new PointWheelForm(
+                idx + 1,
+                _matrixModel,
+                wheelCameras,
+                camIds[initCam],
+                initStationNo,
+                ResolveProgramNo,
+                (cameraId, stationNo) =>
+                {
+                    // 动态提示：判定顺序与旧弹窗 syncFromInputs 完全一致
+                    if (!HasStationRow(IndexOfCameraById(cameraId), stationNo))
+                        return new PointWheelStationInfo(PointWheelStationKind.New, -1, "");
+                    int occupied = FindWindowIndexByPoint(cameraId, stationNo, idx);
+                    if (occupied >= 0)
+                        return new PointWheelStationInfo(PointWheelStationKind.InOtherWindow, occupied, "");
+                    if (item == null)
+                        return new PointWheelStationInfo(PointWheelStationKind.Unassigned, -1, "");
+                    return new PointWheelStationInfo(PointWheelStationKind.Current, -1, FormatPointCandidate(item));
+                }))
+            {
+                if (f.ShowDialog(this) != DialogResult.OK) return;   // 用户取消
+                chosenCamId = f.SelectedCameraId;
+                chosenStation = f.SelectedStationNo;
+                chosenProgram = f.SelectedProgramNo;
+            }
+            if (chosenCamId <= 0) return;
+
             var target = new WindowPointItem { CameraId = chosenCamId, StationNo = chosenStation };
             int camIdx = IndexOfCameraById(chosenCamId);
             bool isNewStation = !HasStationRow(camIdx, chosenStation);

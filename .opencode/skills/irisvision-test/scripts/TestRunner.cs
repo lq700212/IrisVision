@@ -1314,6 +1314,20 @@ internal static class TestRunner
             Eq("显式limit优先于配置", 1, oneRow.Count);
             var exact = svc.QueryPieces(DateTime.Now.AddMinutes(-5), DateTime.Now.AddMinutes(5), "SN-UT-0001", 0);
             Eq("SN命中1件不受上限影响", 1, exact.Count);
+
+            // —— V2.18.40：SN 支持"部分关键词"模糊查询（用户要求：不用输完整 SN）——
+            // 后端 QueryPieces 一直是 `sn LIKE '%kw%'`（V2.18.2 起），这里把契约锁死，
+            // 防止以后有人为"优化索引"改成等值匹配或前缀匹配（LIKE 'kw%'）。
+            var fuzzy = svc.QueryPieces(DateTime.Now.AddMinutes(-5), DateTime.Now.AddMinutes(5), "UT-000", 10);
+            Eq("部分SN模糊匹配（UT-000 命中3件）", 3, fuzzy.Count);
+            var fuzzyTail = svc.QueryPieces(DateTime.Now.AddMinutes(-5), DateTime.Now.AddMinutes(5), "0002", 10);
+            Eq("尾号片段模糊匹配（0002 命中1件）", 1, fuzzyTail.Count);
+            var fuzzyLower = svc.QueryPieces(DateTime.Now.AddMinutes(-5), DateTime.Now.AddMinutes(5), "sn-ut-0001", 10);
+            Eq("模糊匹配不区分ASCII大小写（小写关键词命中大写SN）", 1, fuzzyLower.Count);
+            var fuzzyMiddle = svc.QueryPieces(DateTime.Now.AddMinutes(-5), DateTime.Now.AddMinutes(5), "-UT-000", 10);
+            Eq("中间片段模糊匹配（-UT-000 命中3件）", 3, fuzzyMiddle.Count);
+            var fuzzyNone = svc.QueryPieces(DateTime.Now.AddMinutes(-5), DateTime.Now.AddMinutes(5), "ZZZZ", 10);
+            Eq("无关关键词不误命中", 0, fuzzyNone.Count);
         }
         finally
         {

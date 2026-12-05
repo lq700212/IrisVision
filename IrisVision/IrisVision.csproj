@@ -169,6 +169,10 @@
     <Compile Include="Views\WindowPointForm.Designer.cs">
       <DependentUpon>WindowPointForm.cs</DependentUpon>
     </Compile>
+    <!-- V2.18.37：窗口点位编辑弹窗（光环转盘版，取代原内联"相机/点位/程序号"表单） -->
+    <Compile Include="Views\PointWheelForm.cs">
+      <SubType>Form</SubType>
+    </Compile>
     <!-- DeveloperModeForm：开发者模式窗体（原名 DevTestForm；V1.12.0 起开发者账号 dev 登录进入，
          PLC/相机通讯手动验证 + V2.15.10 账号管理） -->
     <Compile Include="Views\DeveloperModeForm.cs">
@@ -219,6 +223,9 @@
     <!-- SimpleXlsxWriter：零依赖极简 XLSX 生成器（V2.18.3，报表导出 Excel 用） -->
     <Compile Include="Utils\SimpleXlsxWriter.cs" />
     <Compile Include="Utils\S7SignalCodec.cs" />
+    <!-- V2.18.40：毛玻璃背景走库内 Kaleidoscope.UI.WinForms.KxFrost（算法内核
+         Kaleidoscope.UI/Shared/KxFrostCore.cs，WinForms/WPF 双栈链接同一份源文件；
+         宿主 V2.18.40 迭代期自建的 Utils\ImageBlur.cs 已删除，不再各写一套）。 -->
     <!-- V2.18.13：界面圆角/胶囊统一入口（封装库内 Kaleidoscope.UI.WinForms 的圆角控件族） -->
     <Compile Include="Utils\UiRound.cs" />
     <Compile Include="Controls\CameraDisplayControl.cs">
@@ -233,6 +240,8 @@
     </Compile>
     <!-- V2.18.24：标题栏下拉菜单（自绘圆角卡片 + 文字行 + 悬停高亮 + 分组分隔线） -->
     <Compile Include="Controls\DropdownMenu.cs" />
+    <!-- V2.18.37：双环"光环转盘"选择控件（外环=点位号、内环=程序号，拖/滚/点/键盘 + 弹簧惯性动画） -->
+    <Compile Include="Controls\WheelDial.cs" />
     <Compile Include="Models\AppConfig.cs" />
     <Compile Include="Models\WindowData.cs" />
     <Compile Include="Services\PlcService.cs" />

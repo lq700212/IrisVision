@@ -38,6 +38,7 @@ using IrisVision.Services;
 using IrisVision.Utils;
 using IrisVision.Views;
 using Kaleidoscope.Security;
+using Kaleidoscope.UI.Frost;
 using Kaleidoscope.UI.WinForms;
 
 internal static class UiProbe
@@ -54,6 +55,14 @@ internal static class UiProbe
     private static void Eq<T>(string name, T expected, T actual)
     {
         Check(name + " (期望=" + expected + ", 实际=" + actual + ")", Equals(expected, actual));
+    }
+
+    /// <summary>某类型是否存在指定名字的公开静态方法（重载安全）。</summary>
+    private static bool HasPublicStatic(Type type, string name)
+    {
+        return type != null
+            && type.GetMethods(BindingFlags.Public | BindingFlags.Static)
+                .Any(m => m.Name == name);
     }
 
     [STAThread]
@@ -76,6 +85,7 @@ internal static class UiProbe
     {
         TestWindowPointGrid();
         TestWindowEditing();
+        TestPointWheelForm();
         TestModelIndexForm();
         TestSerialDialogs();
         TestActivationForm();
@@ -1346,6 +1356,539 @@ internal static class UiProbe
         }
     }
 
+    // ─────────── ⑪ 光环转盘编辑弹窗（V2.18.37）───────────
+    /// <summary>
+    /// 双击窗口格子弹出的"光环转盘"编辑弹窗（PointWheelForm + WheelDial）。
+    ///
+    /// 【为什么要有这一组】V2.18.37 把原生的"相机下拉 + 两个 NumericUpDown"弹窗换成
+    /// 自绘双环转盘，业务契约（SelectedCameraId/StationNo/ProgramNo）没变，但候选列表、
+    /// 索引映射、切换联动全靠代码算——这些是纯 UI 行为，TestRunner 的逻辑用例覆盖不到：
+    ///   ① 内环 129 项的顺序（0~127 在前、【不切换】在最后一位索引 128）——改回"不切换"
+    ///      放最前会让主刻度错位、且 SetProgram 的索引映射整体偏移（用户看到的程序号错）；
+    ///   ② 外环 = 该相机已有点位升序；不在候选的点位要能临时追加（新建点位入口）；
+    ///   ③ 切相机后外环整批换、程序号按新相机 resolver 重算；
+    ///   ④ 中心手输的合法范围 1~9999（0/超界不生效）；
+    ///   ⑤ 关闭幂等（确定/取消只认第一次，防动画期间重复设置 DialogResult）；
+    ///   ⑥ 绘制路径能真跑（自绘 GDI+ 资源/字体/渐变，异常会让弹窗直接崩）；
+    ///   ⑦ 固定像素布局锚点（转盘/摘要/提示卡/按钮行互不重叠）；
+    ///   ⑧ WindowPointForm.EditWindowPoint 的 IL 里确实 new 了新弹窗（入口没被改回旧实现）。
+    /// 【红线】不 ShowDialog（会卡死探针）；构造后只反射调用，用完立即 Dispose 停动画定时器。
+    /// </summary>
+    private static void TestPointWheelForm()
+    {
+        Console.WriteLine();
+        Console.WriteLine("── ⑪ 光环转盘弹窗 PointWheelForm：双环候选/联动/手输/布局（V2.18.37）──");
+
+        // 假数据：上相机 20 个点位、下相机 4 个；程序号 = 点位 % 5。
+        var cams = new List<PointWheelCamera>
+        {
+            new PointWheelCamera
+            {
+                Index = 0, CameraId = 2, Name = "上相机",
+                Stations = Enumerable.Range(1, 20).ToList()
+            },
+            new PointWheelCamera
+            {
+                Index = 1, CameraId = 1, Name = "下相机",
+                Stations = new List<int> { 1, 2, 3, 4 }
+            }
+        };
+
+        var form = new PointWheelForm(12, "U171", cams, 2, 10,
+            (camId, st) => st % 5,
+            (camId, st) => st == 3
+                ? new PointWheelStationInfo(PointWheelStationKind.InOtherWindow, 4, "")
+                : new PointWheelStationInfo(PointWheelStationKind.Unassigned, -1, ""));
+        try
+        {
+            var wheel = (WheelDial)GetField(form, "_wheel");
+
+            // ── ① 结果契约默认值：初始相机/点位/程序号 ──
+            Eq("初始相机=上相机(2)", 2, form.SelectedCameraId);
+            Eq("初始点位=10", 10, form.SelectedStationNo);
+            Eq("初始程序号=10%5=0", 0, form.SelectedProgramNo);
+
+            // ── ② 外环 = 该相机已有点位升序，定位到当前点位 ──
+            Eq("外环候选=上相机20点位", 20, wheel.OuterRing.Items.Count);
+            Eq("外环首项=点位1", 1, wheel.OuterRing.Items[0].Value);
+            Eq("外环末项=点位20", 20, wheel.OuterRing.Items[19].Value);
+            Eq("外环定位到点位10（索引9）", 9, wheel.OuterRing.Index);
+            Eq("外环不启用密集刻度（MajorEvery=1）", 1, wheel.OuterRing.MajorEvery);
+
+            // ── ③ 内环 = 程序 0~127 +【不切换】（129 项），主刻度每 8 项 ──
+            Eq("内环候选=129项（0~127+不切换）", 129, wheel.InnerRing.Items.Count);
+            Eq("内环索引0=程序0", 0, wheel.InnerRing.Items[0].Value);
+            Eq("内环索引127=程序127", 127, wheel.InnerRing.Items[127].Value);
+            Eq("内环索引128=不切换(-1)", -1, wheel.InnerRing.Items[128].Value);
+            Eq("内环主刻度每8项（0/8/…/120）", 8, wheel.InnerRing.MajorEvery);
+            Eq("内环定位=程序0（索引0）", 0, wheel.InnerRing.Index);
+
+            // ── ④ 外环换点位 → 程序号跟着 resolver 走 ──
+            Call(form, "SelectStation", 12);                 // 12 % 5 = 2
+            Eq("选点位12→点位号更新", 12, form.SelectedStationNo);
+            Eq("选点位12→程序号=2", 2, form.SelectedProgramNo);
+            Eq("选点位12→内环索引=2", 2, wheel.InnerRing.Index);
+
+            // ── ⑤ 新建点位（不在候选）：外环追加并升序，结果契约跟随 ──
+            Call(form, "SelectStation", 25);
+            Eq("新建点位25→外环候选+1", 21, wheel.OuterRing.Items.Count);
+            Eq("新建点位25→选中25", 25, form.SelectedStationNo);
+            Eq("新建点位25→排在外环末位", 25, wheel.OuterRing.Items[20].Value);
+            Eq("新建点位25→程序号=0", 0, form.SelectedProgramNo);
+
+            // ── ⑥ 不切换（-1）→ 内环索引 128，结果契约 -1 ──
+            Call(form, "SetProgram", -1, false);
+            Eq("不切换→SelectedProgramNo=-1", -1, form.SelectedProgramNo);
+            Eq("不切换→内环索引=128", 128, wheel.InnerRing.Index);
+
+            // ── ⑦ 切相机：外环整批换成下相机点位（当前点位不在候选→临时追加）──
+            Call(form, "SwitchCamera", 1);
+            Eq("切下相机→SelectedCameraId=1", 1, form.SelectedCameraId);
+            Eq("切下相机→外环=4+当前点位25=5项", 5, wheel.OuterRing.Items.Count);
+            Eq("切下相机→当前点位仍在（25）", 25, form.SelectedStationNo);
+            Eq("切下相机→程序号按新相机重算=0", 0, form.SelectedProgramNo);
+
+            // ── ⑧ 中心手输：合法 1~9999 生效；0/超界不生效 ──
+            Call(form, "BeginCenterEdit");
+            var txt = (TextBox)GetField(form, "_txtCenter");
+            // 未 Show 的窗体子控件读 Visible 恒 false（父链不可见），只能断言状态标志与预填值
+            Check("手输框已进入编辑态（_centerEditing + 预填当前点位25）",
+                (bool)GetField(form, "_centerEditing")
+                && wheel.CenterEditing
+                && txt.Text == "25"
+                && txt.Bounds.Size == new Size(160, 44));
+            txt.Text = "9999";
+            Call(form, "CommitCenterEdit");
+            Eq("手输9999→点位号=9999", 9999, form.SelectedStationNo);
+            Check("手输提交后退出编辑态", !(bool)GetField(form, "_centerEditing"));
+
+            Call(form, "BeginCenterEdit");
+            txt.Text = "0";                                   // 非法：点位从 1 起
+            Call(form, "CommitCenterEdit");
+            Eq("手输0→不生效（保持9999）", 9999, form.SelectedStationNo);
+            Call(form, "BeginCenterEdit");
+            txt.Text = "10000";                               // 非法：上限 9999
+            Call(form, "CommitCenterEdit");
+            Eq("手输10000→不生效（保持9999）", 9999, form.SelectedStationNo);
+
+            // ── ⑨ 关闭幂等：第一次结果定调，动画期间第二次不覆盖 ──
+            Call(form, "CloseWithResult", DialogResult.OK);
+            Check("确定→进入关闭动画(_closing)", (bool)GetField(form, "_closing"));
+            Eq("确定→挂起结果=OK", DialogResult.OK, (DialogResult)GetField(form, "_pendingResult"));
+            Call(form, "CloseWithResult", DialogResult.Cancel);
+            Eq("动画期间再取消→不覆盖结果", DialogResult.OK, (DialogResult)GetField(form, "_pendingResult"));
+
+            // ── ⑩ 固定像素布局锚点（V2.18.40 全屏毛玻璃遮罩：内容区 560×560 屏幕居中） ──
+            // 窗体本身覆盖鼠标所在屏幕（无边框全屏遮罩），表盘/按钮固定在屏幕中央的
+            // 560×560 内容区里——控件坐标 = 内容区坐标 + 居中偏移(_ox/_oy)。
+            var screen = Screen.FromPoint(Cursor.Position);
+            Eq("窗体是全屏遮罩（Bounds=鼠标所在屏幕）", screen.Bounds, form.Bounds);
+            Check("全屏窗口 TopMost（盖住任务栏）+ 无边框 + 手动定位",
+                form.TopMost && form.FormBorderStyle == FormBorderStyle.None
+                && form.StartPosition == FormStartPosition.Manual);
+            int ox = (int)GetField(form, "_ox");
+            int oy = (int)GetField(form, "_oy");
+            Check("内容区 560×560 在屏幕上居中（_ox/_oy）",
+                ox == Math.Max(0, (form.ClientSize.Width - 560) / 2)
+                && oy == Math.Max(0, (form.ClientSize.Height - 560) / 2));
+            Eq("转盘位置=内容区(80,80)+居中偏移", new Rectangle(ox + 80, oy + 80, 400, 400), wheel.Bounds);
+            var btnOk = (Control)GetField(form, "_btnOk");
+            var btnCancel = (Control)GetField(form, "_btnCancel");
+            var btnManual = (Control)GetField(form, "_btnManual");
+            Check("右下悬浮确定钮=(412,412)+偏移 56×56",
+                btnOk.Bounds == new Rectangle(ox + 412, oy + 412, 56, 56));
+            Check("右上悬浮取消钮=(428,96)+偏移 36×36（_btnCancel 别名，V2.18.40 移到右上）",
+                btnCancel.Bounds == new Rectangle(ox + 428, oy + 96, 36, 36));
+            Check("左下悬浮【手输点位】=(72,430)+偏移 96×36",
+                btnManual.Bounds == new Rectangle(ox + 72, oy + 430, 96, 36));
+            Check("V2.18.40 全屏窗体不裁圆形 Region（矩形遮罩，圆裁只在 WheelDial 自身）",
+                form.Region == null);
+            Check("V2.18.40 旧圆形裁切方法已删除（ApplyCircleRegion 不存在）",
+                typeof(PointWheelForm).GetMethod("ApplyCircleRegion",
+                    BindingFlags.NonPublic | BindingFlags.Instance) == null);
+
+            // ── ⑪ 透明范围（V2.18.39 窗体空白假透明；V2.18.40 转盘/按钮实底）──
+            // ① 关闭钮必须是自绘版：库内 KxCloseButton 会铺满 NormalBackColor 白方块，
+            //    圆钮上的四角白块很突兀（V2.18.39 用户反馈来源之一）。
+            Check("关闭钮是自绘版（WheelCloseButton，非库 KxCloseButton）",
+                btnCancel.GetType().Name == "WheelCloseButton");
+            // ② 关闭钮圆外四角仍透明（透出窗体空白），但**圆内必须有实底**
+            //    （V2.18.40 用户："转盘和按钮本身不要透明"）——底色存在 _fillNormal，
+            //    alpha 必须 255（不能是半透明/透明），且不能是 Transparent。
+            Check("关闭钮圆外背景=Transparent（四角透出窗体空白）",
+                btnCancel.BackColor == Color.Transparent);
+            var closeFillField = btnCancel.GetType().GetField("_fillNormal",
+                BindingFlags.Instance | BindingFlags.NonPublic);
+            Check("V2.18.40 关闭钮圆内实底（_fillNormal alpha=255）",
+                closeFillField != null
+                && ((Color)closeFillField.GetValue(btnCancel)).A == 255);
+
+            // 关闭钮像素验证：圆内（避开 ✕ 交叉点）应为 _fillNormal 实底色
+            bool closePainted = true;
+            Color closePixel = Color.Empty;
+            try
+            {
+                using (var bmp = new Bitmap(36, 36))
+                using (var g = Graphics.FromImage(bmp))
+                {
+                    btnCancel.GetType()
+                        .GetMethod("OnPaint", BindingFlags.NonPublic | BindingFlags.Instance)
+                        .Invoke(btnCancel, new object[]
+                        {
+                            new PaintEventArgs(g, new Rectangle(0, 0, 36, 36))
+                        });
+                    closePixel = bmp.GetPixel(18, 5);   // 圆心正上方 13px：圆内、避开 ✕
+                }
+            }
+            catch { closePainted = false; }
+            Check("V2.18.40 关闭钮圆内画实底（像素=_fillNormal）",
+                closePainted && closeFillField != null
+                && closePixel.ToArgb() == ((Color)closeFillField.GetValue(btnCancel)).ToArgb());
+
+            // ③ 窗体未 Show（探针不显示）时没有截屏快照，OnPaintBackground 必须白底兜底不崩；
+            //    截图能力本身依赖真实屏幕，这里只锁"兜底路径存在且可绘制"。
+            //    V2.18.40 全屏化后位图尺寸必须用 ClientSize（屏幕尺寸），不能写死 560。
+            Size clientSize = form.ClientSize;
+            bool bgPainted = true;
+            try
+            {
+                using (var bmp = new Bitmap(clientSize.Width, clientSize.Height))
+                using (var g = Graphics.FromImage(bmp))
+                {
+                    typeof(PointWheelForm).GetMethod("OnPaintBackground",
+                        BindingFlags.NonPublic | BindingFlags.Instance)
+                        .Invoke(form, new object[]
+                        {
+                            new PaintEventArgs(g, new Rectangle(0, 0, clientSize.Width, clientSize.Height))
+                        });
+                }
+            }
+            catch { bgPainted = false; }
+            Check("V2.18.40 无快照时 OnPaintBackground 白底兜底不崩", bgPainted);
+
+            // ⑤ V2.18.40：拖动功能按用户实机反馈删除（试过 WM_NCLBUTTONDOWN 但没生效，
+            //    用户要求固定不动）。这里锁"不许再加回来"。
+            Check("V2.18.40 拖动辅助已删除（DragMoveHelper 类型不存在）",
+                typeof(WheelDial).Assembly.GetType("IrisVision.Utils.DragMoveHelper") == null);
+            Check("V2.18.40 转盘拖动状态机已删除（_formDragArmed 不存在）",
+                typeof(WheelDial).GetField("_formDragArmed",
+                    BindingFlags.Instance | BindingFlags.NonPublic) == null);
+
+            // ⑥ V2.18.40 背景 = 毛玻璃，算法内核已抽到 kaleidoscope 库共享层
+            //    （Kaleidoscope.UI/Shared/KxFrostCore.cs：WinForms KxFrost 与 WPF
+            //      KxWpfFrost 链接同一份源文件；宿主不再自建 ImageBlur）。
+            Check("V2.18.40 库内 KxFrost 适配存在（BoxBlur + Blur + CreateBackdrop）",
+                HasPublicStatic(typeof(KxFrost), "BoxBlur")
+                && HasPublicStatic(typeof(KxFrost), "Blur")
+                && HasPublicStatic(typeof(KxFrost), "CreateBackdrop")
+                && HasPublicStatic(typeof(KxFrost), "TryCreateBackdrop"));
+            Check("V2.18.40 跨栈毛玻璃内核存在（Process/Downscale/BoxBlur/ApplyTint）",
+                HasPublicStatic(typeof(KxFrostCore), "Process")
+                && HasPublicStatic(typeof(KxFrostCore), "Downscale")
+                && HasPublicStatic(typeof(KxFrostCore), "BoxBlur")
+                && HasPublicStatic(typeof(KxFrostCore), "ApplyTint"));
+            Check("V2.18.40 宿主旧 ImageBlur 已删除（算法只在库内一份）",
+                typeof(WheelDial).Assembly.GetType("IrisVision.Utils.ImageBlur") == null);
+
+            // 磨砂层必须半透明：alpha=0 等于没磨砂（还是透明玻璃）、alpha=255 等于实色
+            // （糊成一块板、没有玻璃感）。V2.18.40 定档"更透"= 浅 90 / 深 100：
+            // 底层行列/按钮轮廓可见、文字仍读不出；≥150 会把轮廓一起盖掉（实拍坐实），
+            // <60 底下的文字就快能认出来了。alpha 只锁范围，防被悄悄改回"白雾/黑雾"。
+            // 参数唯一来源 = 库 KxFrostOptions（宿主 FrostTintColor/FrostScaleDown/FrostRadius/
+            // FrostPasses 四个成员已随重构删除，直查库值，防止宿主与库两处各写一套）。
+            int lightTintAlpha = KxFrostOptions.ForTheme(false).Tint.A;
+            int darkTintAlpha = KxFrostOptions.ForTheme(true).Tint.A;
+            Check("V2.18.40 磨砂层半透明（0 < alpha < 255）",
+                lightTintAlpha > 0 && lightTintAlpha < 255
+                && darkTintAlpha > 0 && darkTintAlpha < 255);
+            Check("V2.18.40 磨砂层定档更透（alpha 70~140）",
+                lightTintAlpha >= 70 && lightTintAlpha <= 140
+                && darkTintAlpha >= 70 && darkTintAlpha <= 140);
+            Eq("V2.18.40 浅色磨砂色定档 α90", 90, lightTintAlpha);
+            Eq("V2.18.40 深色磨砂色定档 α100", 100, darkTintAlpha);
+
+            // 模糊强度定档 = 2×3·2 轮（缩到 1/2、半径 3、2 轮）：4×5·3 轮把底层糊成
+            // 纯白/纯黑雾（用户反馈"过于不透明了一点"的主因），2×3·2 轮保留界面块面
+            // 轮廓、仍读不出文字。库默认值即宿主观感档，锁死防回归。
+            var frostDefaults = new KxFrostOptions();
+            Check("V2.18.40 模糊强度定档（库默认 2×3·2 轮）",
+                frostDefaults.ScaleDown == 2
+                && frostDefaults.Radius == 3
+                && frostDefaults.Passes == 2);
+
+            // 毛玻璃绘制路径：塞一张与客户区同尺寸的纯色图进 _backdrop（全屏缓存图就是
+            // 这个尺寸），OnPaintBackground 必须用 DrawImageUnscaled 原样贴上——真实截图
+            // 依赖屏幕，交给实拍；这里只锁绘制逻辑与"预放大缓存"的尺寸契约。
+            var bdField = typeof(PointWheelForm).GetField("_backdrop",
+                BindingFlags.Instance | BindingFlags.NonPublic);
+            bool frostPainted = false;
+            Color frostPixel = Color.Empty;
+            if (bdField != null)
+            {
+                using (var big = new Bitmap(clientSize.Width, clientSize.Height))
+                {
+                    using (var g = Graphics.FromImage(big)) g.Clear(Color.FromArgb(12, 34, 56));
+                    bdField.SetValue(form, big);
+                    using (var bmp = new Bitmap(clientSize.Width, clientSize.Height))
+                    using (var g = Graphics.FromImage(bmp))
+                    {
+                        typeof(PointWheelForm).GetMethod("OnPaintBackground",
+                            BindingFlags.NonPublic | BindingFlags.Instance)
+                            .Invoke(form, new object[]
+                            {
+                                new PaintEventArgs(g, new Rectangle(0, 0, clientSize.Width, clientSize.Height))
+                            });
+                        frostPixel = bmp.GetPixel(4, 4);
+                    }
+                    bdField.SetValue(form, null);   // 归还所有权，避免 form.Dispose 二次释放
+                    frostPainted = true;
+                }
+            }
+            Check("V2.18.40 全屏毛玻璃缓存图原样贴满（像素=缓存图色）",
+                frostPainted && frostPixel.ToArgb() == Color.FromArgb(12, 34, 56).ToArgb());
+
+            // Z-order：悬浮控件必须在 400×400 转盘之上（Controls.Add 默认加到最底部，
+            // 后加的按钮会被转盘盖住——V2.18.38 实拍"确定按钮凭空消失"的根因）
+            int idxWheel = form.Controls.GetChildIndex(wheel);
+            Check("悬浮按钮 z-order 在转盘之上",
+                form.Controls.GetChildIndex(btnOk) < idxWheel
+                && form.Controls.GetChildIndex(btnManual) < idxWheel
+                && form.Controls.GetChildIndex(btnCancel) < idxWheel);
+
+            // 圆形 Region 断言已删除（V2.18.40 全屏矩形遮罩）——"Region == null"锚点见 ⑩ 段。
+
+            var tabs = (List<KxPillButton>)GetField(form, "_tabs");
+            Eq("相机胶囊Tab数量=2", 2, tabs.Count);
+            Check("胶囊Tab在转盘上方、不重叠",
+                tabs.Count == 2 && tabs[0].Bottom <= wheel.Top && tabs[1].Bottom <= wheel.Top);
+
+            // 刻度数字常显档位（V2.18.38：±4 = 9 个数字覆盖 144°，间隔 18° 清晰不挤）
+            Eq("刻度文字范围：21项环=4（±4，144°）", 4, WheelDial.ResolveTextRange(21));
+            Eq("刻度文字范围：40项环=3", 3, WheelDial.ResolveTextRange(40));
+            Eq("刻度文字范围：129项环=2", 2, WheelDial.ResolveTextRange(129));
+
+            // ── ⑪ 入口未被改回旧实现：EditWindowPoint 的 IL 必须含 PointWheelForm 构造令牌 ──
+            var edit = typeof(WindowPointForm).GetMethod("EditWindowPoint",
+                BindingFlags.NonPublic | BindingFlags.Instance);
+            int ctorToken = typeof(PointWheelForm).GetConstructors()[0].MetadataToken;
+            byte[] il = edit == null || edit.GetMethodBody() == null
+                ? null : edit.GetMethodBody().GetILAsByteArray();
+            bool hasNewWheel = false;
+            if (il != null)
+            {
+                for (int i = 0; i + 4 <= il.Length; i++)
+                {
+                    if (il[i] == (byte)(ctorToken & 0xFF)
+                        && il[i + 1] == (byte)((ctorToken >> 8) & 0xFF)
+                        && il[i + 2] == (byte)((ctorToken >> 16) & 0xFF)
+                        && il[i + 3] == (byte)((ctorToken >> 24) & 0xFF))
+                    { hasNewWheel = true; break; }
+                }
+            }
+            Check("EditWindowPoint 已改为构造 PointWheelForm（IL 含 newobj 令牌）", hasNewWheel);
+        }
+        finally
+        {
+            form.Dispose();
+        }
+
+        // ── ⑫ WheelDial 独立绘制/半径/滚轮命中（弹窗 Dispose 后单独验，避免相互影响）──
+        var dial = new WheelDial();
+        try
+        {
+            dial.Size = new Size(420, 420);
+            dial.SetOuterItems(
+                Enumerable.Range(1, 20)
+                    .Select(n => new WheelDialItem { Text = n.ToString(), Value = n })
+                    .ToList(), 0);
+            var innerItems = new List<WheelDialItem>();
+            for (int p = 0; p <= 127; p++)
+                innerItems.Add(new WheelDialItem { Text = p.ToString(), Value = p });
+            innerItems.Add(new WheelDialItem { Text = "—", Value = -1, Special = true });
+            dial.SetInnerItems(innerItems, 0);
+            dial.InnerRing.MajorEvery = 8;
+            dial.CenterSubText = "上相机 · P000";
+
+            bool painted = true;
+            try
+            {
+                using (var bmp = new Bitmap(420, 420))
+                using (var g = Graphics.FromImage(bmp))
+                {
+                    typeof(WheelDial).GetMethod("OnPaint",
+                        BindingFlags.NonPublic | BindingFlags.Instance)
+                        .Invoke(dial, new object[]
+                        {
+                            new PaintEventArgs(g, new Rectangle(0, 0, 420, 420))
+                        });
+                }
+            }
+            catch { painted = false; }
+            Check("转盘 OnPaint 全路径可绘制（双环+中心+指针+光晕）", painted);
+
+            Check("转盘半径已计算且双环不重叠",
+                dial.OuterRing.OuterRadius > dial.OuterRing.InnerRadius
+                && dial.OuterRing.InnerRadius > dial.InnerRing.OuterRadius
+                && dial.InnerRing.OuterRadius > dial.InnerRing.InnerRadius);
+            Rectangle cc = dial.CenterCircleBounds;
+            Check("中心圆命中区在控件中心（±2px）",
+                Math.Abs(cc.X + cc.Width / 2 - 210) <= 2
+                && Math.Abs(cc.Y + cc.Height / 2 - 210) <= 2);
+
+            int before = dial.OuterRing.Index;
+            dial.ScrollAt(-120, new Point(210, 18));          // 顶部 = 外环带
+            Eq("滚轮在外环区滚动→外环索引+1", before + 1, dial.OuterRing.Index);
+
+            // 弹簧必须指向目标（V2.18.38 符号修正回归：旧版 −ω²·diff 会越拉越远/震荡，
+            // 现场表现就是"转盘松手后很难自己停下来"）
+            var ring = dial.OuterRing;
+            dial.SetRingIndex(ring, 5, false);
+            ring.Angle = -3f * ring.Step;     // 人为偏到第 3 项，目标第 5 项
+            ring.Target = -5f * ring.Step;
+            ring.Velocity = 0f;
+            ring.Dragging = false;
+            ring.Inertia = false;
+            var stepSpring = typeof(WheelDial).GetMethod("StepSpring",
+                BindingFlags.NonPublic | BindingFlags.Instance);
+            for (int i = 0; i < 200; i++)
+                stepSpring.Invoke(dial, new object[] { ring, 0.016f });
+            Check("弹簧 200 帧内收敛到目标（符号修正回归）",
+                Math.Abs(ring.Angle - ring.Target) < 0.1f && Math.Abs(ring.Velocity) < 0.5f);
+
+            // 惯性边界钳位：甩过列表头/尾必须停住，不能取模绕回另一头（中心数字会跳变）
+            ring.Angle = -ring.Step * (ring.Items.Count - 1) - 50f;
+            ring.Velocity = -500f;
+            var clamp = typeof(WheelDial).GetMethod("ClampAngleToEnds",
+                BindingFlags.NonPublic | BindingFlags.Static);
+            clamp.Invoke(null, new object[] { ring });
+            Check("惯性越界钳到末项、速度清零",
+                Math.Abs(ring.Angle - (-ring.Step * (ring.Items.Count - 1))) < 0.01f
+                && Math.Abs(ring.Velocity) < 0.01f);
+
+            ring.Angle = 40f;
+            ring.Velocity = 600f;
+            clamp.Invoke(null, new object[] { ring });
+            Check("惯性越界钳到首项(0)、速度清零",
+                Math.Abs(ring.Angle) < 0.01f && Math.Abs(ring.Velocity) < 0.01f);
+
+            // ── V2.18.40 转盘实底盘面（用户："转盘本身不要透明"）──
+            // OnPaint 第一件事 g.Clear(BackColor) 铺满盘底；Region 只负责裁圆外四角。
+            // 直接绘制到 bitmap 后取角落像素 = 盘底色（Region 不参与 Graphics 裁剪）。
+            Color discPixel = Color.Empty;
+            using (var bmp = new Bitmap(420, 420))
+            using (var g = Graphics.FromImage(bmp))
+            {
+                typeof(WheelDial).GetMethod("OnPaint",
+                    BindingFlags.NonPublic | BindingFlags.Instance)
+                    .Invoke(dial, new object[]
+                    {
+                        new PaintEventArgs(g, new Rectangle(0, 0, 420, 420))
+                    });
+                discPixel = bmp.GetPixel(2, 2);
+            }
+            Check("V2.18.40 转盘盘底实色铺满（角落像素=BackColor、不透明）",
+                discPixel.ToArgb() == dial.BackColor.ToArgb()
+                && dial.BackColor.A == 255);
+
+            // 圆形 Region：圆外四角不可见（透出窗体空白），中心可见
+            Check("V2.18.40 转盘圆形 Region（四角裁掉、中心可见）",
+                dial.Region != null
+                && !dial.Region.IsVisible(new Point(1, 1))
+                && !dial.Region.IsVisible(new Point(418, 418))
+                && dial.Region.IsVisible(new Point(210, 210)));
+
+            // ── V2.18.40 毛玻璃模糊内核（库 KxFrost/KxFrostCore 纯函数，与窗体解耦直测）──
+            // V2.18.40 迭代：算法已从宿主 ImageBlur 迁到库共享内核（WinForms KxFrost
+            // 与 WPF KxWpfFrost 同一份 Process），这里直测库公开 API 的数值契约。
+            bool solidKept = false, edgeSoftened = false, frostOk = false, coreOk = false;
+            {
+                // ① 纯色图模糊后仍是纯色（盒式模糊不改变均匀区域）
+                using (var solid = new Bitmap(8, 8))
+                {
+                    using (var g = Graphics.FromImage(solid))
+                        g.Clear(Color.FromArgb(90, 120, 150));
+                    KxFrost.BoxBlur(solid, 2, 2);
+                    Color c = solid.GetPixel(4, 4);
+                    solidKept = c.R == 90 && c.G == 120 && c.B == 150 && c.A == 255;
+                }
+
+                // ② 黑白分界模糊后出现中间灰（真的糊了，不是原样返回）
+                using (var edge = new Bitmap(16, 16))
+                {
+                    using (var g = Graphics.FromImage(edge))
+                    {
+                        g.Clear(Color.Black);
+                        g.FillRectangle(Brushes.White, 8, 0, 8, 16);
+                    }
+                    KxFrost.BoxBlur(edge, 2, 1);
+                    int r = edge.GetPixel(8, 8).R;
+                    edgeSoftened = r > 10 && r < 245;
+                }
+
+                // ③ Blur：输出 1/4 尺寸、黑底叠白 alpha=128 → 中灰
+                using (var src = new Bitmap(40, 40))
+                {
+                    using (var g = Graphics.FromImage(src)) g.Clear(Color.Black);
+                    using (Bitmap small = KxFrost.Blur(src, 4, 2, 2,
+                        Color.FromArgb(128, 255, 255, 255)))
+                    {
+                        Color c = small.GetPixel(5, 5);
+                        // 共享内核 ApplyTint 把结果 alpha 固定写 255（磨砂玻璃是不透明遮罩，
+                        // 不是半透明窗）；R 落在黑底+α128 白的混合中灰区间。
+                        frostOk = small.Width == 10 && small.Height == 10
+                            && c.R > 100 && c.R < 160 && c.A == 255;
+                    }
+                }
+
+                // ④ 共享内核 Process 直测（WPF 侧 KxWpfFrost 走的就是同一个函数）：
+                //    40×40 黑底 + 2 倍缩小 → 20×20；浅色 α90 磨砂色叠黑底后
+                //    R ≈ 244×90/255 ≈ 86，alpha 固定 255。
+                byte[] black = new byte[40 * 40 * 4];
+                for (int i = 0; i < black.Length; i += 4)
+                {
+                    black[i] = 0; black[i + 1] = 0; black[i + 2] = 0; black[i + 3] = 255;
+                }
+                byte[] coreSmall = KxFrostCore.Process(black, 40, 40, 160,
+                    KxFrostSettings.ForTheme(false), out int coreW, out int coreH);
+                int coreR = coreSmall[2];
+                coreOk = coreW == 20 && coreH == 20
+                    && coreSmall[3] == 255 && coreR > 60 && coreR < 120;
+            }
+            Check("KxFrost.BoxBlur 纯色区域不变（盒式模糊正确）", solidKept);
+            Check("KxFrost.BoxBlur 黑白分界出现中间灰（确实模糊）", edgeSoftened);
+            Check("KxFrost.Blur 输出 1/4 尺寸 + 磨砂色合成", frostOk);
+            Check("KxFrostCore.Process 共享内核直测（1/2 尺寸 + α90 叠色）", coreOk);
+
+            // 主题调色板：浅色=深字、深色=浅字（透明后深色主题下刻度必须可读，
+            // 旧版固定深蓝灰刻度在深底上会看不见）
+            string prevTheme = AppTheme.Theme;
+            try
+            {
+                var colField = typeof(WheelDial).GetField("_colCenterText",
+                    BindingFlags.Instance | BindingFlags.NonPublic);
+                AppTheme.Theme = "Light";
+                using (var lightDial = new WheelDial())
+                {
+                    Check("V2.18.39 浅色主题中心文字=深蓝灰",
+                        colField != null
+                        && (Color)colField.GetValue(lightDial) == Color.FromArgb(31, 45, 61));
+                }
+                AppTheme.Theme = "Dark";
+                using (var darkDial = new WheelDial())
+                {
+                    Check("V2.18.39 深色主题中心文字=浅色（深底可读）",
+                        colField != null
+                        && (Color)colField.GetValue(darkDial) == Color.FromArgb(240, 244, 247));
+                }
+            }
+            finally { AppTheme.Theme = prevTheme; }
+        }
+        finally
+        {
+            dial.Dispose();
+        }
+    }
+
     // ─────────── ③ 产品型号配置窗：预载/深拷贝隔离/确定写回/删除 ───────────
     private static void TestModelIndexForm()
     {
@@ -1624,6 +2167,21 @@ internal static class UiProbe
             Check("查询按钮已接线", btnQuery != null && btnQuery.Enabled);
             Check("导出按钮已接线", btnExport != null);
             Check("导出按钮文案为 Excel（V2.18.3 由 CSV 改 xlsx）", btnExport != null && btnExport.Text.Contains("Excel"));
+            // V2.18.40：SN 输入框支持"部分关键词"模糊查询的可见性 —— 占位提示 + 禁用输入法。
+            // 后端 LIKE '%kw%' 本来就是模糊匹配，但操作员不知道能只输一部分；输入法全角
+            // 字符会让 LIKE 匹配落空，所以 SN 框必须 ImeMode.Disable。
+            var txtSn = (TextBox)t.GetField("_txtSn", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(frm);
+            Check("V2.18.40 SN 输入框已创建且禁用输入法（防全角字符匹配落空）",
+                txtSn != null && txtSn.ImeMode == ImeMode.Disable);
+            bool cueOk = true;
+            try
+            {
+                // 未 Show 时句柄可能未创建，方法内部应先判 IsHandleCreated 再发消息（安全跳过）
+                t.GetMethod("ApplySnCueBanner", BindingFlags.NonPublic | BindingFlags.Instance)
+                    .Invoke(frm, null);
+            }
+            catch { cueOk = false; }
+            Check("V2.18.40 SN 占位提示方法可安全调用（句柄未创建时不抛）", cueOk);
             Check("窗体无原生边框（自定义菜单栏）", frm.FormBorderStyle == FormBorderStyle.None);
             Check("自定义菜单栏已创建且停靠顶部", titleBar != null && titleBar.Dock == DockStyle.Top);
             Check("菜单栏三按钮已创建（最小化/最大化/关闭）", btnMin != null && btnMax != null && btnCloseBar != null);
@@ -1658,6 +2216,7 @@ internal static class UiProbe
             frm.Location = new Point(-3000, -3000);
             frm.Show();
             Application.DoEvents();
+            Check("V2.18.40 Show 后 SN 框句柄已创建（占位提示可生效）", txtSn.IsHandleCreated);
             try { btnQuery.PerformClick(); Application.DoEvents(); Check("未启用时点查询不崩", true); }
             catch (Exception ex) { Check("未启用时点查询不崩 (异常:" + ex.GetType().Name + ")", false); }
 

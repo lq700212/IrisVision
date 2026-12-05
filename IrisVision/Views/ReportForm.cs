@@ -19,7 +19,7 @@ namespace IrisVision.Views
     /// │  [图标] 本地数据报表                                      —  □  ✕  ← 三按钮      │
     /// │         按件记录 SN、上下相机结果与每个点位明细（本机 SQLite，不参与生产）        │
     /// ├──────────────────────────────────────────────────────────────────────────────────┤
-    /// │  开始[日期▼] 结束[日期▼] SN[__________] [查询] [导出 Excel]                      │
+    /// │  开始[日期▼] 结束[日期▼] SN[输部分即可] [查询] [导出 Excel]                      │
     /// ├──────────────────────────────────────────────────────────────────────────────────┤
     /// │  件级表格 gridPieces：时间 | SN | 型号 | 上相机 | 下相机 | 总结果 | 点位数 | OK | NG | 耗时 │
     /// │  （右侧竖直滚动条；选中某件 → 下方自动加载该件的点位明细）                        │
@@ -34,6 +34,14 @@ namespace IrisVision.Views
     /// 光看 MES 一条 NG 无法定位是哪个相机、哪个点位、切了哪个程序、图存在哪。本窗口直接查
     /// 本机报表库：件级行回答"这个 SN 最后是什么结论"，选中后下方点位明细回答"哪个点位 NG"，
     /// 双击明细行可直接打开归档图片复盘。
+    ///
+    /// 【SN 模糊查询（V2.18.40）】用户要求"不用输完整 SN，输入部分也能查"——后端
+    /// ReportService.QueryPieces 从 V2.18.2 起就是 `sn LIKE '%关键词%'` 的部分匹配，
+    /// 本窗只需把 SN 框文本原样当关键词传下去（DoQuery → QueryPieces，参数名 snKeyword）。
+    /// 为避免操作员误以为必须输全码，SN 框用 EM_SETCUEBANNER 显示灰色占位提示
+    /// "输入部分 SN 即可查询"（HandleCreated 后设置，切换语言时重设）；SN 框还禁用
+    /// 输入法（ImeMode.Disable）——SN 都是半角字母数字，中文全角字符会让 LIKE 匹配落空。
+    /// 查询结果为 0 件时状态栏会提醒"检查时间范围、SN 可只输部分"，避免误判功能失效。
     ///
     /// 【无边框 + 自定义菜单栏（V2.18.3）】按用户要求去掉原生标题栏，把原来的蓝色横幅做成窗口
     /// 的菜单栏：左侧图标+标题+副标题，右上角保留"最小化 / 最大化(还原) / 关闭"三个自绘按钮，
@@ -61,8 +69,14 @@ namespace IrisVision.Views
         [DllImport("user32.dll", EntryPoint = "SendMessageW")]
         private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
 
+        // EM_SETCUEBANNER：给 TextBox 设灰色占位提示（V2.18.40，SN 框"输入部分即可"）。
+        // 与上面 SendMessage 不同签名（lParam 是字符串），必须另声明一个；EntryPoint 同样显式写。
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "SendMessageW")]
+        private static extern IntPtr SendMessageCue(IntPtr hWnd, int msg, IntPtr wParam, string lParam);
+
         private const int WM_NCLBUTTONDOWN = 0xA1;   // 非客户区按下左键（交系统进入拖动循环）
         private const int HTCAPTION = 0x2;           // 命中区域=标题栏
+        private const int EM_SETCUEBANNER = 0x1501;  // TextBox 占位提示（wParam=1 表示有焦点时也显示）
 
         private readonly ReportService _report;
 
@@ -197,7 +211,11 @@ namespace IrisVision.Views
                 Width = 155, Location = new Point(256, 11)
             };
             _lblSn = new Label { AutoSize = true, Text = "SN", Location = new Point(420, 15), ForeColor = AppTheme.TextPrimary };
-            _txtSn = new TextBox { Width = 200, Location = new Point(446, 11) };
+            // V2.18.40：SN 框支持"输部分关键词"模糊查询（后端 LIKE '%kw%'）——
+            // 禁用输入法（SN 都是半角字母数字，中文全角会让 LIKE 匹配落空），
+            // 灰色占位提示由 ApplySnCueBanner 在句柄创建后设置（当前语言）。
+            _txtSn = new TextBox { Width = 200, Location = new Point(446, 11), ImeMode = ImeMode.Disable };
+            _txtSn.HandleCreated += (s, e) => ApplySnCueBanner();
             // V2.18.16：自绘按钮不读系统 BackColor，配色走 Accent/ForeColor/BorderColor。
             _btnQuery = new Kaleidoscope.UI.WinForms.KxPillButton
             {
@@ -473,6 +491,30 @@ namespace IrisVision.Views
             _gridStations.Columns[4].HeaderText = I18n.T("耗时(ms)", "Duration(ms)");
             _gridStations.Columns[5].HeaderText = I18n.T("图片路径", "Image path");
             _gridStations.Columns[6].HeaderText = I18n.T("时间", "Time");
+            // V2.18.40：SN 占位提示按当前语言重设（句柄未创建时由 HandleCreated 事件补设）
+            ApplySnCueBanner();
+        }
+
+        /// <summary>
+        /// 给 SN 输入框设灰色占位提示（V2.18.40）：让操作员一眼知道"输入部分 SN 就能查"。
+        /// <para>用 Win32 EM_SETCUEBANNER（WinForms TextBox 没有 PlaceholderText 属性，
+        /// 那是 .NET Core 3.0+ 才有的；本项目 .NET Framework 4.7.2 只能用这个）。</para>
+        /// <para>必须在句柄创建后调用：构造 ApplyLanguage 时窗口通常还没建句柄，
+        /// 由 <c>_txtSn.HandleCreated</c> 事件兜底；两处都调、幂等（重复设置无副作用）。</para>
+        /// <para>失败（极端系统/权限）静默忽略——占位提示只是提示，绝不影响查询功能。</para>
+        /// </summary>
+        private void ApplySnCueBanner()
+        {
+            try
+            {
+                if (_txtSn == null || !_txtSn.IsHandleCreated) return;
+                string cue = I18n.T("输入部分 SN 即可模糊查询", "Partial SN is enough");
+                SendMessageCue(_txtSn.Handle, EM_SETCUEBANNER, (IntPtr)1, cue);
+            }
+            catch (Exception)
+            {
+                // 占位提示失败不影响查询（功能本身与提示无关）
+            }
         }
 
         /// <summary>按当前主题上色（模态期间主题不变，打开瞬间上色即可，无需订阅 ThemeChanged）。</summary>
@@ -558,14 +600,21 @@ namespace IrisVision.Views
                             _gridPieces.Rows[0].Selected = true;
                         if (_gridPieces.Rows.Count == 0)
                             FillStationGrid();
-                        _lblStatus.Text = _lastCapped
+                        _lblStatus.Text = rows.Count == 0
+                            // V2.18.40：0 件时明确提示"SN 可以只输一部分"——很多现场以为必须输
+                            // 完整条码，输半截查不到就误判"报表坏了/不支持模糊查询"。
                             ? string.Format(
-                                I18n.T("共 {0} 件（已达显示上限，请缩小时间范围或按 SN 查询）；库：{1}",
-                                    "Total {0} piece(s) (display limit reached; narrow the time range or search by SN); db: {1}"),
-                                rows.Count, _report.DbFilePath)
-                            : string.Format(
-                                I18n.T("共 {0} 件；库：{1}", "Total {0} piece(s); db: {1}"),
-                                rows.Count, _report.DbFilePath);
+                                I18n.T("共 0 件（没有匹配记录：请检查时间范围；SN 支持输入部分关键词模糊查询）；库：{0}",
+                                    "0 piece(s) matched (check the time range; partial SN keywords are supported); db: {0}"),
+                                _report.DbFilePath)
+                            : _lastCapped
+                                ? string.Format(
+                                    I18n.T("共 {0} 件（已达显示上限，请缩小时间范围或按 SN 查询）；库：{1}",
+                                        "Total {0} piece(s) (display limit reached; narrow the time range or search by SN); db: {1}"),
+                                    rows.Count, _report.DbFilePath)
+                                : string.Format(
+                                    I18n.T("共 {0} 件；库：{1}", "Total {0} piece(s); db: {1}"),
+                                    rows.Count, _report.DbFilePath);
                     }));
                 }
                 catch (Exception) { /* 窗口已关闭：忽略 */ }
