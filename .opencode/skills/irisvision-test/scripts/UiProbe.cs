@@ -607,13 +607,16 @@ internal static class UiProbe
             Check("V2.18.27 悬停属性 PointLabelHovered 已删除",
                 cellT.GetProperty("PointLabelHovered", BindingFlags.Public | BindingFlags.Instance) == null);
 
-            // ── ⑥ 改程序号写回：SetProgramNo 落进"当前型号"表，不切换=删行 ──
+            // ── ⑥ 改程序号写回：SetProgramNo 落进"当前型号"表 ──
             Call(form, "SetProgramNo", 1, 2, 5);
             Eq("SetProgramNo 改 P7→P5", 5, (int)Call(form, "ResolveProgramNo", 1, 2));
+            // 【V2.18.36 语义修正】不切换（-1）不再删点位行：点位行存在=这台相机负责该点位，
+            // 与"拍之前切不切程序"是两件事。旧版（V2.18.25）用 -1 当删行入口，会让新建点位
+            // 选【不切换】时凭空消失（点位数缩水、窗口映射悬空）——这里锁住新语义防回退。
             Call(form, "SetProgramNo", 1, 2, -1);
             var edits = (List<Dictionary<string, List<StationProgramItem>>>)GetField(form, "_programEdits");
-            Check("不切换 = 从型号表里删行（不留 -1 行，运行时查不到就不切）",
-                edits[0]["U171"].All(x => x.StationNo != 2));
+            Check("V2.18.36 不切换 = 保留点位行（ProgramNo=-1，不再删行）",
+                edits[0]["U171"].Any(x => x.StationNo == 2 && x.ProgramNo == -1));
             Call(form, "SetProgramNo", 1, 2, 7);   // 还原成初始值，下面验写回
 
             // ── ⑦ 点确定：写回 CameraConfig.ModelStationPrograms（同实例引用）──
@@ -733,6 +736,83 @@ internal static class UiProbe
                     && geoWide.ProgramBadgeBounds.Top > geoWide.PointLabelBounds.Top);
 
                 geoForm.Close();
+            }
+
+            // ── ⑦-d V2.18.36 新增型号从零建点位（用户实报："新增型号后提示没有可用点位"）──
+            // 背景：V2.18.25 删掉"相机程序映射"表格后，新型号（没有任何点位表）双击格子只能弹
+            // "没有可用点位"的死胡同。现在【点位表…】批量建 + 双击弹窗输入新点位号两条入口：
+            // 点位落在编辑副本、窗口数随点位数增长、点确定写回型号表。
+            var newModelCams = new List<CameraConfig>
+            {
+                new CameraConfig { CameraId = 1, Name = "上相机", IpAddress = "19.87.6.213",
+                    StationPrograms = new List<StationProgramItem>(),
+                    ModelStationPrograms = new List<ModelStationPrograms>() },
+                new CameraConfig { CameraId = 2, Name = "下相机", IpAddress = "19.87.6.212",
+                    StationPrograms = new List<StationProgramItem>(),
+                    ModelStationPrograms = new List<ModelStationPrograms>() },
+            };
+            using (var mf = new WindowPointForm(
+                new List<int> { 1 }, 1, 1, newModelCams,
+                new List<bool> { true }, new List<string> { "U171", "daf" }, true, "daf",
+                new List<ModelWindowPointMap>()))
+            {
+                mf.StartPosition = FormStartPosition.Manual;
+                mf.Location = new Point(-3000, -3000);
+                mf.Show();
+                Application.DoEvents();
+
+                Eq("V2.18.36 新型号无点位 → 窗口数=1", 1, (int)GetField(mf, "_windowCount"));
+                Check("V2.18.36 点位表…按钮存在",
+                    mf.Controls.Find("btnEditPointTable", true).Length == 1);
+                Check("V2.18.36 点位表…批量入口已实现",
+                    typeof(WindowPointForm).GetMethod("OpenPointTableEditor",
+                        BindingFlags.NonPublic | BindingFlags.Instance) != null);
+                Check("V2.18.36 编辑视图/建点位辅助已实现",
+                    typeof(WindowPointForm).GetMethod("BuildEditCameraView",
+                        BindingFlags.NonPublic | BindingFlags.Instance) != null
+                    && typeof(WindowPointForm).GetMethod("ApplyPointTableChange",
+                        BindingFlags.NonPublic | BindingFlags.Instance) != null);
+
+                // 模拟双击弹窗里输入新点位号（弹窗本身是模态的，探针不能真弹）：直接调 SetProgramNo。
+                Call(mf, "SetProgramNo", 1, 1, 5);
+                Call(mf, "SetProgramNo", 1, 2, -1);     // 选【不切换】也必须保留点位行
+                Check("V2.18.36 不切换也建行（HasStationRow=true）",
+                    (bool)Call(mf, "HasStationRow", 0, 2));
+                // 注意：BuildPointCandidates 有"无参 / 带相机列表"两个重载，
+                // Call() 用 GetMethod(name) 会抛 AmbiguousMatchException，这里显式取无参重载。
+                var newCand = (List<WindowPointItem>)typeof(WindowPointForm)
+                    .GetMethod("BuildPointCandidates", BindingFlags.NonPublic | BindingFlags.Instance,
+                        null, Type.EmptyTypes, null)
+                    .Invoke(mf, null);
+                Check("V2.18.36 新点位立即可见（候选含点位1/2）",
+                    newCand.Any(p => p.CameraId == 1 && p.StationNo == 1)
+                    && newCand.Any(p => p.CameraId == 1 && p.StationNo == 2));
+
+                // 统一落位：窗口数按点位数补齐、新点位自动进空窗口。
+                Call(mf, "ApplyPointTableChange",
+                    new List<WindowPointItem>
+                    {
+                        new WindowPointItem { CameraId = 1, StationNo = 1 },
+                        new WindowPointItem { CameraId = 1, StationNo = 2 },
+                    }, 0);
+                Application.DoEvents();
+                Eq("V2.18.36 建 2 个点位 → 窗口数=2", 2, (int)GetField(mf, "_windowCount"));
+                var newMap = (List<WindowPointItem>)Call(mf, "_windowEditMap");
+                Check("V2.18.36 新点位自动落位（窗1=点位1、窗2=点位2）",
+                    newMap.Count == 2
+                    && newMap[0] != null && newMap[0].StationNo == 1
+                    && newMap[1] != null && newMap[1].StationNo == 2);
+
+                typeof(WindowPointForm).GetMethod("OnOk", BindingFlags.NonPublic | BindingFlags.Instance)
+                    .Invoke(mf, null);
+                var dafTable = newModelCams[0].ModelStationPrograms
+                    .FirstOrDefault(x => string.Equals(x.ModelName, "daf", StringComparison.OrdinalIgnoreCase));
+                Check("V2.18.36 确定写回新型号点位表（1→P5、2→不切换）",
+                    dafTable != null && dafTable.Programs.Count == 2
+                    && dafTable.Programs.Any(x => x.StationNo == 1 && x.ProgramNo == 5)
+                    && dafTable.Programs.Any(x => x.StationNo == 2 && x.ProgramNo == -1));
+
+                mf.Close();
             }
 
             // ── ⑧ 型号下拉切 Z121 → 矩阵按 Z121 点位表重建、程序号跟着换表 ──
@@ -955,6 +1035,18 @@ internal static class UiProbe
                          - (cmbM2.Top + cmbM2.Bottom) / 2) <= 4);
             Check("V2.18.35 底部按钮行只剩增加窗口+数量（在矩阵下方）",
                 btnAddWinP.Top >= pnlM.Bottom && nudAddP.Left > btnAddWinP.Right);
+            // V2.18.36：点位表…按钮在型号行中部（型号下拉右侧、恢复默认左侧），
+            // 不与两者重叠、不越出客户区；必须在矩阵上方（同一行）。
+            var btnPointsP = (Button)GetField(form, "btnEditPointTable");
+            Check("V2.18.36 点位表…按钮在型号行（矩阵上方）",
+                btnPointsP != null && btnPointsP.Top < pnlM.Top);
+            Check("V2.18.36 点位表…在型号下拉右侧、恢复默认左侧（互不重叠）",
+                btnPointsP.Left >= cmbM2.Right && btnPointsP.Right <= btnResetP.Left);
+            Check("V2.18.36 点位表…不越出客户区右缘",
+                btnPointsP.Width > 0 && btnPointsP.Right <= form.ClientSize.Width);
+            Check("V2.18.36 点位表…与型号下拉垂直对齐（中心差 ≤4px）",
+                Math.Abs((btnPointsP.Top + btnPointsP.Bottom) / 2
+                         - (cmbM2.Top + cmbM2.Bottom) / 2) <= 4);
             Check("V2.18.29 提示标签字段已删除",
                 t.GetField("lblHint", BindingFlags.NonPublic | BindingFlags.Instance) == null);
             Check("V2.18.29 格子ToolTip字段已删除",
@@ -1152,15 +1244,18 @@ internal static class UiProbe
             Eq("查表：下相机点位9程序号200越界→-1", -1, (int)Call(form, "ResolveProgramNo", 2, 9));
             Eq("查表：不存在的点位→-1", -1, (int)Call(form, "ResolveProgramNo", 1, 99));
 
-            // SetProgramNo：改值 / 改成不切换（-1 应删行）/ 写进的是"当前型号"表
+            // SetProgramNo：改值 / 改成不切换 / 写进的是"当前型号"表
+            // 【V2.18.36 语义修正】不切换（-1）不再删行：点位行存在=这台相机负责该点位，
+            // 与"拍之前切不切程序"无关。查询仍返回 -1（FindProgramNo 只认 0~127），
+            // 但行必须留下——否则新建点位选【不切换】会凭空消失（点位数缩水、映射悬空）。
             Call(form, "SetProgramNo", 1, 2, 5);
             Eq("SetProgramNo 改 P7→P5", 5, (int)Call(form, "ResolveProgramNo", 1, 2));
             Call(form, "SetProgramNo", 1, 2, -1);
             Eq("SetProgramNo 改不切换→-1", -1, (int)Call(form, "ResolveProgramNo", 1, 2));
             var edits = (List<Dictionary<string, List<StationProgramItem>>>)GetField(form, "_programEdits");
             var upU171 = edits[0]["U171"];
-            Check("不切换=从表里删行（不留 -1 行）",
-                upU171.All(x => x.StationNo != 2));
+            Check("V2.18.36 不切换=保留点位行（ProgramNo=-1，不再删行）",
+                upU171.Any(x => x.StationNo == 2 && x.ProgramNo == -1));
             Call(form, "SetProgramNo", 1, 2, 7);   // 还原，后续用例按原配置走
 
             // —— 型号下拉：取代原"相机+型号"双下拉（V2.18.25）——

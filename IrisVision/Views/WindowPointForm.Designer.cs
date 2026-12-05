@@ -7,6 +7,7 @@ namespace IrisVision.Views
     /// 布局请对照 WindowPointForm.cs 类注释里的 ASCII 布局图：
     ///   型号选择行（lblModel + cmbModel，V2.18.25 从"程序映射区"上移到矩阵上方，
     ///     用于在矩阵里预览/预配别的产品型号，不改主界面运营型号）
+    ///   型号行中部：点位表…（V2.18.36 新增，按相机批量建点位——新型号从零点位表的入口）
     ///   窗口↔点位矩阵（pnlMatrix + tblMatrix，格子是运行时代码生成的 WindowSlotCell，
     ///     不在设计器里；V2.18.21 起可拖拽换位；V2.18.25 起格子里直接显示/编辑相机程序号；
     ///     V2.18.28 起每格右上角自带禁用/启用小按钮）
@@ -59,6 +60,7 @@ namespace IrisVision.Views
         {
             this.lblModel = new System.Windows.Forms.Label();
             this.cmbModel = new Kaleidoscope.UI.WinForms.KxPillComboBox();
+            this.btnEditPointTable = new Kaleidoscope.UI.WinForms.KxPillButton();
             this.pnlMatrix = new System.Windows.Forms.Panel();
             this.tblMatrix = new System.Windows.Forms.TableLayoutPanel();
             this.btnReset = new Kaleidoscope.UI.WinForms.KxPillButton();
@@ -87,6 +89,17 @@ namespace IrisVision.Views
             this.cmbModel.Name = "cmbModel";
             this.cmbModel.Size = new System.Drawing.Size(150, 27);
             this.cmbModel.TabIndex = 16;
+            // 
+            // btnEditPointTable（V2.18.36：型号行中部，按相机批量建点位）
+            // 
+            // 位置紧跟型号下拉（78+150=228，留 10px 间距），不与右上角【恢复默认】抢位置；
+            // 宽 110 / 高 30 / Top=14 与 cmbModel（16..43）垂直居中，同一套尺寸口径。
+            this.btnEditPointTable.Location = new System.Drawing.Point(238, 14);
+            this.btnEditPointTable.Name = "btnEditPointTable";
+            this.btnEditPointTable.Size = new System.Drawing.Size(110, 30);
+            this.btnEditPointTable.TabIndex = 17;
+            this.btnEditPointTable.Text = "点位表…";
+            this.btnEditPointTable.UseVisualStyleBackColor = true;
             // 
             // pnlMatrix
             // 
@@ -189,6 +202,7 @@ namespace IrisVision.Views
             this.Controls.Add(this.btnReset);
             this.Controls.Add(this.pnlMatrix);
             this.Controls.Add(this.cmbModel);
+            this.Controls.Add(this.btnEditPointTable);
             this.Controls.Add(this.lblModel);
             this.Font = new System.Drawing.Font("微软雅黑", 10F);
             this.FormBorderStyle = System.Windows.Forms.FormBorderStyle.FixedDialog;
@@ -208,6 +222,7 @@ namespace IrisVision.Views
         // 设计器声明的字段（命名遵循匈牙利前缀规范）
         private Label lblModel;
         private Kaleidoscope.UI.WinForms.KxPillComboBox cmbModel;
+        private Kaleidoscope.UI.WinForms.KxPillButton btnEditPointTable;
         private Panel pnlMatrix;
         private TableLayoutPanel tblMatrix;
         private Kaleidoscope.UI.WinForms.KxPillButton btnReset;

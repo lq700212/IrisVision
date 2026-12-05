@@ -38,7 +38,7 @@ namespace IrisVision.Views
     ///
     /// ┌───────────────────────────────────────────────────────────────────┐
     /// │ 窗口/点位与相机程序配置                                              │
-    /// │ 型号: [cmbModel▾]                          [恢复默认] ← V2.18.35 移到这 │
+    /// │ 型号: [cmbModel▾] [点位表…]              [恢复默认] ← V2.18.35 移到这 │
     /// │ ┌──────────────────────────────┐                                   │
     /// │ │ 窗口↔点位矩阵（序号 + 方块两行）                                   │
     /// │ │ ┌──────┬──────┬──────┬──────┐                                    │
@@ -65,6 +65,8 @@ namespace IrisVision.Views
     ///      "看着窗口 5 的图、改着表格第 3 行"的错位操作；
     ///   ② 原表格的【新增映射】【删除选中行】语义（该点位不切程序）可以用程序号
     ///      选择框里的"不切换"选项表达，不需要独立行级增删；
+    ///      **V2.18.36 修正**：点位行的建立/删除是"点位表"本身的事，不能靠程序号下拉表达——
+    ///      见下方【V2.18.36 点位表从零建立】。
     ///   ③ 【编辑点位】已被 V2.18.21 的拖拽完全覆盖：候选点位 = 该型号各相机点位表
     ///      全部点位，而窗口数 ≥ 点位数 → 每个候选必然已被某窗口占用 → 选中必触发互换
     ///      = "把点位拖到那一格松手"，是同一个操作的两套入口，留一个即可；
@@ -79,6 +81,19 @@ namespace IrisVision.Views
     ///   max(行×列, 点位数+额外窗口)（见 DisplayConfig.ResolveLayout），点【确定】才写回配置。
     ///   空窗口的配置方式：双击弹窗选点位（若该点位已被别的窗口占用则两窗口交换），
     ///   或按住别的窗口点位方块拖进来（拖拽换位，见 SwapCells）。
+    ///
+    /// 【V2.18.36 点位表从零建立（新增型号后的死结）】
+    ///   V2.18.25 删掉"相机程序映射"表格后，"给一个从没配过的产品型号建第一个点位"变成死胡同：
+    ///   窗口数按点位数算（0 个 → 1 格）、双击弹窗又只能从"已有点位"里选 → 弹"没有可用点位"。
+    ///   现在补回建点位能力（**不回到主界面表格**，两个入口都只写编辑副本、点确定才生效）：
+    ///   ① 【点位表…】按钮（型号行、型号下拉右侧）：按相机给"起点~终点 + 默认程序号"批量建，
+    ///      已有点位保留原程序号，单相机单次上限 200 个；
+    ///   ② 【窗口 N】弹窗：相机下拉 + 点位号数字框（1~9999），输入表里没有的号 = 新建点位，
+    ///      点位数 +1、窗口自动补齐。
+    ///   布局计算与点位候选一律读**编辑副本视图**（BuildEditCameraView）——新点位还没写回
+    ///   原配置，直接读 _cameras 会看不见（点数不涨、窗口不增、候选仍为空）。
+    ///   ⚠️ SetProgramNo 的 -1（不切换）**不再删点位行**：点位行存在=这台相机负责该点位，
+    ///   与拍之前切不切程序无关；V2.18.25 曾用 -1 当"删行"，会让新点位选不切换时凭空消失。
     ///
     /// 【为什么这么做】
     ///   - 窗口总数 = 布局窗口数（DisplayConfig.ResolveLayout.windowCount：自适应=各相机按当前型号
@@ -512,7 +527,10 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
         {
             _matrixModel = model ?? "";
             // V2.18.32：窗口总数按"点位数 + 该型号额外窗口数"重算（见 ResolveExtraFor / ResolveLayout）。
-            var layout = DisplayConfig.ResolveLayout(_cameras, _matrixModel, _autoFit, _manualRows, _manualCols,
+            // V2.18.36：用编辑副本视图算——用户可能刚在【点位表…】给该型号新建了点位还没保存，
+            // 读原配置会把新点位漏掉（窗口数不涨、切回来又变少）。
+            var view = BuildEditCameraView();
+            var layout = DisplayConfig.ResolveLayout(view, _matrixModel, _autoFit, _manualRows, _manualCols,
                 ResolveExtraFor(_matrixModel));
             _rows = layout.rows;
             _cols = layout.cols;
@@ -524,7 +542,7 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
             // 【V2.14.x】载入已编辑映射时同样深拷贝（见构造处注释：直接引用会让"取消"也生效）。
             if (!_windowPointEdits.ContainsKey(_matrixModel))
             {
-                var defMap = DisplayConfig.DefaultWindowPointMap(_cameras, _matrixModel, _windowCount);
+                var defMap = DisplayConfig.DefaultWindowPointMap(view, _matrixModel, _windowCount);
                 var found = _windowPointMapsTarget.FirstOrDefault(x => x != null
                     && string.Equals(x.ModelName, _matrixModel, StringComparison.OrdinalIgnoreCase));
                 if (found != null && found.Points != null && found.Points.Count == defMap.Count)
@@ -590,7 +608,10 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
         private void AddWindows(int count)
         {
             int n = Math.Max(1, Math.Min(100, count));
-            int baseCount = Math.Max(1, DisplayConfig.WindowCountFor(_cameras, _matrixModel));
+            // V2.18.36：点位数也要用编辑副本视图算——刚新建的点位虽然没保存，但它已经占窗口，
+            // 用原配置算会让【增加窗口】的"已用数量"偏小、maxExtra 偏大。
+            var view = BuildEditCameraView();
+            int baseCount = Math.Max(1, DisplayConfig.WindowCountFor(view, _matrixModel));
             int currentExtra = ResolveExtraFor(_matrixModel);
             int maxExtra = Math.Max(0, 500 - baseCount);
             int targetExtra = Math.Min(maxExtra, currentExtra + n);
@@ -603,7 +624,7 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
             _extraEdits[_matrixModel] = targetExtra;
             _extraTouched.Add(_matrixModel);      // 用户真的加了窗口 → 点【确定】要写回 ExtraWindows
             // 重算行列/窗口总数，并把 _map/_enabled/映射尾部补齐（新增格子=空窗口 null）。
-            var layout = DisplayConfig.ResolveLayout(_cameras, _matrixModel, _autoFit, _manualRows, _manualCols,
+            var layout = DisplayConfig.ResolveLayout(view, _matrixModel, _autoFit, _manualRows, _manualCols,
                 targetExtra);
             _rows = layout.rows;
             _cols = layout.cols;
@@ -796,45 +817,64 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
         }
 
         /// <summary>
-        /// 把"某相机 + 当前型号 + 某点位"的程序号写进编辑副本。
-        /// <para>programNo = -1 → 从型号表删掉该行（等价旧表格【删除选中行】），运行时查不到就不发 PW。</para>
+        /// 【V2.18.36】取（或建）某相机在当前型号下的点位编辑副本表。
+        /// <para><b>为什么从 ProgramsFor 克隆、而不是 new 空表</b>：相机可能没有该型号的
+        /// ModelStationPrograms、靠 StationPrograms 默认表兜底（ProgramsFor 的回退逻辑）。
+        /// 若直接建空表，点【确定】写回型号表后运行时会优先读型号表 → 原来靠默认表兜底的
+        /// 点位全部失效。先把 ProgramsFor 的结果深拷贝进编辑副本，增删都在这份完整表上做，
+        /// 写回后运行时行为等价。</para>
+        /// <para><b>只读约束</b>：默认表 StationPrograms 永远不碰，写回型号表由 OnOk 统一负责。</para>
+        /// </summary>
+        private List<StationProgramItem> EnsureProgramTable(int camIdx)
+        {
+            if (camIdx < 0 || camIdx >= _cameras.Count || camIdx >= _programEdits.Count) return null;
+            var dict = _programEdits[camIdx];
+            if (!dict.TryGetValue(_matrixModel, out var list) || list == null)
+            {
+                list = CloneTable(_cameras[camIdx]?.ProgramsFor(_matrixModel));
+                dict[_matrixModel] = list;
+            }
+            return list;
+        }
+
+        /// <summary>
+        /// 把"某相机 + 当前型号 + 某点位"的程序号写进编辑副本（**V2.18.36 起恒保留点位行**）。
+        /// <para>programNo = -1 → 该点位【不切换程序】（运行时保持相机当前程序），但**点位行保留**：
+        /// 点位行存在 = "这台相机负责这个点位"，与"拍之前切不切程序"是两件事；0~127 = 切到对应程序。</para>
+        /// <para><b>为什么改（V2.18.36）</b>：V2.18.25 删掉相机程序映射表格后，"不切换"曾是删除点位行的
+        /// 唯一入口；而新建型号的点位表必须靠本方法建行——用户给新点位选"不切换"时旧实现会把刚建的
+        /// 点位删掉（点位凭空消失、窗口映射悬空、点位数缩水）。点位行的增删属于点位表维护，
+        /// 不应与程序号选择耦合。</para>
         /// <para>只写型号表：界面按 _matrixModel 查，改动必须落在同一张表才读得回；
         /// 默认表 StationPrograms 仅作运行时回退，界面不编辑。</para>
         /// </summary>
         private void SetProgramNo(int cameraId, int stationNo, int programNo)
         {
-            var cam = FindCameraById(cameraId);
-            if (cam == null || stationNo < 1) return;
-            int camIdx = _cameras.IndexOf(cam);
-            if (camIdx < 0 || camIdx >= _programEdits.Count) return;
+            int camIdx = IndexOfCameraById(cameraId);
+            if (camIdx < 0 || stationNo < 1) return;
+            var list = EnsureProgramTable(camIdx);
+            if (list == null) return;
 
-            // 取（或建）该相机在当前型号下的编辑副本表。_slot 已删，这里直接按 camIdx 取。
-            var dict = _programEdits[camIdx];
-            if (!dict.TryGetValue(_matrixModel, out var list) || list == null)
-            {
-                list = new List<StationProgramItem>();
-                dict[_matrixModel] = list;   // 记住：点确定时要把这个型号的表写回配置
-            }
-
-            // 先移除该点位的既有行（配没配过都移除），再按新值决定是否加回去——
+            // 先移除该点位的既有行（配没配过都移除），再按新值加回去——
             // 这样"改成别的程序号"和"改成不切换"走同一条路径，不会留下重复行。
             list.RemoveAll(x => x == null || x.StationNo == stationNo);
-            if (programNo >= 0 && programNo <= 127)
-                list.Add(new StationProgramItem { StationNo = stationNo, ProgramNo = programNo });
+            list.Add(new StationProgramItem { StationNo = stationNo, ProgramNo = programNo });
             list.Sort((a, b) => a.StationNo.CompareTo(b.StationNo));
         }
 
         /// <summary>
-        /// 弹【窗口 N】编辑框（双击格子任意位置触发，V2.18.32 用户需求）：
-        /// 左边选**程序号**（【不切换】+0~127），右边选**点位号**（当前型号各相机点位表的
-        /// 全部 (相机, 点位) 候选）——新增/空窗口双击即可同时设置点位和程序号。
-        /// <para>【点位冲突策略】选中的点位已被别的窗口占用时，确定后两个窗口**互换点位**
-        /// （与拖拽换位同一语义，禁用状态随点位迁移），保证"相机+点位"到窗口的反查键仍唯一；
-        /// 选的是空窗口自己的新点位则直接放入。点位集合不变，不会出现"点位悬空"。</para>
+        /// 弹【窗口 N】编辑框（双击格子任意位置触发，V2.18.32；V2.18.36 改三列 + 支持新建点位）：
+        /// 左选**相机**、中填**点位号**（1~9999，已有/新建都走同一处）、右选**程序号**（【不切换】+0~127）。
+        /// <para><b>V2.18.36 为什么改</b>：新增产品型号（如 daf）时相机里没有任何该型号的点位表，
+        /// 旧弹窗的点位下拉只能从"已有点位"里选 → 候选为空直接弹死胡同提示；而 V2.18.25 已删掉
+        /// "相机程序映射"表格，用户没有任何入口给新型号建第一个点位。改成"相机 + 可输入点位号"后，
+        /// 输入一个表里没有的号就是**新建点位**：确定时写进编辑副本、点位数 +1、矩阵自动补齐窗口。</para>
+        /// <para>【点位冲突策略（已有点位）】选中的点位已被别的窗口占用时，确定后两个窗口**互换点位**
+        /// （与拖拽换位同一语义，禁用状态随点位迁移），保证"相机+点位"到窗口的反查键仍唯一。</para>
+        /// <para>【新建点位落位】当前窗口是空窗口 → 新点位放这里；当前窗口已有点位 → 新点位按顺序
+        /// 填进第一个空窗口（不替换当前窗口的点位，避免原点位悬空）。窗口数随点位数自动增加。</para>
         /// <para>【程序号归属】程序号是"相机+点位"的属性（存各相机 ModelStationPrograms），
         /// 不是窗口的属性——换窗口不改程序号，换点位才换成新点位已配的程序号。</para>
-        /// <para>【为什么用弹窗】格子仅约 94px 宽，塞不下 129 项程序号 + 几十项点位下拉；
-        /// 弹窗还能显示"当前点位在窗口 N、确定后交换"的提示，避免改错对象。</para>
         /// </summary>
         private void EditWindowPoint(int idx)
         {
@@ -842,34 +882,46 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
             if (idx < 0 || idx >= map.Count) return;
             var item = map[idx];
 
-            // 点位候选 = 当前型号下各相机点位表条目（前上相机后下相机），去重防脏配置。
-            var points = BuildPointCandidates();
-            if (points.Count == 0)
+            // 相机候选 = 全部相机（V2.18.36：新建点位必须先选相机；已有点位也要能切到别台相机）。
+            var camIds = new List<int>();
+            var camNames = new List<string>();
+            for (int i = 0; i < _cameras.Count; i++)
             {
-                MessageBox.Show(I18n.T("当前型号没有可用的点位（请先在设置页的相机点位表里配置点位）。",
-                    "No point is available for the current model (configure camera point tables in Settings first)."),
-                    I18n.T("提示", "Notice"), MessageBoxButtons.OK, MessageBoxIcon.Information);
+                var cam = _cameras[i];
+                if (cam == null) continue;
+                int camId = cam.CameraId > 0 ? cam.CameraId : i + 1;
+                camIds.Add(camId);
+                camNames.Add(string.IsNullOrWhiteSpace(cam.Name)
+                    ? I18n.T($"相机{camId}", $"Cam{camId}")
+                    : cam.Name.Trim());
+            }
+            if (camIds.Count == 0)
+            {
+                ShowHint(I18n.T("当前没有可用的相机（请先在设置页添加相机）",
+                    "No camera available (add one in Settings first)"));
                 return;
             }
 
-            // 初始选中：本窗口已有点位 → 选中它；空窗口 → 选第一个还没被别的窗口占用的点位
-            // （全被占用时退回第一个，确定即与占用窗口交换）。
-            int pointSel = -1;
+            // 初始值：本窗口已有点位 → 用它；空窗口 → 第一台相机 + 该相机的下一个可用点位号。
+            int initCam = 0;
+            int initStationNo;
             if (item != null)
-                pointSel = points.FindIndex(p => p.CameraId == item.CameraId && p.StationNo == item.StationNo);
-            if (pointSel < 0)
             {
-                pointSel = 0;
-                for (int i = 0; i < points.Count; i++)
-                {
-                    if (FindWindowIndexByPoint(points[i].CameraId, points[i].StationNo, idx) < 0)
-                    { pointSel = i; break; }
-                }
+                int ci = camIds.IndexOf(item.CameraId);
+                if (ci >= 0) initCam = ci;
+                initStationNo = item.StationNo;
             }
+            else
+            {
+                initStationNo = NextStationNo(IndexOfCameraById(camIds[0]));
+            }
+            if (initStationNo < 1) initStationNo = 1;
+            if (initStationNo > 9999) initStationNo = 9999;
 
+            int chosenCam = -1;
+            int chosenStation = -1;
             int chosenProgram = -1;
-            int chosenPoint = -1;
-            bool syncing = true;                     // 初始化期间抑制下拉联动
+            bool syncing = true;                     // 初始化期间抑制联动
             using (var f = new Form
             {
                 Text = I18n.T("窗口" + (idx + 1), "Window " + (idx + 1)),
@@ -877,12 +929,12 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
                 MaximizeBox = false,
                 MinimizeBox = false,
                 StartPosition = FormStartPosition.CenterParent,
-                ClientSize = new Size(400, 170)
+                ClientSize = new Size(460, 188)
             })
             {
-                var lblProg = new Label
+                var lblCam = new Label
                 {
-                    Text = I18n.T("程序号", "Program"),
+                    Text = I18n.T("相机", "Camera"),
                     Location = new Point(16, 12),
                     AutoSize = true,
                     ForeColor = AppTheme.TextSecondary
@@ -890,52 +942,81 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
                 var lblPoint = new Label
                 {
                     Text = I18n.T("点位号", "Point"),
-                    Location = new Point(216, 12),
+                    Location = new Point(160, 12),
+                    AutoSize = true,
+                    ForeColor = AppTheme.TextSecondary
+                };
+                var lblProg = new Label
+                {
+                    Text = I18n.T("程序号", "Program"),
+                    Location = new Point(268, 12),
                     AutoSize = true,
                     ForeColor = AppTheme.TextSecondary
                 };
                 // V2.18.16：临时弹窗也不留直角——下拉走库内自绘圆角框、按钮走自绘圆角按钮。
                 // 【坑】KxPillComboBox 是 Panel 外壳，必须同时给 Width 和 Height，只给 Width
                 // 会按默认高度算圆角、被画成扁椭圆（V2.18.25 实拍坐实）。
-                var cmbProg = new Kaleidoscope.UI.WinForms.KxPillComboBox
+                var cmbCam = new Kaleidoscope.UI.WinForms.KxPillComboBox
                 {
                     DropDownStyle = ComboBoxStyle.DropDownList,
                     Location = new Point(16, 34),
-                    Width = 184,
+                    Width = 132,
+                    Height = 30
+                };
+                foreach (var n in camNames) cmbCam.Items.Add(n);
+
+                // 点位号用 NumericUpDown（V2.18.36）：允许直接输入表里没有的新号 = 新建点位。
+                // 不用可编辑下拉，是因为"候选列表 + 新建"两件事混在一个控件里容易误选/误触发；
+                // 数字框上下限明确、输入即所见（信息标签同步提示"新建/已存在/在别的窗口"）。
+                var nudPoint = new NumericUpDown
+                {
+                    Location = new Point(160, 36),
+                    Width = 96,
+                    Minimum = 1,
+                    Maximum = 9999,
+                    TextAlign = HorizontalAlignment.Center
+                };
+
+                var cmbProg = new Kaleidoscope.UI.WinForms.KxPillComboBox
+                {
+                    DropDownStyle = ComboBoxStyle.DropDownList,
+                    Location = new Point(268, 34),
+                    Width = 176,
                     Height = 30
                 };
                 cmbProg.Items.Add(NoSwitch);
                 for (int p = 0; p <= 127; p++)
                     cmbProg.Items.Add(p.ToString(System.Globalization.CultureInfo.InvariantCulture));
 
-                var cmbPoint = new Kaleidoscope.UI.WinForms.KxPillComboBox
-                {
-                    DropDownStyle = ComboBoxStyle.DropDownList,
-                    Location = new Point(216, 34),
-                    Width = 168,
-                    Height = 30
-                };
-                foreach (var p in points) cmbPoint.Items.Add(FormatPointCandidate(p));
-
                 var lblInfo = new Label
                 {
-                    Location = new Point(16, 72),
-                    Size = new Size(368, 36),
+                    Location = new Point(16, 74),
+                    Size = new Size(428, 52),
                     AutoSize = false,
                     ForeColor = AppTheme.TextSecondary
                 };
 
-                // 下拉联动：换点位 → 程序号自动切到该点位已配的程序号，并提示"是否与别的窗口交换"。
-                Action syncFromPoint = () =>
+                // 输入联动：相机/点位号变化 → 程序号自动带出该点位已配值，并提示
+                // "新建 / 未被占用 / 在别的窗口将交换 / 本窗口当前点位"。
+                Action syncFromInputs = () =>
                 {
-                    int pi = cmbPoint.SelectedIndex;
-                    if (pi < 0 || pi >= points.Count) return;
-                    var p = points[pi];
-                    int prog = ResolveProgramNo(p.CameraId, p.StationNo);
-                    cmbProg.SelectedIndex = prog < 0 ? 0 : prog + 1;
+                    int ci = cmbCam.SelectedIndex;
+                    if (ci < 0 || ci >= camIds.Count) return;
+                    int camId = camIds[ci];
+                    int stationNo = (int)nudPoint.Value;
 
-                    int occupied = FindWindowIndexByPoint(p.CameraId, p.StationNo, idx);
-                    if (occupied >= 0)
+                    int prog = ResolveProgramNo(camId, stationNo);
+                    // 防御：手改配置可能写入 0~127 之外的程序号，直接 +1 当索引会越界
+                    // （cmbProg 只有【不切换】+0~127 共 129 项）；越界按【不切换】处理。
+                    cmbProg.SelectedIndex = (prog >= 0 && prog <= 127) ? prog + 1 : 0;
+
+                    bool exists = HasStationRow(IndexOfCameraById(camId), stationNo);
+                    int occupied = FindWindowIndexByPoint(camId, stationNo, idx);
+                    if (!exists)
+                        lblInfo.Text = I18n.T(
+                            $"确定后将为【{camNames[ci]}】在型号「{_matrixModel}」下新建点位 {stationNo}（点位数 +1，窗口自动补齐）。",
+                            $"OK will create point {stationNo} for {camNames[ci]} under model \"{_matrixModel}\" (point count +1, windows auto-expanded).");
+                    else if (occupied >= 0)
                         lblInfo.Text = I18n.T(
                             $"该点位当前在【窗口 {occupied + 1}】，确定后两个窗口交换点位（禁用状态随点位迁移）。",
                             $"This point is currently in Window {occupied + 1}; OK will swap the two windows' points (disabled state follows the point).");
@@ -949,18 +1030,15 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
                             $"Current point of this window: {FormatPointCandidate(item)}.");
                 };
 
-                cmbPoint.SelectedIndexChanged += (s, e) =>
-                {
-                    if (syncing) return;
-                    syncFromPoint();
-                };
+                cmbCam.SelectedIndexChanged += (s, e) => { if (!syncing) syncFromInputs(); };
+                nudPoint.ValueChanged += (s, e) => { if (!syncing) syncFromInputs(); };
 
                 var ok = new Kaleidoscope.UI.WinForms.KxPillButton
                 {
                     Text = I18n.T("确定", "OK"),
                     DialogResult = DialogResult.OK,
-                    Location = new Point(212, 124),
-                    Width = 82,
+                    Location = new Point(268, 148),
+                    Width = 80,
                     Height = 28,
                     Accent = AppTheme.PrimaryBlue,
                     ForeColor = Color.White
@@ -969,8 +1047,8 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
                 {
                     Text = I18n.T("取消", "Cancel"),
                     DialogResult = DialogResult.Cancel,
-                    Location = new Point(302, 124),
-                    Width = 82,
+                    Location = new Point(356, 148),
+                    Width = 84,
                     Height = 28,
                     Accent = AppTheme.SecondaryButtonBackground,
                     ForeColor = AppTheme.TextPrimary,
@@ -978,27 +1056,49 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
                     BorderWidth = 1
                 };
 
-                f.Controls.Add(lblProg); f.Controls.Add(lblPoint);
-                f.Controls.Add(cmbProg); f.Controls.Add(cmbPoint);
+                f.Controls.Add(lblCam); f.Controls.Add(lblPoint); f.Controls.Add(lblProg);
+                f.Controls.Add(cmbCam); f.Controls.Add(nudPoint); f.Controls.Add(cmbProg);
                 f.Controls.Add(lblInfo);
                 f.Controls.Add(ok); f.Controls.Add(cancel);
                 f.AcceptButton = ok; f.CancelButton = cancel;
 
-                // 初始化选中（先点位、后程序号；期间不触发联动逻辑）。
-                cmbPoint.SelectedIndex = pointSel;
-                syncFromPoint();
+                // 初始化：先选中相机/点位（syncing 抑制联动），再带出程序号、最后刷新提示。
+                cmbCam.SelectedIndex = initCam;
+                nudPoint.Value = initStationNo;
+                int initProg = item != null ? ResolveProgramNo(item.CameraId, item.StationNo) : -1;
+                cmbProg.SelectedIndex = (initProg >= 0 && initProg <= 127) ? initProg + 1 : 0;
                 syncing = false;
+                syncFromInputs();
 
-                if (f.ShowDialog(this) == DialogResult.OK
-                    && cmbPoint.SelectedIndex >= 0 && cmbPoint.SelectedIndex < points.Count)
+                if (f.ShowDialog(this) == DialogResult.OK && cmbCam.SelectedIndex >= 0)
                 {
-                    chosenPoint = cmbPoint.SelectedIndex;
+                    chosenCam = cmbCam.SelectedIndex;
+                    chosenStation = (int)nudPoint.Value;
                     chosenProgram = cmbProg.SelectedIndex <= 0 ? -1 : cmbProg.SelectedIndex - 1;
                 }
             }
-            if (chosenPoint < 0) return;             // 用户取消
+            if (chosenCam < 0) return;               // 用户取消
 
-            var target = points[chosenPoint];
+            int chosenCamId = camIds[chosenCam];
+            var target = new WindowPointItem { CameraId = chosenCamId, StationNo = chosenStation };
+            int camIdx = IndexOfCameraById(chosenCamId);
+            bool isNewStation = !HasStationRow(camIdx, chosenStation);
+            int oldProgram = ResolveProgramNo(chosenCamId, chosenStation);
+
+            // 程序号是"相机+点位"的属性：任何情况下都写进编辑副本（V2.18.36 起 -1=不切换也保留点位行）。
+            SetProgramNo(chosenCamId, chosenStation, chosenProgram);
+
+            if (isNewStation)
+            {
+                // 新建点位：交给统一落位（优先当前空窗口，其余填空窗口），窗口数按点位数自动补齐。
+                ApplyPointTableChange(new List<WindowPointItem> { target }, idx);
+                LogHelper.Info($"型号「{_matrixModel}」新建点位 {FormatPointCandidate(target)}，程序号{(chosenProgram < 0 ? "不切换" : " P" + chosenProgram.ToString("D3"))}（点确定后生效）");
+                ShowHint(I18n.T($"已新建点位 {FormatPointCandidate(target)}（点确定后生效）",
+                    $"Point {FormatPointCandidate(target)} created (applies on OK)"));
+                return;
+            }
+
+            // 已有点位：沿用 V2.18.32 的分配/交换语义。
             bool pointChanged = item == null
                 || item.CameraId != target.CameraId || item.StationNo != target.StationNo;
 
@@ -1025,9 +1125,6 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
                 }
             }
 
-            // 程序号是"相机+点位"的属性：无论是否换点位，都把选中的程序号写到目标点位上。
-            int oldProgram = ResolveProgramNo(target.CameraId, target.StationNo);
-            SetProgramNo(target.CameraId, target.StationNo, chosenProgram);
             if (pointChanged || chosenProgram != oldProgram)
             {
                 LogHelper.Info(chosenProgram < 0
@@ -1039,27 +1136,284 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
         }
 
         /// <summary>
-        /// 【V2.18.32】当前型号下所有可分配的点位候选：各相机 ProgramsFor(型号) 的条目，
-        /// 按"相机列表顺序（前上后下）+ 点位表顺序"排列并去重。
-        /// <para>候选来源与窗口默认铺排（DefaultWindowPointMap）、运行时反查键完全同源，
-        /// 禁止另按"窗口数"或"点位号 1..N"自行生成（上下相机点位号会重复）。</para>
+        /// 【点位表…】按钮（V2.18.36，型号行中部）：给当前型号按相机批量建点位。
+        /// <para><b>解决什么</b>：新增产品型号（如 daf）后，该型号在每台相机下都没有点位表，
+        /// 窗口数塌成 1 个、双击也选不到任何点位——V2.18.25 删掉"相机程序映射"表格后，
+        /// 用户没有任何从零建表的入口。本弹窗对每台相机给出"起点~终点 + 默认程序号"，
+        /// 一次补齐一批点位（已有点位原样保留），比双击格子逐个建快得多。</para>
+        /// <para><b>只改编辑副本</b>：点位落在 _programEdits，点本窗【确定】才写回相机配置；
+        /// 取消则整体丢弃。程序号选【不切换】也照样建点位行（点位行=这台相机负责这个点位，
+        /// 与"拍之前切不切程序"是两件事）。</para>
+        /// <para><b>默认区间</b>：起点 1、终点 = 该相机已有点位最大值（无点位时 1）。
+        /// 这样"补建漏掉的点位"不会默认把整段重刷一遍；新型号想一次建 1~20 直接改终点即可。</para>
         /// </summary>
-        private List<WindowPointItem> BuildPointCandidates()
+        private void OpenPointTableEditor()
         {
-            var list = new List<WindowPointItem>();
+            // 收集可用相机（跳过 null；相机 ID 口径与界面/编辑副本一致：>0 用真编号，否则行序）。
+            var camIdxList = new List<int>();
+            var camIds = new List<int>();
+            var camNames = new List<string>();
             for (int i = 0; i < _cameras.Count; i++)
             {
                 var cam = _cameras[i];
                 if (cam == null) continue;
                 int camId = cam.CameraId > 0 ? cam.CameraId : i + 1;
-                var table = cam.ProgramsFor(_matrixModel);
-                if (table == null) continue;
-                foreach (var p in table)
+                camIdxList.Add(i);
+                camIds.Add(camId);
+                camNames.Add(string.IsNullOrWhiteSpace(cam.Name)
+                    ? I18n.T($"相机{camId}", $"Cam{camId}")
+                    : cam.Name.Trim());
+            }
+            if (camIdxList.Count == 0)
+            {
+                ShowHint(I18n.T("当前没有可用的相机（请先在设置页添加相机）",
+                    "No camera available (add one in Settings first)"));
+                return;
+            }
+
+            const int rowHeight = 40;
+            const int firstRowTop = 74;
+            int buttonTop = firstRowTop + camIdxList.Count * rowHeight + 8;
+            int clientHeight = buttonTop + 28 + 16;
+
+            var starts = new List<NumericUpDown>();
+            var ends = new List<NumericUpDown>();
+            var progs = new List<Kaleidoscope.UI.WinForms.KxPillComboBox>();
+            var pickedStart = new List<int>();
+            var pickedEnd = new List<int>();
+            var pickedProg = new List<int>();
+            bool confirmed = false;
+
+            using (var f = new Form
+            {
+                Text = I18n.T("点位表 - " + _matrixModel, "Point table - " + _matrixModel),
+                FormBorderStyle = FormBorderStyle.FixedDialog,
+                MaximizeBox = false,
+                MinimizeBox = false,
+                StartPosition = FormStartPosition.CenterParent,
+                ClientSize = new Size(620, clientHeight)
+            })
+            {
+                var lblTitle = new Label
                 {
-                    if (p == null || p.StationNo < 1) continue;
-                    if (list.Exists(x => x.CameraId == camId && x.StationNo == p.StationNo)) continue;
-                    list.Add(new WindowPointItem { CameraId = camId, StationNo = p.StationNo });
+                    Text = I18n.T(
+                        $"只给型号「{_matrixModel}」建点位：已有点位保留原程序号，点【确定】后生效。",
+                        $"Create points for model \"{_matrixModel}\" only; existing points keep their programs (applies on OK)."),
+                    Location = new Point(16, 12),
+                    Size = new Size(588, 34),
+                    AutoSize = false,
+                    ForeColor = AppTheme.TextSecondary
+                };
+                f.Controls.Add(lblTitle);
+
+                var headCam = new Label { Text = I18n.T("相机", "Camera"), Location = new Point(16, 50), AutoSize = true, ForeColor = AppTheme.TextSecondary };
+                var headHas = new Label { Text = I18n.T("已有点位", "Existing"), Location = new Point(140, 50), AutoSize = true, ForeColor = AppTheme.TextSecondary };
+                var headStart = new Label { Text = I18n.T("起点", "From"), Location = new Point(248, 50), AutoSize = true, ForeColor = AppTheme.TextSecondary };
+                var headEnd = new Label { Text = I18n.T("终点", "To"), Location = new Point(316, 50), AutoSize = true, ForeColor = AppTheme.TextSecondary };
+                var headProg = new Label { Text = I18n.T("默认程序号", "Default program"), Location = new Point(384, 50), AutoSize = true, ForeColor = AppTheme.TextSecondary };
+                f.Controls.Add(headCam); f.Controls.Add(headHas); f.Controls.Add(headStart);
+                f.Controls.Add(headEnd); f.Controls.Add(headProg);
+
+                for (int i = 0; i < camIdxList.Count; i++)
+                {
+                    int y = firstRowTop + i * rowHeight;
+                    int camIdx = camIdxList[i];
+
+                    var lblName = new Label
+                    {
+                        Text = camNames[i],
+                        Location = new Point(16, y + 8),
+                        Size = new Size(120, 20),
+                        AutoSize = false,
+                        AutoEllipsis = true,
+                        ForeColor = AppTheme.TextPrimary
+                    };
+                    var lblHas = new Label
+                    {
+                        Text = I18n.T($"{CountStations(camIdx)} 个", $"{CountStations(camIdx)}"),
+                        Location = new Point(140, y + 8),
+                        Size = new Size(90, 20),
+                        AutoSize = false,
+                        ForeColor = AppTheme.TextSecondary
+                    };
+
+                    // 默认区间 [1, 已有点位最大值]：无点位时 1~1。
+                    int maxStation = Math.Max(1, NextStationNo(camIdx) - 1);
+                    var nudStart = new NumericUpDown
+                    {
+                        Location = new Point(248, y + 4),
+                        Width = 60,
+                        Minimum = 1,
+                        Maximum = 9999,
+                        Value = 1,
+                        TextAlign = HorizontalAlignment.Center
+                    };
+                    var nudEnd = new NumericUpDown
+                    {
+                        Location = new Point(316, y + 4),
+                        Width = 60,
+                        Minimum = 1,
+                        Maximum = 9999,
+                        Value = maxStation,
+                        TextAlign = HorizontalAlignment.Center
+                    };
+                    var cmbProg = new Kaleidoscope.UI.WinForms.KxPillComboBox
+                    {
+                        DropDownStyle = ComboBoxStyle.DropDownList,
+                        Location = new Point(384, y + 2),
+                        Width = 200,
+                        Height = 30
+                    };
+                    cmbProg.Items.Add(NoSwitch);
+                    for (int p = 0; p <= 127; p++)
+                        cmbProg.Items.Add(p.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                    cmbProg.SelectedIndex = 0;   // 默认【不切换】：只建点位、不动相机程序
+
+                    f.Controls.Add(lblName); f.Controls.Add(lblHas);
+                    f.Controls.Add(nudStart); f.Controls.Add(nudEnd); f.Controls.Add(cmbProg);
+                    starts.Add(nudStart); ends.Add(nudEnd); progs.Add(cmbProg);
                 }
+
+                var ok = new Kaleidoscope.UI.WinForms.KxPillButton
+                {
+                    Text = I18n.T("确定", "OK"),
+                    DialogResult = DialogResult.OK,
+                    Location = new Point(424, buttonTop),
+                    Width = 80,
+                    Height = 28,
+                    Accent = AppTheme.PrimaryBlue,
+                    ForeColor = Color.White
+                };
+                var cancel = new Kaleidoscope.UI.WinForms.KxPillButton
+                {
+                    Text = I18n.T("取消", "Cancel"),
+                    DialogResult = DialogResult.Cancel,
+                    Location = new Point(514, buttonTop),
+                    Width = 90,
+                    Height = 28,
+                    Accent = AppTheme.SecondaryButtonBackground,
+                    ForeColor = AppTheme.TextPrimary,
+                    BorderColor = AppTheme.Border,
+                    BorderWidth = 1
+                };
+                f.Controls.Add(ok); f.Controls.Add(cancel);
+                f.AcceptButton = ok; f.CancelButton = cancel;
+
+                // 区间校验放在 FormClosing（点【确定】但输入非法时拦下、不关闭弹窗）：
+                // 终点 < 起点、单相机跨度 > 200 都直接提示，避免误输 1~9999 一次生成上千点位。
+                f.FormClosing += (s, e) =>
+                {
+                    if (f.DialogResult != DialogResult.OK) return;
+                    for (int i = 0; i < starts.Count; i++)
+                    {
+                        int a = (int)starts[i].Value;
+                        int b = (int)ends[i].Value;
+                        if (b < a)
+                        {
+                            e.Cancel = true;
+                            MessageBox.Show(
+                                I18n.T($"【{camNames[i]}】的终点（{b}）不能小于起点（{a}）。",
+                                    $"For {camNames[i]}, \"To\" ({b}) must be >= \"From\" ({a})."),
+                                I18n.T("提示", "Notice"), MessageBoxButtons.OK, MessageBoxIcon.Information);
+                            return;
+                        }
+                        if (b - a + 1 > 200)
+                        {
+                            e.Cancel = true;
+                            MessageBox.Show(
+                                I18n.T($"【{camNames[i]}】单次最多建 200 个点位（当前 {b - a + 1} 个）。",
+                                    $"At most 200 points per camera per run (currently {b - a + 1})."),
+                                I18n.T("提示", "Notice"), MessageBoxButtons.OK, MessageBoxIcon.Information);
+                            return;
+                        }
+                    }
+                };
+
+                if (f.ShowDialog(this) == DialogResult.OK)
+                {
+                    confirmed = true;
+                    for (int i = 0; i < camIdxList.Count; i++)
+                    {
+                        pickedStart.Add((int)starts[i].Value);
+                        pickedEnd.Add((int)ends[i].Value);
+                        pickedProg.Add(progs[i].SelectedIndex <= 0 ? -1 : progs[i].SelectedIndex - 1);
+                    }
+                }
+            }
+            if (!confirmed) return;
+
+            // 把各相机的区间点位补进编辑副本：已有点位保留原程序号，只新增缺的行。
+            var added = new List<WindowPointItem>();
+            for (int i = 0; i < camIdxList.Count; i++)
+            {
+                var table = EnsureProgramTable(camIdxList[i]);
+                if (table == null) continue;
+                for (int st = pickedStart[i]; st <= pickedEnd[i]; st++)
+                {
+                    if (table.Exists(x => x != null && x.StationNo == st)) continue;
+                    table.Add(new StationProgramItem { StationNo = st, ProgramNo = pickedProg[i] });
+                    added.Add(new WindowPointItem { CameraId = camIds[i], StationNo = st });
+                }
+                table.Sort((a, b) => a.StationNo.CompareTo(b.StationNo));
+            }
+
+            if (added.Count == 0)
+            {
+                ShowHint(I18n.T("没有新增点位（所选区间内的点位都已存在）",
+                    "No new point added (all points in the range already exist)"));
+                return;
+            }
+
+            ApplyPointTableChange(added, -1);
+            LogHelper.Info($"型号「{_matrixModel}」批量新建 {added.Count} 个点位（点确定后生效）");
+            ShowHint(I18n.T($"已新增 {added.Count} 个点位（点确定后生效）",
+                $"{added.Count} point(s) created (applies on OK)"));
+        }
+
+        /// <summary>某相机在当前型号编辑副本里的点位数（点位表弹窗的"已有点位"摘要用）。</summary>
+        private int CountStations(int camIdx)
+        {
+            if (camIdx < 0 || camIdx >= _cameras.Count) return 0;
+            if (camIdx < _programEdits.Count
+                && _programEdits[camIdx].TryGetValue(_matrixModel, out var list) && list != null)
+                return list.Count(x => x != null && x.StationNo > 0);
+            var table = _cameras[camIdx]?.ProgramsFor(_matrixModel);
+            return table == null ? 0 : table.Count(x => x != null && x.StationNo > 0);
+        }
+
+        /// <summary>
+        /// 【V2.18.32；V2.18.36 改读编辑副本】当前型号下所有可分配的点位候选：各相机
+        /// ProgramsFor(型号) 的条目，按"相机列表顺序（前上后下）+ 点位表顺序"排列并去重。
+        /// <para>候选来源与窗口默认铺排（DefaultWindowPointMap）、运行时反查键完全同源，
+        /// 禁止另按"窗口数"或"点位号 1..N"自行生成（上下相机点位号会重复）。</para>
+        /// <para>**【V2.18.36 关键】必须传编辑副本视图**：新建点位尚未写回原配置，
+        /// 读 _cameras 会让"刚建的点位"在候选里消失（新建后立刻又选不到）。</para>
+        /// </summary>
+        private List<WindowPointItem> BuildPointCandidates()
+        {
+            return BuildPointCandidates(BuildEditCameraView());
+        }
+
+        /// <summary>点位候选的重载：按给定相机列表取（传编辑副本视图时能看见未保存的新点位）。</summary>
+        private List<WindowPointItem> BuildPointCandidates(IEnumerable<CameraConfig> cameras)
+        {
+            var list = new List<WindowPointItem>();
+            int ci = 0;
+            foreach (var cam in cameras ?? new List<CameraConfig>())
+            {
+                if (cam == null) { ci++; continue; }      // 空安全：null 元素也累加行序（与默认铺排一致）
+                int camId = cam.CameraId > 0 ? cam.CameraId : ci + 1;
+                var table = cam.ProgramsFor(_matrixModel);
+                if (table != null)
+                {
+                    foreach (var p in table)
+                    {
+                        if (p == null || p.StationNo < 1) continue;
+                        if (list.Exists(x => x.CameraId == camId && x.StationNo == p.StationNo)) continue;
+                        list.Add(new WindowPointItem { CameraId = camId, StationNo = p.StationNo });
+                    }
+                }
+                ci++;
             }
             return list;
         }
@@ -1110,6 +1464,8 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
             // V2.18.32：增加窗口（用户需求）——点一次给当前型号追加 N 个空窗口，
             // N 取右侧数量框（1~100，默认 1）；点【确定】才写回配置（ExtraWindows + Points 尾部 null）。
             btnAddWindow.Click += (s, e) => AddWindows((int)nudAddCount.Value);
+            // V2.18.36：点位表…（型号行中部）——按相机批量建点位，解决"新增型号没有点位表"。
+            btnEditPointTable.Click += (s, e) => OpenPointTableEditor();
             btnOk.Click += (s, e) => OnOk();
             // V2.18.29：常驻说明标签 lblHint 与其 ToolTip 整体删除（用户："显示的东西太多了，看着烦"），
             // 提示改为事件式浮层（见 ShowHint）。这里无需再挂任何"文案变化重算高度"的线。
@@ -1182,10 +1538,166 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
         {
             if (!_windowPointEdits.TryGetValue(_matrixModel, out var map) || map == null)
             {
-                map = DisplayConfig.DefaultWindowPointMap(_cameras, _matrixModel, _windowCount);
+                // V2.18.36：用编辑副本视图生成默认铺排——新建点位只在 _programEdits 里，
+                // 直接读 _cameras 会把刚建的点位漏掉（默认铺排里没有它、窗口数也对不上）。
+                map = DisplayConfig.DefaultWindowPointMap(BuildEditCameraView(), _matrixModel, _windowCount);
                 _windowPointEdits[_matrixModel] = map;
             }
             return map;
+        }
+
+        /// <summary>
+        /// 【V2.18.36】构造"编辑副本视图"的相机列表：ModelStationPrograms 换成 _programEdits 里的
+        /// 未保存编辑表，其余字段（CameraId/Name/StationPrograms）原样引用。
+        /// <para><b>为什么需要它</b>：用户在【窗口 N】弹窗或【点位表…】里新建点位时，新点位只落在
+        /// 编辑副本 _programEdits 里，原相机配置要等点【确定】才写回；而布局计算（ResolveLayout /
+        /// DefaultWindowPointMap / BuildPointCandidates）都走 <see cref="CameraConfig.ProgramsFor"/>，
+        /// 读的是原配置。若直接传 _cameras，新建点位永远不可见——点位数不涨、窗口数不增、
+        /// 点位候选仍为空（现场"新增型号后没有可用点位"的死结正是这个原因）。</para>
+        /// <para><b>只读约束</b>：返回的是精简副本，禁止写回配置或保存引用（每次需要时重新构造）。</para>
+        /// </summary>
+        private List<CameraConfig> BuildEditCameraView()
+        {
+            var view = new List<CameraConfig>(_cameras.Count);
+            for (int i = 0; i < _cameras.Count; i++)
+            {
+                var src = _cameras[i];
+                if (src == null) { view.Add(null); continue; }      // 空安全：手改配置混入 null 时保持行序
+                var copy = new CameraConfig
+                {
+                    CameraId = src.CameraId,
+                    Name = src.Name,
+                    StationPrograms = src.StationPrograms ?? new List<StationProgramItem>(),
+                    ModelStationPrograms = new List<ModelStationPrograms>()
+                };
+                if (i < _programEdits.Count)
+                {
+                    // 编辑副本里每个型号一张表（构造时已从原配置克隆），直接搬过来；
+                    // 新建型号此时也会出现在字典里，ProgramsFor(型号) 就能查到了。
+                    foreach (var kv in _programEdits[i])
+                    {
+                        if (string.IsNullOrWhiteSpace(kv.Key)) continue;
+                        copy.ModelStationPrograms.Add(new ModelStationPrograms
+                        {
+                            ModelName = kv.Key,
+                            Programs = kv.Value ?? new List<StationProgramItem>()
+                        });
+                    }
+                }
+                else if (src.ModelStationPrograms != null)
+                {
+                    // 防御：_programEdits 尚未建立（目前构造函数里先算布局、后建副本）时退回原配置。
+                    copy.ModelStationPrograms.AddRange(src.ModelStationPrograms);
+                }
+                view.Add(copy);
+            }
+            return view;
+        }
+
+        /// <summary>
+        /// 某相机在当前型号的编辑副本里是否已有点位行（V2.18.36，新建点位的判定入口）。
+        /// <para>只看 StationNo 不看 ProgramNo：ProgramNo=-1（不切换）也是有效点位——
+        /// "这台相机拍这个点位"与"拍之前切不切程序"是两件事。</para>
+        /// </summary>
+        private bool HasStationRow(int camIdx, int stationNo)
+        {
+            if (camIdx < 0 || camIdx >= _cameras.Count || stationNo < 1) return false;
+            if (camIdx < _programEdits.Count
+                && _programEdits[camIdx].TryGetValue(_matrixModel, out var list) && list != null)
+                return list.Exists(x => x != null && x.StationNo == stationNo);
+            // 编辑副本没有该型号表（理论上构造时已克隆）→ 回退原配置，与 ResolveProgramNo 同口径。
+            var cam = _cameras[camIdx];
+            return cam != null && TableHasStation(cam.ProgramsFor(_matrixModel), stationNo);
+        }
+
+        /// <summary>点位表里是否存在该点位号（不看程序号，静态纯函数，供 HasStationRow 回退分支用）。</summary>
+        private static bool TableHasStation(List<StationProgramItem> table, int stationNo)
+        {
+            if (table == null) return false;
+            foreach (var it in table)
+                if (it != null && it.StationNo == stationNo) return true;
+            return false;
+        }
+
+        /// <summary>
+        /// 【V2.18.36】某相机在当前型号下的"下一个可用点位号"：编辑副本里最大点位号 +1（无点位=1）。
+        /// 双击空窗口时用它当默认值，用户连续建点位不用每次回忆上一个编号。
+        /// </summary>
+        private int NextStationNo(int camIdx)
+        {
+            int max = 0;
+            if (camIdx >= 0 && camIdx < _programEdits.Count
+                && _programEdits[camIdx].TryGetValue(_matrixModel, out var list) && list != null)
+            {
+                foreach (var it in list)
+                    if (it != null && it.StationNo > max) max = it.StationNo;
+            }
+            else if (camIdx >= 0 && camIdx < _cameras.Count && _cameras[camIdx] != null)
+            {
+                foreach (var it in _cameras[camIdx].ProgramsFor(_matrixModel))
+                    if (it != null && it.StationNo > max) max = it.StationNo;
+            }
+            return max + 1;
+        }
+
+        /// <summary>
+        /// 【V2.18.36】点位表变化后重建矩阵：用编辑副本视图重算窗口数（新建点位立即计入点位数），
+        /// 清掉悬空/重复的窗口映射，把新增点位按顺序放进空窗口，再重建格子。
+        /// <para><b>落位规则</b>：优先 <paramref name="preferSlot"/>（双击当前空窗口新建 → 放回当前格）；
+        /// 其余找第一个空窗口。窗口数由 ResolveLayout 按"点位数 + 额外窗口"算出，新增点位后自适应
+        /// 模式必然多出对应空窗口，非自适模式通常本来就有空窗口，所以正常不会"没地方放"。</para>
+        /// <para><b>只改编辑副本</b>：新点位仍在 _programEdits 里，点【确定】才由 OnOk 写回相机配置；
+        /// 取消则整体丢弃（与原有点位编辑一致）。</para>
+        /// <para><b>为什么必须清悬空</b>：点位表删行/换号后，旧映射可能指向不存在的点位；
+        /// 留着会让运行时反查落空、窗口显示"幽灵点位"。重复映射同理（同一相机+点位挂两扇窗）。</para>
+        /// </summary>
+        private void ApplyPointTableChange(List<WindowPointItem> addedPoints, int preferSlot)
+        {
+            var view = BuildEditCameraView();
+            var layout = DisplayConfig.ResolveLayout(view, _matrixModel, _autoFit, _manualRows, _manualCols,
+                ResolveExtraFor(_matrixModel));
+            _rows = layout.rows;
+            _cols = layout.cols;
+            _windowCount = layout.windowCount;
+
+            // 历史字段/启用列表/映射统一对齐（新增的尾部格子自动补 null=空窗口）。
+            ResizeMapsToWindowCount();
+            var map = _windowEditMap();
+
+            // ① 清掉"悬空"（点位已不在新表里）和"重复"（同一相机+点位挂了多个窗口）的映射。
+            var all = BuildPointCandidates(view);
+            var used = new HashSet<string>(StringComparer.Ordinal);
+            for (int i = 0; i < map.Count; i++)
+            {
+                var it = map[i];
+                if (it == null) continue;
+                string key = it.CameraId + ":" + it.StationNo;
+                bool exists = all.Exists(p => p.CameraId == it.CameraId && p.StationNo == it.StationNo);
+                if (!exists || !used.Add(key)) map[i] = null;
+            }
+
+            // ② 新增点位落位：优先当前窗口（仅当它是空窗口），其余依次填第一个空窗口。
+            foreach (var p in addedPoints ?? new List<WindowPointItem>())
+            {
+                if (p == null || p.StationNo < 1) continue;
+                string key = p.CameraId + ":" + p.StationNo;
+                if (!used.Add(key)) continue;        // 已经挂在某个窗口上，不重复占位
+                int slot = -1;
+                if (preferSlot >= 0 && preferSlot < map.Count && map[preferSlot] == null) slot = preferSlot;
+                if (slot < 0) slot = map.FindIndex(x => x == null);
+                if (slot < 0) break;                 // 窗口已满（理论上不会：窗口数随点位数增长）
+                map[slot] = new WindowPointItem { CameraId = p.CameraId, StationNo = p.StationNo };
+                preferSlot = -1;                     // 只优先一次，后续新点位顺序填空窗
+            }
+
+            // ③ 重建矩阵（行列/格子数都变了），并清掉动画状态。
+            _selectedIdx = -1;
+            _swapFlash.Clear();
+            _flashTicks = 0;
+            _pulsePhase = 0;
+            _flashTimer?.Stop();
+            BuildMatrix();
+            RefreshCells();
         }
 
         /// <summary>复制一张"点位→程序号"表（编辑副本用，避免直接改到配置对象）。</summary>
@@ -2092,6 +2604,8 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
             Text = I18n.T("窗口/点位与相机程序配置", "Window/Point & Camera Program Config");
             lblModel.Text = I18n.T("型号：", "Model:");
             btnReset.Text = I18n.T("恢复默认", "Reset Default");
+            // V2.18.36：新增按钮（Designer 里的中文只是默认值，这里按当前语言覆盖）。
+            btnEditPointTable.Text = I18n.T("点位表…", "Points…");
             btnAddWindow.Text = I18n.T("增加窗口", "Add Window");
             lblAddCount.Text = I18n.T("数量", "Count");
             btnOk.Text = I18n.T("确定", "OK");
