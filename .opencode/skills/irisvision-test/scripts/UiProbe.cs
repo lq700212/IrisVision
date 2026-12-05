@@ -725,6 +725,40 @@ internal static class UiProbe
             Eq("全清无强调", 0, (int)Call(form, "EmphasisFor", 1));                    // None=0
             Eq("未选中窗无强调", 0, (int)Call(form, "EmphasisFor", 3));
 
+            // —— V2.18.29 丝滑拖拽：窗体合成样式 + 幽灵透明背景/自适应/缓存绘制 ——
+            var cpProp = t.GetProperty("CreateParams", BindingFlags.NonPublic | BindingFlags.Instance);
+            var cp = (System.Windows.Forms.CreateParams)cpProp.GetValue(form, null);
+            Check("V2.18.29 窗体启用 WS_EX_COMPOSITED（合成防残影）", (cp.ExStyle & 0x02000000) != 0);
+            var dbProp = typeof(Control).GetProperty("DoubleBuffered",
+                BindingFlags.NonPublic | BindingFlags.Instance);
+            Check("V2.18.29 窗体外层双缓冲", dbProp != null && (bool)dbProp.GetValue(form, null));
+            var ghostType = t.GetNestedType("DragGhostPanel", BindingFlags.NonPublic);
+            Check("V2.18.29 拖拽幽灵类型存在", ghostType != null);
+            if (ghostType != null)
+            {
+                var ghost = (Control)Activator.CreateInstance(ghostType);
+                try
+                {
+                    // 透明背景必须在构造时已生效（否则跟手移动的是"白方块"，就是用户看到的拖影）。
+                    Check("V2.18.29 幽灵背景透明", ghost.BackColor == Color.Transparent);
+                    ghostType.GetProperty("CameraLine").SetValue(ghost, "上相机", null);
+                    ghostType.GetProperty("ProgramLine").SetValue(ghost, "P001 · 点位1", null);
+                    ghostType.GetMethod("FitToContent").Invoke(ghost, new object[] { form.Font });
+                    Check("V2.18.29 幽灵尺寸自适应有效（与源格方块同量级）",
+                        ghost.Width >= 80 && ghost.Width <= 200 && ghost.Height > 0);
+                    // 走一次 OnPaint：验证缓存路径/画刷/字体都不抛异常（拖动时每帧都走这里）。
+                    using (var bmp = new Bitmap(Math.Max(1, ghost.Width), Math.Max(1, ghost.Height)))
+                    using (var g = Graphics.FromImage(bmp))
+                    {
+                        var pe = new PaintEventArgs(g, new Rectangle(0, 0, bmp.Width, bmp.Height));
+                        ghostType.GetMethod("OnPaint", BindingFlags.NonPublic | BindingFlags.Instance)
+                            .Invoke(ghost, new object[] { pe });
+                    }
+                    Check("V2.18.29 幽灵 OnPaint 缓存路径可用", true);
+                }
+                finally { ghost.Dispose(); }
+            }
+
             // —— 旧"交换位置"按钮/交换模式彻底移除（V2.18.21 回归锁）——
             Check("btnSwap已删除", form.Controls.Find("btnSwap", true).Length == 0);
             Check("_swapping字段已删除", t.GetField("_swapping", BindingFlags.NonPublic | BindingFlags.Instance) == null);
@@ -735,27 +769,38 @@ internal static class UiProbe
             Check("格子已是WindowSlotCell", cellsField != null && cellsField.Length > 0
                 && cellsField.GetValue(0, 0) is IrisVision.Controls.WindowSlotCell);
 
-            // —— 布局回归锁（V2.18.21 实拍 bug；V2.18.25 布局重排后更新锚点）——
-            // 病根：库 ShiftTopContentDown 只挪"Top<32"的 lblHint，矩阵不动 → 提示第二行被 pnlMatrix
-            // 压住（截图坐实）。修法=MakeRoomForAutoHeader 整体 +32。这里锁住"不重叠 + 完整可显示"。
-            // V2.18.25 删掉程序映射分组框后，"型号行 → 矩阵 → 底部按钮"三段垂直顺序同样要锁。
-            var lbl = (Label)GetField(form, "lblHint");
+            // —— 布局回归锁（V2.18.29 去掉顶部提示标签后重定锚点）——
+            // V2.18.21 曾因"库只挪 Top<32 的控件"导致提示被矩阵压住，修法是 MakeRoomForAutoHeader
+            // 整体 +32。V2.18.29 删除 lblHint 后仍有"型号行 → 矩阵 → 按钮"三段顺序要锁；
+            // 同时锁住"提示体系确实已彻底移除"（字段/方法都不在），防止以后又加回常驻说明。
             var pnlM = (Panel)GetField(form, "pnlMatrix");
             var cmbM2 = (Control)GetField(form, "cmbModel");
             var btnOkP = (Button)GetField(form, "btnOk");
-            Check("V2.18.21 提示标签在标题栏下方(Top≥32)", lbl.Top >= 32);
-            Check("V2.18.21 提示标签与矩阵不重叠(Bottom≤Matrix.Top)", lbl.Bottom <= pnlM.Top);
-            Check("V2.18.21 提示完整可显示(PreferredHeight≤Height)", lbl.PreferredHeight <= lbl.Height);
-            Check("V2.18.25 型号行在提示与矩阵之间",
-                cmbM2.Top >= lbl.Bottom && pnlM.Top >= cmbM2.Bottom);
-            Check("V2.18.21 提示与型号行间距≥4", cmbM2.Top - lbl.Bottom >= 4);
-            Check("V2.18.25 矩阵在型号行下方不重叠", pnlM.Top >= cmbM2.Bottom);
-            Check("V2.18.21 确定按钮在矩阵下方", btnOkP.Top >= pnlM.Bottom);
-            Check("V2.18.25 窗体无空白下沿（客户区高 ≤ 按钮底 + 60）",
+            var btnResetP = (Button)GetField(form, "btnReset");
+            Check("V2.18.29 提示标签字段已删除",
+                t.GetField("lblHint", BindingFlags.NonPublic | BindingFlags.Instance) == null);
+            Check("V2.18.29 格子ToolTip字段已删除",
+                t.GetField("_cellTip", BindingFlags.NonPublic | BindingFlags.Instance) == null);
+            Check("V2.18.29 提示文案/高度校准方法已删除",
+                t.GetMethod("HintDefaultText", BindingFlags.NonPublic | BindingFlags.Instance) == null
+                && t.GetMethod("HintDetailText", BindingFlags.NonPublic | BindingFlags.Instance) == null
+                && t.GetMethod("ApplyHintHeightForLanguage", BindingFlags.NonPublic | BindingFlags.Instance) == null);
+            Check("V2.18.29 型号行在标题栏下方(Top≥32)", cmbM2.Top >= 32);
+            Check("V2.18.29 矩阵在型号行下方不重叠", pnlM.Top >= cmbM2.Bottom);
+            Check("V2.18.29 确定按钮在矩阵下方", btnOkP.Top >= pnlM.Bottom);
+            Check("V2.18.29 窗体无空白下沿（客户区高 ≤ 按钮底 + 60）",
                 form.ClientSize.Height <= btnOkP.Bottom + 60);
-            var tipObj = (ToolTip)GetField(form, "_cellTip");
-            Check("V2.18.21 提示标签有完整说明 ToolTip",
-                tipObj != null && tipObj.GetToolTip(lbl).Length > lbl.Text.Length);
+            // 提示浮层（事件式）：构造末尾会浮出 2.5s 引导，所以这里不断言"默认隐藏"；
+            // 只锁控件已创建、尺寸有效，再用 ShowHint 验证"可见 + 落在按钮空档"。
+            var toast = (Control)GetField(form, "_toast");
+            Check("V2.18.29 提示浮层已创建", toast != null && toast.Width > 0 && toast.Height > 0);
+            Call(form, "ShowHint", "布局探针提示", 1000);
+            Check("V2.18.29 ShowHint 后浮层可见", toast.Visible);
+            Check("V2.18.29 浮层落在按钮行空档（不压恢复默认/确定）",
+                toast.Left >= btnResetP.Right - 1 && toast.Right <= btnOkP.Left + 1);
+            Check("V2.18.29 浮层与按钮行垂直对齐",
+                toast.Top >= btnOkP.Top - 2 && toast.Bottom <= btnOkP.Bottom + 2);
+            toast.Visible = false;   // 复位，别影响后续用例
 
             // —— 拖拽换位端到端（V2.18.21）：MouseDown→超阈值→拖到目标→MouseUp 即交换 ——
             var cells2 = (Array)GetField(form, "_cells");

@@ -6,11 +6,11 @@
 它派两台基恩士相机切程序开拍，每张图一个 OK/NG 徽标落进大屏窗口矩阵，
 判定立刻写回 PLC 放行，图片按 SN 全量归档。**
 
-![version](https://img.shields.io/badge/version-V2.18.28-blue)
+![version](https://img.shields.io/badge/version-V2.18.29-blue)
 ![framework](https://img.shields.io/badge/-.NET%20Framework%204.7.2%20WinForms-5C2D91?logo=dotnet)
 ![language](https://img.shields.io/badge/language-C%23%207.3-239120?logo=csharp)
 ![platform](https://img.shields.io/badge/platform-Windows-0078D6?logo=windows)
-![tests](https://img.shields.io/badge/tests-1026%20regression%20%2B%20231%20UI-passing)
+![tests](https://img.shields.io/badge/tests-1026%20regression%20%2B%20239%20UI-passing)
 
 软件中文名**光阑视界**、英文名 **IrisVision**（V2.16.9 起工程名 / exe 文件名 /
 命名空间统一为 IrisVision；此前叫 CommandCenter，项目未上线不兼容旧名）。
@@ -189,6 +189,11 @@ PLC 写 40001=1（扫码请求）
   **拖拽换位（V2.18.21）**：按住方块拖到另一格松手即交换（可跨相机、可拖进空窗口），
   窗口序号固定不换；Esc 或松手在空白处取消。**V2.18.25 起拖拽时方块保持原样移动**
   （源格方块留空、幽灵同款方块），手感更像"把这一块拿起来挪走"。
+  **V2.18.29 起拖拽丝滑化**：窗体双缓冲 + `WS_EX_COMPOSITED` 离屏合成、只重绘"旧目标格 + 新目标格"
+  （旧版每划过一格全量刷新矩阵，快速拖动有拖影）、幽灵透明背景 + 绘制资源缓存。
+- **提示只在动作发生时出现（V2.18.29）**：不再有顶部常驻说明，也没有格子 ToolTip——
+  打开对话框底部浮一句引导 2.5 秒，交换/禁用/恢复默认后各浮一句结果 2.2 秒自动消失，
+  平时页面零文字、不占布局。
 - **存图点位 = 相机点位号**（不是窗口序号）：上下相机点位号各自从 1 起会重复，靠存图目录里的
   `{相机}` 层隔开。
 

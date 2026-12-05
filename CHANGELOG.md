@@ -1,5 +1,68 @@
 # 版本改动记录
 
+## V2.18.29（2026-12-05）窗口点位配置：删掉常驻文字与 ToolTip、改事件式提示浮层；拖拽丝滑化
+
+> **背景**：用户明确要求"**红框中的文字说明去掉**""**当前页面的 tooltip 也去掉，感觉没有意义**"，
+> 并说明"我只是觉得显示的东西太多了，看着烦，现在整个操作都合并，页面也做了简化，如何能更灵动地
+> 提示客户有什么操作，你思考下，研究下"；随后又反馈"**鼠标拖动方块时，速度快会出现拖影，优化下，
+> 要丝滑流畅**"。旧版顶部一条 42px 常驻两行说明 + 三层 ToolTip（标签 / 格子 / 详情），
+> 页面文字多、还把矩阵往下挤。
+
+### 改动范围
+
+- **`Views/WindowPointForm.cs`：提示系统整套换成事件式浮层**——
+  - **删除** `lblHint` 常驻标签相关全部代码（含 `WireEvents` 挂线、`ApplyLanguage` 文案与
+    `ApplyHintHeightForLanguage()` 调用、`BeginDrag`/`EndDrag` 里的文案改写），
+    **删除** `_cellTip` 格子 ToolTip（`BuildMatrix` 里逐格 `SetToolTip`），
+    **删除** `HintDefaultText()` / `HintDetailText()` / `ApplyHintHeightForLanguage()` 三个方法；
+  - **新增 `ShowHint(string text, int durationMs = 2200)`**：在底部按钮行中间空档
+    （`btnReset.Right` → `btnOk.Left`）浮出一句短提示，定时器到点自动隐藏；重复调用重启计时；
+  - **新增私有嵌套类 `HintToast : Control`**：自绘圆角药丸（Region 与绘制同路径同半径 8、
+    1px 描边画在内缩 1px 路径上、字体内建副本并 Dispose、深浅主题配色、
+    `SupportsTransparentBackColor` + 双缓冲），不占布局、不参与命中；
+  - **触发点**：构造末尾引导 2.5s（"拖方块换位 · 双击程序行改程序 · 右上圆钮禁用"）；
+    `SwapCells` 后"已交换：窗口 X ↔ 窗口 Y"；`ToggleWindowDisabled` 后"窗口 N 已启用/已禁用"；
+    `ResetAll` 后"已恢复默认铺排（点【确定】保存生效）"——均 2.2s 自动消失；
+    **拖动过程不写任何文字**（方块跟手 + 目标格天蓝呼吸 + 源格留空已足够）。
+  - **丝滑拖拽四项**：① 构造里 `DoubleBuffered = true`，并重写 `CreateParams`
+    加 `WS_EX_COMPOSITED (0x02000000)` 离屏合成（消除子控件移动残影，不与圆角 Region 冲突）；
+    ② `UpdateDropTarget` 改只刷"旧目标格 + 新目标格"两格（新增 `RefreshCellAt`/`RefreshOneCell`，
+    旧实现每划过一格就整矩阵 `RefreshCells()`，20~30 个自绘格全量重画 = 拖影主因）；
+    ③ `DragGhostPanel` 改透明背景（`SupportsTransparentBackColor` + `BackColor = Transparent`，
+    消除跟手移动的"白方块"）并缓存 `GraphicsPath`/`SolidBrush`/`Pen`
+    （按尺寸与主题缓存、`OnResize` 重建，拖动期间零分配）；
+    ④ `MoveGhost` 位置未变不 `set_Location`（重复赋同一坐标会让旧/新矩形各失效一次）。
+  - **主题切换**：`ApplyTheme` 里显式把 `_toast.BackColor` 复位为透明（防被主题刷成实色露方块）。
+- **`Views/WindowPointForm.Designer.cs`：删 `lblHint`、整体上移、窗体变矮**——
+  删控件字段/创建/属性/`Controls.Add`；型号行/矩阵/按钮整体上移；
+  `ClientSize` 高 **454 → 406**；类头注释同步。
+- **类头 ASCII 布局图重画**（无 `lblHint` 版），标注 `ShowHint` 浮层位置与拖拽/双击/圆钮入口。
+- **`MakeRoomForAutoHeader`**：注释改为"删 lblHint 后型号行 Y=16 仍 <32，库的
+  `ShiftTopContentDown` 只挪 Top<32 的控件，若不自腾会与矩阵错位"。
+- **测试**：`UiProbe.cs` ② 组布局回归锁按新设计重写——
+  `lblHint`/`_cellTip` 字段已删除、`HintDefaultText`/`HintDetailText`/`ApplyHintHeightForLanguage`
+  方法已删除、型号行 Top≥32、矩阵在型号行下方、确定按钮在矩阵下方、客户区无空白下沿、
+  `_toast` 已创建、`ShowHint` 后可见且落在按钮行空档且不压按钮。
+
+### 为什么这么改
+
+- **页面零常驻文字 = 视觉噪声归零**：拖拽换位、双击程序行、右上角圆钮这三件事已经固化在格子上，
+  常驻说明只在头几次有用，之后天天挡视线；"动作发生时浮一句"既提醒到位、又不占任何布局。
+- **浮层放按钮行空档**：不遮矩阵、不把窗体撑高，最短路径告知"刚才发生了什么"（换了哪两格、
+  哪个窗口被禁用、恢复默认要保存才生效），比顶部标签改写更贴近视线落点。
+- **丝滑拖拽的根因是"全量刷新"而不是"画得慢"**：旧 `UpdateDropTarget` 每进入一格就
+  `RefreshCells()`，20~30 个自绘格（每格还有圆钮/徽标/两行文字）全部重画，鼠标快速划过时
+  重绘排队、旧帧残留 = 拖影；只刷两格后每帧成本从"整矩阵"降到"两格"。
+- **幽灵透明白底**：`Panel` 默认用系统色铺满矩形，圆角/阴影以外那块灰白底跟着移动，
+  视觉上就是"残影"；透明后四角由父窗绘制，才是真的"浮起来的卡片"。
+
+### 验证
+
+- MSBuild Debug 构建零 error；
+- `run-all.ps1` 全流程：回归 **1026** 通过 / UI 探针 **239** 通过 / 两轮冒烟 OK；
+- 未改：拖拽换位、双击第 2 行改程序号、右上角圆钮与右键禁用/启用、恢复默认、取消不落盘、
+  禁用状态跟随点位迁移、空窗口右键拦下提示。
+
 ## V2.18.28（2026-12-05）窗口点位配置：禁用入口搬进格子右上角，删掉底部【禁用/启用】按钮
 
 > **背景**：用户明确要求"**每个小窗口的右上角加一个窗口禁用的按钮标识**，点击禁用窗口，

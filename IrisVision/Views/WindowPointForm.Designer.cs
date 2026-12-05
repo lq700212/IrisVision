@@ -5,13 +5,17 @@ namespace IrisVision.Views
     /// <summary>
     /// WindowPointForm 的窗体设计器分部文件（自动生成风格，可手动维护）。
     /// 布局请对照 WindowPointForm.cs 类注释里的 ASCII 布局图：
-    ///   顶部说明标签（lblHint，提示文案随操作状态实时切换）
     ///   型号选择行（lblModel + cmbModel，V2.18.25 从"程序映射区"上移到矩阵上方，
     ///     用于在矩阵里预览/预配别的产品型号，不改主界面运营型号）
     ///   窗口↔点位矩阵（pnlMatrix + tblMatrix，格子是运行时代码生成的 WindowSlotCell，
     ///     不在设计器里；V2.18.21 起可拖拽换位；V2.18.25 起格子里直接显示/编辑相机程序号；
     ///     V2.18.28 起每格右上角自带禁用/启用小按钮）
-    ///   底部：恢复默认 / 确定 / 取消
+    ///   底部：恢复默认 / 〔操作提示浮层 HintToast，运行时代码创建，不占设计器布局〕/ 确定 / 取消
+    ///
+    /// 【V2.18.29 删除顶部说明标签 lblHint】用户明确要求"显示的东西太多了，看着烦"：
+    ///   常驻两行说明 + 其悬停 ToolTip + 每格 ToolTip 全部删除，改为"打开时引导 2.5 秒、
+    ///   操作后底部浮层提示 2.2 秒"的事件式提示（见 WindowPointForm.ShowHint）。
+    ///   矩阵整体上移 48px、客户区高度 454 → 406（自动标题栏 MakeRoomForAutoHeader 另加 32）。
     ///
     /// 【V2.18.25 融合改造】删除了原来独立的"相机程序映射"分组框（相机下拉 + 点位/程序号
     /// 表格 + 新增/删除映射按钮）与【编辑点位】按钮：
@@ -40,7 +44,6 @@ namespace IrisVision.Views
 
         private void InitializeComponent()
         {
-            this.lblHint = new System.Windows.Forms.Label();
             this.lblModel = new System.Windows.Forms.Label();
             this.cmbModel = new Kaleidoscope.UI.WinForms.KxPillComboBox();
             this.pnlMatrix = new System.Windows.Forms.Panel();
@@ -51,18 +54,9 @@ namespace IrisVision.Views
             this.pnlMatrix.SuspendLayout();
             this.SuspendLayout();
             // 
-            // lblHint
-            // 
-            this.lblHint.ForeColor = System.Drawing.Color.FromArgb(((int)(((byte)(100)))), ((int)(((byte)(100)))), ((int)(((byte)(100)))));
-            this.lblHint.Location = new System.Drawing.Point(20, 14);
-            this.lblHint.Name = "lblHint";
-            this.lblHint.Size = new System.Drawing.Size(720, 42);
-            this.lblHint.TabIndex = 0;
-            this.lblHint.Text = "每格 = 一个窗口：左上角编号固定、右上角圆钮切换禁用；方块第 1 行相机名、第 2 行程序号·点位号。\r\n按住方块拖到另一格即交换；单击选中、双击第 2 行改程序号；右键也可禁用。";
-            // 
             // lblModel
             // 
-            this.lblModel.Location = new System.Drawing.Point(20, 66);
+            this.lblModel.Location = new System.Drawing.Point(20, 18);
             this.lblModel.Name = "lblModel";
             this.lblModel.Size = new System.Drawing.Size(54, 26);
             this.lblModel.TabIndex = 15;
@@ -72,7 +66,7 @@ namespace IrisVision.Views
             // cmbModel
             // 
             this.cmbModel.DropDownStyle = System.Windows.Forms.ComboBoxStyle.DropDownList;
-            this.cmbModel.Location = new System.Drawing.Point(78, 64);
+            this.cmbModel.Location = new System.Drawing.Point(78, 16);
             this.cmbModel.Name = "cmbModel";
             this.cmbModel.Size = new System.Drawing.Size(150, 27);
             this.cmbModel.TabIndex = 16;
@@ -81,7 +75,7 @@ namespace IrisVision.Views
             // 
             this.pnlMatrix.BorderStyle = System.Windows.Forms.BorderStyle.FixedSingle;
             this.pnlMatrix.Controls.Add(this.tblMatrix);
-            this.pnlMatrix.Location = new System.Drawing.Point(20, 100);
+            this.pnlMatrix.Location = new System.Drawing.Point(20, 52);
             this.pnlMatrix.Name = "pnlMatrix";
             this.pnlMatrix.Size = new System.Drawing.Size(720, 296);
             this.pnlMatrix.TabIndex = 1;
@@ -100,7 +94,7 @@ namespace IrisVision.Views
             // 
             // btnReset
             // 
-            this.btnReset.Location = new System.Drawing.Point(20, 408);
+            this.btnReset.Location = new System.Drawing.Point(20, 360);
             this.btnReset.Name = "btnReset";
             this.btnReset.Size = new System.Drawing.Size(100, 30);
             this.btnReset.TabIndex = 4;
@@ -109,7 +103,7 @@ namespace IrisVision.Views
             // 
             // btnOk
             // 
-            this.btnOk.Location = new System.Drawing.Point(540, 406);
+            this.btnOk.Location = new System.Drawing.Point(540, 358);
             this.btnOk.Name = "btnOk";
             this.btnOk.Size = new System.Drawing.Size(90, 32);
             this.btnOk.TabIndex = 5;
@@ -119,7 +113,7 @@ namespace IrisVision.Views
             // btnCancel
             // 
             this.btnCancel.DialogResult = System.Windows.Forms.DialogResult.Cancel;
-            this.btnCancel.Location = new System.Drawing.Point(640, 406);
+            this.btnCancel.Location = new System.Drawing.Point(640, 358);
             this.btnCancel.Name = "btnCancel";
             this.btnCancel.Size = new System.Drawing.Size(90, 32);
             this.btnCancel.TabIndex = 6;
@@ -132,14 +126,13 @@ namespace IrisVision.Views
             this.AutoScaleDimensions = new System.Drawing.SizeF(8F, 19F);
             this.AutoScaleMode = System.Windows.Forms.AutoScaleMode.Font;
             this.CancelButton = this.btnCancel;
-            this.ClientSize = new System.Drawing.Size(760, 454);
+            this.ClientSize = new System.Drawing.Size(760, 406);
             this.Controls.Add(this.btnCancel);
             this.Controls.Add(this.btnOk);
             this.Controls.Add(this.btnReset);
             this.Controls.Add(this.pnlMatrix);
             this.Controls.Add(this.cmbModel);
             this.Controls.Add(this.lblModel);
-            this.Controls.Add(this.lblHint);
             this.Font = new System.Drawing.Font("微软雅黑", 10F);
             this.FormBorderStyle = System.Windows.Forms.FormBorderStyle.FixedDialog;
             this.MaximizeBox = false;
@@ -155,7 +148,6 @@ namespace IrisVision.Views
         #endregion
 
         // 设计器声明的字段（命名遵循匈牙利前缀规范）
-        private Label lblHint;
         private Label lblModel;
         private Kaleidoscope.UI.WinForms.KxPillComboBox cmbModel;
         private Panel pnlMatrix;
