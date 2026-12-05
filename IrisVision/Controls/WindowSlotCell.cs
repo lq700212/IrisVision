@@ -1,39 +1,43 @@
 // =========================================================================
-// WindowSlotCell：窗口/点位配置矩阵里的"双层格子"（V2.18.21 新增）
+// WindowSlotCell：窗口/点位配置矩阵的格子（V2.18.21 引入，V2.18.25 定为"方块两行"）
 //
-// 【干什么】把 WindowPointForm 的每个窗口画成两层：
-//   ① 底层 = 固定槽位：圆角卡片 + 左上角【窗口编号】徽标——编号永远不动，
-//      明确告诉用户"这是第几号窗口，点位只是放在这个槽里的东西"；
-//   ② 上层 = 可拖动的点位胶囊（"上相机·点位3"），左边有≡抓手，鼠标按住
-//      整张卡片拖到另一格即交换点位（拖动逻辑在 WindowPointForm，本控件只负责
-//      画"长什么样"与悬停/拖动/高亮状态）。
+// 【结构】左上角固定【窗口 N】徽标；右上角禁用/启用小按钮（V2.18.28）；下方方块两行：
+//   第 1 行 = 相机名（上相机/下相机）      → 仅显示（V2.18.27 起不再有双击改点位）
+//   第 2 行 = P001 · 点位1（程序号 · 点位号）→ 双击改程序号
+//   点方块外/整格其余部分 = 拖拽换位
 //
-// 【为什么不用 KxPillButton】库内胶囊按钮只有一行 Text、且把 BackColor 当状态色，
-// 画不出"固定序号 + 浮动点位胶囊"两层结构；而本界面要表达的正是"槽位固定、
-// 点位可搬"，用两行文本（旧版 \r\n 拼字符串）会把两层语义糊在一起。
+// 【V2.18.28 右上角禁用/启用小按钮】用户要求"每个小窗口右上角加一个窗口禁用的按钮标识，
+//   点击禁用窗口，右键禁用保留"。设计要点：
+//   ① 命中区是**纯计算**（DisableButtonBounds / HitDisableButton），不依赖"先绘制一次"
+//      —— 布局完成即可点，探针也不会拿到上一帧的旧矩形；
+//   ② 空窗口不画按钮（空窗口没有点位，禁用语义无意义，与右键入口的既有拦截一致）；
+//   ③ 未禁用 = 红圈禁止符（点它=禁用，破坏性动作）；已禁用 = 绿圈对勾（点它=启用，
+//      现场 OK=绿的成功语义），两态一眼可分；
+//   ④ 符号全部自绘（圆环/斜线/对勾），**不用 ⊘/✓/✕ 等字符**——部分雅黑版本无字形
+//      （V2.18.14 关闭钮踩过 U+2715 的坑）；
+//   ⑤ 按钮区域不能和左上角徽标抢宽度：DrawBadge 的最大宽度已扣掉按钮区，长英文
+//      "Windows 21" 走 EndEllipsis，绝不叠到按钮上。
 //
-// 【视觉约定（简单易学优先）】
-//   · 有点位：白卡片 + 左上角蓝徽标"窗口 N" + 中央浅蓝胶囊"上相机·点位3"；
-//   · 空窗口：虚线圆角槽 + "拖入点位"灰字（空槽=等着放点位）；
-//   · 禁用：整卡灰化、胶囊灰化（仍可拖，禁用状态跟随点位迁移）；
-//   · 悬停：卡片提亮 + 边框变品牌蓝 + 胶囊上浮 2px + 阴影加深（"可以拿起来"的暗示）；
-//   · 拖动中：源格胶囊变虚线"移动中"，目标格浅蓝底 + 呼吸边框；
-//   · 交换完成：绿色底 + 呼吸边框（现场 OK=绿 的成功语义）。
+// 【V2.18.27 用户要求：红框方块去掉悬停动效】相机名这一行双击"换点位"实际换不动
+//   （窗口总数 = 点位条目和，候选恒剩自己），双击没反应、悬停却提亮，等于骗用户去点。
+//   故：① 第 1 行双击改点位入口删除；② 整个方块的悬停动效全部去掉——不再上浮、
+//   不再变底色/蓝边、两行都不再各自提亮。鼠标移上去任何视觉都不变（拖动时靠
+//   DropTarget 强调提示，不依赖悬停）。
 //
-// 【绘制红线（AGENTS.md V2.18.15/V2.18.16 实测结论，勿推翻）】
-//   ① 自绘控件必须自己套 Region，否则四角外是"空洞"露黑角；
-//   ② Region 与绘制路径必须完全一致（同尺寸/同半径），否则 1-bit 硬裁会把
-//      抗锯齿描边切成锯齿；
-//   ③ 描边画在"内缩 1px 的路径"上，整条描边落在 Region 内侧（UiRound.RoundStrokePath）；
-//   ④ 纯色铺底用 SmoothingMode.None 会锐利，但圆角卡片必须抗锯齿——本控件四角
-//      由 Region 裁、内部填充用抗锯齿，二者路径一致所以不会出脏边；
-//   ⑤ 字体只 Dispose 自己 new 的副本：Control.Font 是父容器字体引用，绝不能释放
-//      （V2.18.20 红线：释放父字体后 GroupBox/Label 必抛"参数无效"）。
+// 【为什么两行】格子约 94×90px，三项挤一行必须缩写（"上·点10 · 8"），现场难读；
+//   分行后能完整显示"上相机""P001 · 点位1"。程序号仍与点位同块——它是点位的属性，
+//   拖拽时一起走，分成两个框会暗示"程序号属于窗口"。
 //
-// 【线程】只允许 UI 线程创建/绘制/改属性（WinForms 常规约束）。
+// 【绘制红线】① 自绘控件必须自己套 Region；② Region 与绘制路径同尺寸同半径；
+//   ③ 描边画在内缩 1px 的路径上；④ 圆角卡片要抗锯齿；⑤ 只 Dispose 自己 new 的字体副本
+//   （释放父容器字体会让 GroupBox/Label 抛"参数无效"，V2.18.20 事故）。
+//
+// 【线程】只允许 UI 线程创建/绘制/改属性。
 // =========================================================================
 
+
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Windows.Forms;
@@ -64,10 +68,10 @@ namespace IrisVision.Controls
     /// </summary>
     public enum WindowSlotEmphasis
     {
-        /// <summary>无强调（普通/悬停由控件自己处理）。</summary>
+        /// <summary>无强调（普通）。</summary>
         None = 0,
 
-        /// <summary>普通选中（浅黄）：【编辑点位】【禁用/启用】的定位高亮。</summary>
+        /// <summary>普通选中（浅黄）：单击选中的提示高亮（V2.18.28 起底部禁用按钮已删，不再用于按钮定位）。</summary>
         Selected = 1,
 
         /// <summary>拖拽目标（浅蓝）：鼠标正悬停在这一格、松手即与源格交换。</summary>
@@ -78,7 +82,7 @@ namespace IrisVision.Controls
     }
 
     /// <summary>
-    /// 窗口槽位格子（双层视觉 + 悬停/拖动状态绘制）。
+    /// 窗口槽位格子（双层视觉 + 拖拽状态绘制）。
     /// <para>本控件不含拖拽状态机——MouseDown/Move/Up 由 WindowPointForm 统一处理，
     /// 因为拖拽需要跨控件命中判断与全局 ghost，放在窗体里只有一份逻辑。</para>
     /// </summary>
@@ -109,15 +113,23 @@ namespace IrisVision.Controls
         /// <summary>卡片圆角半径（px）：格子约 94×66，8px 足够圆润又不"发鼓"。</summary>
         private const int CardRadius = 8;
 
-        /// <summary>点位胶囊高度（px）。</summary>
+        /// <summary>点位方块的最小高度（px）。</summary>
         private const int PillHeight = 22;
 
-        /// <summary>胶囊左侧抓手区宽度（px，三条短横）。</summary>
-        private const int GripWidth = 13;
+        /// <summary>方块左侧抓手区宽度（px，三条短横）。7 列时格子仅约 94px，
+        /// 抓手每多 1px 就挤掉两行文字的可读空间。</summary>
+        private const int GripWidth = 10;
+
+        /// <summary>右上角禁用/启用小按钮边长（px）。16 = 与左上角序号徽标同高，视觉成对。</summary>
+        private const int ToggleButtonSize = 16;
+
+        /// <summary>小按钮距右缘 / 上缘的边距（px），与左上角徽标的 8/6 对称。</summary>
+        private const int ToggleButtonMargin = 8;
+        private const int ToggleButtonTop = 6;
 
         // ────────────── 自建字体（只 Dispose 自己 new 的副本，见头注释红线⑤）──────────────
         private Font _fontBadge;    // 序号徽标：7.5pt Bold（比点位小一号，主次分明）
-        private Font _fontPoint;    // 点位胶囊：8pt Bold
+        private Font _fontPoint;    // 点位方块文字：8pt Bold
 
         // ────────────── 对外状态（由 WindowPointForm.RefreshCells 每次刷新写入）──────────────
 
@@ -127,14 +139,58 @@ namespace IrisVision.Controls
         /// <summary>序号徽标文本（"窗口 3" / "Windows 3"，由窗体按 I18n 算好）。</summary>
         public string BadgeText { get; set; }
 
-        /// <summary>点位完整文本（"上相机·点位3"），胶囊放不下时自动降级到 ShortPointText。</summary>
+        /// <summary>点位完整文本（"上相机·点位3"，旧版兼容用），放不下时降级到 ShortPointText。</summary>
         public string PointText { get; set; }
 
         /// <summary>点位短文本（"上·点3" / "U·P3"），窄格子放不下完整文本时的降级显示。</summary>
         public string ShortPointText { get; set; }
 
+        /// <summary>
+        /// 第 1 行相机名（V2.18.25 方块两行定稿）："上相机" / "下相机"——由窗体按配置名算好传入。
+        /// <para>为什么单独一行：格子只有约 94px 宽，相机名 + 程序号 + 点位号挤一行必然要缩写；
+        /// 相机名独占一行后能完整显示"上相机/下相机"，一眼分清哪台相机。</para>
+        /// </summary>
+        public string CameraText { get; set; }
+
+        /// <summary>相机短名（"上" / "下"），第 1 行放不下完整名时的降级显示。</summary>
+        public string CameraShortText { get; set; }
+
+        /// <summary>第 2 行的点位号文本（"点位1" / "Point 1"），V2.18.25 方块两行定稿。</summary>
+        public string PointNumberText { get; set; }
+
+        /// <summary>第 2 行的点位号短文本（"点1" / "P1"），窄格子降级显示。</summary>
+        public string ShortPointNumberText { get; set; }
+
         /// <summary>空窗口提示文本（"空窗口（无点位）" / "Empty (no point)"）。</summary>
         public string EmptyText { get; set; }
+
+        /// <summary>
+        /// 程序号徽标文字（V2.18.25）："P2" / "—"（未配置）——由窗体按当前型号算好传入。
+        /// <para>为什么由窗体算：程序号来自 <c>CameraConfig.ProgramsFor(型号)</c>，需要
+        /// "相机 + 型号 + 点位"三元组才能查，那是业务逻辑，不该塞进绘制控件。</para>
+        /// </summary>
+        public string ProgramText { get; set; }
+
+        /// <summary>该点位是否已配置相机程序号（V2.18.25）：false 时徽标画成灰虚线"未配置"。</summary>
+        public bool ProgramConfigured { get; set; }
+
+        /// <summary>
+        /// 程序号标签的当前矩形（控件坐标，V2.18.25）。
+        /// <para><b>程序号画在方块内部第 2 行</b>（"P001 · 点位1"）：程序号是点位的属性，
+        /// 拖拽时两者一起走；分成两个框会暗示"程序号属于窗口"。</para>
+        /// <para>窗体用它做命中判定：点这里 = 改该点位的程序号；
+        /// <see cref="Rectangle.Empty"/> 表示本格没画（空窗口）。</para>
+        /// </summary>
+        public Rectangle ProgramBadgeBounds { get; private set; }
+
+        /// <summary>
+        /// 点位文字区域的当前矩形（控件坐标，V2.18.25）。
+        /// <para><b>V2.18.27 起仅作布局信息</b>：第 1 行相机名不再有双击入口
+        /// （换点位请直接拖拽方块），本矩形仍由绘制过程登记，供探针校验
+        /// "两行都在方块内、上下不重叠"，不参与鼠标命中判定。
+        /// <see cref="Rectangle.Empty"/> 表示空窗口。</para>
+        /// </summary>
+        public Rectangle PointLabelBounds { get; private set; }
 
         /// <summary>内容类型（点位 / 空窗口 / 禁用）。</summary>
         public WindowSlotMode Mode { get; set; }
@@ -142,24 +198,54 @@ namespace IrisVision.Controls
         /// <summary>强调状态（选中 / 拖拽目标 / 交换完成）。</summary>
         public WindowSlotEmphasis Emphasis { get; set; }
 
-        /// <summary>true=本格是当前拖动的源格（点位胶囊画成虚线"移动中"）。</summary>
+        /// <summary>true=本格是当前拖动的源格（V2.18.25：保持原样绘制，不再变虚线"移动中"）。</summary>
         public bool IsDragSource { get; set; }
 
         /// <summary>呼吸相位 0~1（由窗体动画 Timer 驱动；只对目标格/完成格有意义）。</summary>
         public float Pulse { get; set; }
 
-        /// <summary>鼠标是否悬停在本格（控件自己维护，MouseEnter/Leave 更新）。</summary>
-        public bool Hovered { get; private set; }
-
         /// <summary>
-        /// 点位胶囊的当前矩形（控件坐标）：窗体的拖拽命中判断可用来区分"按在胶囊上"，
-        /// 也便于将来做"只能从胶囊拖"的收紧策略。
+        /// 点位方块的当前矩形（控件坐标）：窗体的拖拽命中判断用它区分"按在方块上"，
+        /// 也便于将来做"只能从方块拖"的收紧策略。
         /// </summary>
         public Rectangle PointPillBounds { get; private set; }
 
+        /// <summary>
+        /// 右上角禁用/启用小按钮的矩形（控件坐标，V2.18.28）。
+        /// <para><b>纯计算、不依赖绘制</b>：由当前尺寸 + 内容类型直接算，布局完成即可命中，
+        /// 不会出现"刚建好还没画、矩形是上一帧/空"的竞态。</para>
+        /// <para><see cref="Rectangle.Empty"/> = 本格不画按钮（空窗口没有点位，禁用语义不成立；
+        /// 格子过小时也不画，避免盖住内容）。</para>
+        /// </summary>
+        public Rectangle DisableButtonBounds
+        {
+            get
+            {
+                if (Mode == WindowSlotMode.Empty) return Rectangle.Empty;
+                if (Width < ToggleButtonSize + 40 || Height < ToggleButtonSize + 20)
+                    return Rectangle.Empty;
+                return new Rectangle(
+                    Width - ToggleButtonMargin - ToggleButtonSize,
+                    ToggleButtonTop,
+                    ToggleButtonSize,
+                    ToggleButtonSize);
+            }
+        }
+
+        /// <summary>
+        /// 判断某个控件坐标点是否落在右上角禁用/启用小按钮上（V2.18.28）。
+        /// <para>窗体在 <c>OnCellMouseDown</c> 里先问这一句：命中就切换启用状态并直接返回，
+        /// 不再进入拖拽状态机（点按钮 ≠ 按方块）。</para>
+        /// </summary>
+        public bool HitDisableButton(Point point)
+        {
+            Rectangle r = DisableButtonBounds;
+            return !r.IsEmpty && r.Contains(point);
+        }
+
         public WindowSlotCell()
         {
-            // 双缓冲 + 自绘：矩阵里 20~30 个格子，每次悬停只重绘自己，不会闪。
+            // 双缓冲 + 自绘：矩阵里 20~30 个格子，重绘只画自己，不会闪。
             SetStyle(ControlStyles.AllPaintingInWmPaint
                      | ControlStyles.OptimizedDoubleBuffer
                      | ControlStyles.UserPaint
@@ -184,6 +270,23 @@ namespace IrisVision.Controls
         public void ApplyState(WindowSlotMode mode, string badgeText, string pointText,
             string shortPointText, string emptyText, WindowSlotEmphasis emphasis, bool dragSource)
         {
+            // 旧签名（无程序号）→ 程序徽标不画，行为与 V2.18.21 完全一致。
+            ApplyState(mode, badgeText, pointText, shortPointText, emptyText, emphasis, dragSource,
+                null, false);
+        }
+
+        /// <summary>
+        /// 带"相机名 + 程序号 + 点位号"的重载（V2.18.25 方块两行定稿）。
+        /// <para>方块内两行：第 1 行相机名（<paramref name="cameraText"/>）、
+        /// 第 2 行"程序号 · 点位号"（<paramref name="programText"/> + <paramref name="pointNumberText"/>）。
+        /// programConfigured=false 表示该点位还没配程序号，第 2 行画灰字"未配"。</para>
+        /// </summary>
+        public void ApplyState(WindowSlotMode mode, string badgeText, string pointText,
+            string shortPointText, string emptyText, WindowSlotEmphasis emphasis, bool dragSource,
+            string programText, bool programConfigured,
+            string cameraText, string cameraShortText,
+            string pointNumberText, string shortPointNumberText)
+        {
             Mode = mode;
             BadgeText = badgeText;
             PointText = pointText;
@@ -191,7 +294,35 @@ namespace IrisVision.Controls
             if (!string.IsNullOrEmpty(emptyText)) EmptyText = emptyText;
             Emphasis = emphasis;
             IsDragSource = dragSource;
+            ProgramText = programText;
+            ProgramConfigured = programConfigured;
+            CameraText = cameraText;
+            CameraShortText = cameraShortText;
+            PointNumberText = pointNumberText;
+            ShortPointNumberText = shortPointNumberText;
             Invalidate();
+        }
+
+        /// <summary>
+        /// 带"相机程序号"的重载（V2.18.25 中间形态，保留兼容）：
+        /// 只给程序号不给相机名时，把 PointText 当相机名用（旧调用方不至于画出空方块）。
+        /// </summary>
+        public void ApplyState(WindowSlotMode mode, string badgeText, string pointText,
+            string shortPointText, string emptyText, WindowSlotEmphasis emphasis, bool dragSource,
+            string programText, bool programConfigured)
+        {
+            // 从 "上相机·点位3" 里切出相机名与点位号，喂给新的方块两行渲染。
+            string cam = pointText ?? "";
+            string pointNo = "";
+            int dot = cam.LastIndexOf('·');
+            if (dot >= 0)
+            {
+                pointNo = cam.Substring(dot + 1).Trim();
+                cam = cam.Substring(0, dot).Trim();
+            }
+            ApplyState(mode, badgeText, pointText, shortPointText, emptyText, emphasis, dragSource,
+                programText, programConfigured,
+                cam, shortPointText, pointNo, pointNo);
         }
 
         /// <summary>更新呼吸相位（只重绘，不改变状态）。</summary>
@@ -199,24 +330,6 @@ namespace IrisVision.Controls
         {
             if (Math.Abs(Pulse - pulse) < 0.001f) return;
             Pulse = Math.Max(0f, Math.Min(1f, pulse));
-            Invalidate();
-        }
-
-        // ────────────────────────────────────────────────────────────────────
-        // 悬停
-        // ────────────────────────────────────────────────────────────────────
-
-        protected override void OnMouseEnter(EventArgs e)
-        {
-            base.OnMouseEnter(e);
-            Hovered = true;
-            Invalidate();
-        }
-
-        protected override void OnMouseLeave(EventArgs e)
-        {
-            base.OnMouseLeave(e);
-            Hovered = false;
             Invalidate();
         }
 
@@ -303,7 +416,7 @@ namespace IrisVision.Controls
         {
             if (Width <= 4 || Height <= 4) return;
             Graphics g = e.Graphics;
-            // 抗锯齿：圆角卡片/胶囊的弧线必须平滑（Region 已按同一路径裁剪）。
+            // 抗锯齿：圆角卡片/方块的弧线必须平滑（Region 已按同一路径裁剪）。
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.PixelOffsetMode = PixelOffsetMode.HighQuality;
             g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
@@ -311,7 +424,7 @@ namespace IrisVision.Controls
             bool dark = AppTheme.IsDark;
             Rectangle card = new Rectangle(0, 0, Width, Height);
 
-            // ① 卡片底（含强调/禁用/空窗/悬停分档）
+            // ① 卡片底（强调/禁用/空窗分档）
             using (GraphicsPath path = UiRound.RoundPath(card, false, CardRadius))
             using (SolidBrush brush = new SolidBrush(ResolveCardBack(dark)))
             {
@@ -331,14 +444,32 @@ namespace IrisVision.Controls
             // ③ 左上角固定序号徽标（永远不动 = 槽位语义）
             DrawBadge(g, dark);
 
-            // ④ 下半部分：点位胶囊（可拖）或空槽位（等待拖入）
+            // ③-b 右上角禁用/启用小按钮（V2.18.28）：空窗口不画（DisableButtonBounds 为空）。
+            //     注意它不属于"点位方块"，拖拽源格方块留空时按钮仍保留（槽位的操作入口）。
+            DrawDisableButton(g, dark);
+
+            // ④ 下半部分：点位方块（可拖，**程序号画在方块内部第 2 行**）
+            //    为什么不做成两个独立块：程序号是点位的属性，拖拽时两者本来就一起走——
+            //    分成两个框会暗示"程序号属于窗口"，并让用户在"拖点位"和"改程序"之间
+            //    以为是两个不同的东西。画进同一个方块，视觉上就是"这颗点位带着它的程序号"。
+            // 【拖拽源格留空】V2.18.25：方块已被"拿起来"跟着鼠标走了，原位再画一份
+            // 会出现"一个点位同时出现在两处"的错觉（用户实拍反馈"不协调"）。
+            // 这里直接跳过方块绘制，只留空槽位底 + 序号徽标，语义就是"这颗点位正在空中"。
+            if (IsDragSource)
+            {
+                // 命中区一并清空：源格此刻没有可点的方块，避免"点了看不见的东西还弹窗"。
+                PointPillBounds = Rectangle.Empty;
+                PointLabelBounds = Rectangle.Empty;
+                ProgramBadgeBounds = Rectangle.Empty;
+                return;
+            }
             if (Mode == WindowSlotMode.Empty)
                 DrawEmptySlot(g, dark);
             else
                 DrawPointPill(g, dark);
         }
 
-        /// <summary>卡片底色：强调 &gt; 禁用 &gt; 空窗 &gt; 悬停 &gt; 普通。</summary>
+        /// <summary>卡片底色：强调 &gt; 禁用 &gt; 空窗 &gt; 普通（V2.18.27 起无悬停档）。</summary>
         private Color ResolveCardBack(bool dark)
         {
             switch (Emphasis)
@@ -358,13 +489,10 @@ namespace IrisVision.Controls
             if (Mode == WindowSlotMode.Empty)
                 return dark ? Color.FromArgb(50, 50, 56) : Color.FromArgb(247, 248, 250);
 
-            if (Hovered)
-                return dark ? Color.FromArgb(72, 72, 80) : Color.FromArgb(238, 247, 255);
-
             return dark ? Color.FromArgb(60, 60, 66) : Color.White;
         }
 
-        /// <summary>卡片描边色：强调色 &gt; 悬停品牌蓝 &gt; 禁用灰 &gt; 普通浅灰。</summary>
+        /// <summary>卡片描边色：强调色 &gt; 禁用灰 &gt; 普通浅灰（V2.18.27 起无悬停蓝边）。</summary>
         private Color ResolveBorder(bool dark)
         {
             switch (Emphasis)
@@ -377,7 +505,6 @@ namespace IrisVision.Controls
                     return DoneAccent;
             }
 
-            if (Hovered) return AppTheme.PrimaryBlue;
             if (Mode == WindowSlotMode.Disabled)
                 return dark ? Color.FromArgb(84, 84, 92) : Color.FromArgb(206, 207, 211);
 
@@ -393,7 +520,7 @@ namespace IrisVision.Controls
             return 2f;
         }
 
-        /// <summary>左上角序号徽标：品牌蓝胶囊 + 白字（禁用时灰化）。</summary>
+        /// <summary>左上角序号徽标：品牌蓝圆角底 + 白字（禁用时灰化）。</summary>
         private void DrawBadge(Graphics g, bool dark)
         {
             string text = string.IsNullOrEmpty(BadgeText)
@@ -404,7 +531,11 @@ namespace IrisVision.Controls
 
             Size textSize = TextRenderer.MeasureText(text, font,
                 new Size(int.MaxValue, 40), TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
-            int w = Math.Min(Width - 12, textSize.Width + 14);
+            // 右上角有禁用/启用小按钮（V2.18.28）：徽标最大宽度必须扣掉按钮区，
+            // 否则英文长徽标（"Windows 21"）会压到按钮上。放不下时走 EndEllipsis。
+            int reservedRight = ToggleButtonSize + ToggleButtonMargin + 4;
+            int maxBadgeW = Math.Max(20, Width - 8 - reservedRight);
+            int w = Math.Min(maxBadgeW, textSize.Width + 14);
             int h = 16;
             Rectangle rect = new Rectangle(8, 6, w, h);
 
@@ -426,114 +557,183 @@ namespace IrisVision.Controls
         }
 
         /// <summary>
-        /// 点位胶囊：浅蓝底、左侧≡抓手；悬停上浮 2px + 阴影加深；拖动源画成虚线"移动中"。
+        /// 右上角禁用/启用小按钮（V2.18.28）。
+        /// <para>未禁用 = 红圈禁止符（⊘ 自绘圆环+斜线，提示"点我禁用"）；已禁用 = 绿圈对勾
+        /// （提示"点我启用"，现场 OK=绿的成功语义）。符号全部用线画，不依赖特殊字符字形。</para>
+        /// <para>为什么用红/绿两色而不是统一灰色：禁用是破坏性动作、启用是恢复动作，
+        /// 两态同形同色会让用户点错；颜色 + 符号双重区分，扫一眼就知道当前是哪种状态。</para>
         /// </summary>
-        private void DrawPointPill(Graphics g, bool dark)
+        private void DrawDisableButton(Graphics g, bool dark)
         {
+            Rectangle r = DisableButtonBounds;
+            if (r.IsEmpty) return;
+
             bool disabled = Mode == WindowSlotMode.Disabled;
-            bool lift = Hovered && !IsDragSource;   // 悬停"拿得起来"的暗示
-
-            // 位置：贴卡片底部，悬停上浮 2px
-            int pillY = Height - PillHeight - 8 - (lift ? 2 : 0);
-            int maxW = Math.Max(24, Width - 12);
-
-            string caption = PickCaption(maxW, disabled);
-            Font font = _fontPoint ?? Font;
-            if (font == null) return;
-            Size textSize = Measure(caption, font);
-
-            int gripW = GripWidth;
-            int wantW = textSize.Width + gripW + 12;
-            int pillW = Math.Max(24, Math.Min(maxW, wantW));
-            int pillX = (Width - pillW) / 2;
-            Rectangle pill = new Rectangle(pillX, pillY, pillW, PillHeight);
-            PointPillBounds = pill;
-
-            if (IsDragSource)
-            {
-                // 拖动源：原位留一个虚线空槽 + "移动中"，表达"点位已被拿起"
-                using (GraphicsPath path = UiRound.RoundPath(pill, true))
-                using (Pen pen = new Pen(Color.FromArgb(150, 180, 210), 1.2f))
-                {
-                    pen.DashStyle = DashStyle.Dash;
-                    pen.DashPattern = new float[] { 3f, 2f };
-                    g.DrawPath(pen, path);
-                }
-                string moving = I18n.T("移动中", "Moving");
-                TextRenderer.DrawText(g, moving, font, pill,
-                    dark ? Color.FromArgb(150, 170, 190) : Color.FromArgb(150, 165, 180),
-                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter
-                    | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
-                return;
-            }
-
-            // 阴影：悬停时更深（浮起感），普通时极淡（只做层次）
-            int shadowAlpha = lift ? 42 : 16;
-            using (GraphicsPath shadow = UiRound.RoundPath(
-                new Rectangle(pill.X, pill.Y + 2, pill.Width, pill.Height), true))
-            using (SolidBrush brush = new SolidBrush(Color.FromArgb(shadowAlpha, 20, 52, 86)))
-            {
-                g.FillPath(brush, shadow);
-            }
-
-            // 胶囊底
-            Color pillBack;
-            Color pillBorder;
-            Color pillFore;
+            Color back, border, glyph;
             if (disabled)
             {
-                pillBack = dark ? Color.FromArgb(74, 74, 80) : Color.FromArgb(227, 228, 231);
-                pillBorder = dark ? Color.FromArgb(94, 94, 102) : Color.FromArgb(198, 200, 205);
-                pillFore = dark ? Color.FromArgb(170, 170, 176) : Color.FromArgb(140, 142, 148);
-            }
-            else if (lift)
-            {
-                pillBack = dark ? Color.FromArgb(58, 86, 116) : Color.FromArgb(228, 243, 255);
-                pillBorder = AppTheme.PrimaryBlue;
-                pillFore = dark ? Color.FromArgb(226, 242, 255) : Color.FromArgb(24, 78, 121);
+                // 已禁用 → 绿色"启用"按钮
+                back = dark ? Color.FromArgb(40, 68, 48) : Color.FromArgb(233, 248, 237);
+                border = dark ? Color.FromArgb(78, 156, 96) : Color.FromArgb(52, 158, 74);
+                glyph = dark ? Color.FromArgb(140, 224, 162) : Color.FromArgb(34, 132, 52);
             }
             else
             {
-                pillBack = dark ? Color.FromArgb(51, 71, 92) : Color.FromArgb(234, 244, 255);
-                pillBorder = dark ? Color.FromArgb(79, 124, 163) : Color.FromArgb(183, 215, 242);
-                pillFore = dark ? Color.FromArgb(217, 236, 255) : Color.FromArgb(30, 78, 121);
+                // 未禁用 → 红色"禁用"按钮
+                back = dark ? Color.FromArgb(74, 44, 46) : Color.FromArgb(255, 240, 240);
+                border = dark ? Color.FromArgb(168, 86, 88) : Color.FromArgb(216, 88, 88);
+                glyph = dark ? Color.FromArgb(242, 160, 162) : Color.FromArgb(196, 52, 52);
             }
 
-            using (GraphicsPath path = UiRound.RoundPath(pill, true))
-            using (SolidBrush brush = new SolidBrush(pillBack))
+            // 圆形底 + 1px 描边（半径=半边长，胶囊分支）
+            using (GraphicsPath path = UiRound.RoundPath(r, true, r.Width / 2))
+            using (SolidBrush brush = new SolidBrush(back))
             {
                 g.FillPath(brush, path);
             }
-            using (GraphicsPath stroke = UiRound.RoundPath(pill, true))
-            using (Pen pen = new Pen(pillBorder, lift ? 1.6f : 1f))
+            using (GraphicsPath stroke = UiRound.RoundPath(r, true, r.Width / 2))
+            using (Pen pen = new Pen(border, 1f))
             {
                 g.DrawPath(pen, stroke);
             }
 
-            // ≡ 抓手（三条圆角短横）：拖动提示，比文字"拖动"更省空间
-            Color gripColor = disabled
-                ? (dark ? Color.FromArgb(120, 120, 126) : Color.FromArgb(170, 172, 178))
-                : (lift ? AppTheme.PrimaryBlue : (dark ? Color.FromArgb(140, 180, 215) : Color.FromArgb(110, 160, 205)));
-            for (int i = 0; i < 3; i++)
+            float cx = r.X + r.Width / 2f;
+            float cy = r.Y + r.Height / 2f;
+            using (Pen pen = new Pen(glyph, 1.6f))
             {
-                Rectangle bar = new Rectangle(pill.X + 7, pill.Y + 6 + i * 5, 5, 2);
-                using (GraphicsPath barPath = UiRound.RoundPath(bar, true))
-                using (SolidBrush brush = new SolidBrush(gripColor))
+                pen.StartCap = LineCap.Round;
+                pen.EndCap = LineCap.Round;
+                if (disabled)
                 {
-                    g.FillPath(brush, barPath);
+                    // 对勾：左下 → 底 → 右上
+                    g.DrawLines(pen, new[]
+                    {
+                        new PointF(cx - 4.2f, cy + 0.2f),
+                        new PointF(cx - 1.2f, cy + 3.2f),
+                        new PointF(cx + 4.4f, cy - 3.2f),
+                    });
+                }
+                else
+                {
+                    // 禁止符：圆环 + 45° 斜线
+                    g.DrawEllipse(pen, cx - 4.6f, cy - 4.6f, 9.2f, 9.2f);
+                    g.DrawLine(pen, cx - 3.3f, cy + 3.3f, cx + 3.3f, cy - 3.3f);
                 }
             }
+        }
 
-            // 胶囊文字（抓手右侧区域，水平居中）
-            Rectangle textRect = new Rectangle(pill.X + gripW, pill.Y, pill.Width - gripW - 6, pill.Height);
-            TextRenderer.DrawText(g, caption, font, textRect, pillFore,
+        /// <summary>
+        /// 点位方块（V2.18.25，V2.18.27 去掉悬停动效）：两行——第 1 行相机名（仅显示）、
+        /// 第 2 行"P001 · 点位1"（双击改程序号）；点方块外/其余部分拖拽换位。
+        /// <para>命中区登记在 PointLabelBounds（仅布局）/ ProgramBadgeBounds（双击程序号区）。</para>
+        /// <para><b>V2.18.27</b>：不再有 Hovered 上浮/变色/蓝边，两行也不再各自提亮——
+        /// 用户明确要求"红框方块鼠标悬停动效也不要有"（相机名那行双击换点位换不动、没意义）。</para>
+        /// </summary>
+        private void DrawPointPill(Graphics g, bool dark)
+        {
+            bool disabled = Mode == WindowSlotMode.Disabled;
+
+            int maxW = Math.Max(24, Width - 12);
+            Font font = _fontPoint ?? Font;
+            Font smallFont = _fontBadge ?? font;
+            if (font == null) return;
+
+            // ── 方块高度：两行文本 + 内边距，最多占卡片下半部分（无悬停上浮）──
+            int lineH = font.Height + 1;
+            int blockH = Math.Min(Height - 26, lineH * 2 + 8);   // 26 = 序号徽标区(6+16+4)
+            if (blockH < lineH + 4) blockH = lineH + 4;          // 极矮格子兜底
+            int blockY = Height - blockH - 6;
+            Rectangle block = new Rectangle((Width - maxW) / 2, blockY, maxW, blockH);
+            PointPillBounds = block;
+            PointLabelBounds = Rectangle.Empty;
+            ProgramBadgeBounds = Rectangle.Empty;
+
+            // ── 方块底 + 描边（浅蓝底；固定样式，不随鼠标变化）──
+            Color back, border, fore, subFore;
+            if (disabled)
+            {
+                back = dark ? Color.FromArgb(74, 74, 80) : Color.FromArgb(227, 228, 231);
+                border = dark ? Color.FromArgb(94, 94, 102) : Color.FromArgb(198, 200, 205);
+                fore = dark ? Color.FromArgb(170, 170, 176) : Color.FromArgb(140, 142, 148);
+                subFore = dark ? Color.FromArgb(150, 150, 156) : Color.FromArgb(150, 152, 158);
+            }
+            else
+            {
+                back = dark ? Color.FromArgb(51, 71, 92) : Color.FromArgb(234, 244, 255);
+                border = dark ? Color.FromArgb(79, 124, 163) : Color.FromArgb(183, 215, 242);
+                fore = dark ? Color.FromArgb(217, 236, 255) : Color.FromArgb(30, 78, 121);
+                subFore = dark ? Color.FromArgb(150, 205, 245) : Color.FromArgb(18, 76, 128);
+            }
+
+            using (GraphicsPath path = UiRound.RoundPath(block, false, 6))
+            using (SolidBrush brush = new SolidBrush(back))
+            {
+                g.FillPath(brush, path);
+            }
+            using (GraphicsPath stroke = UiRound.RoundPath(block, false, 6))
+            using (Pen pen = new Pen(border, 1f))
+            {
+                g.DrawPath(pen, stroke);
+            }
+
+            // ── 第 1 行：相机名（仅显示，双击不改点位，见 V2.18.27 说明）──
+            Rectangle line1 = new Rectangle(block.X + 3, block.Y + 3, block.Width - 6, lineH);
+            PointLabelBounds = line1;
+            string camLine = PickCameraLine(line1.Width, font);
+            TextRenderer.DrawText(g, camLine, font, line1, fore,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter
+                | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+
+            // ── 第 2 行：程序号 · 点位（双击 = 改程序号）──
+            Rectangle line2 = new Rectangle(block.X + 3, line1.Bottom, block.Width - 6,
+                block.Bottom - line1.Bottom - 3);
+            if (line2.Height < 8) line2 = new Rectangle(line2.X, line2.Y, line2.Width, lineH);
+            ProgramBadgeBounds = line2;
+            string progLine = BuildProgramLine(line2.Width, smallFont);
+            TextRenderer.DrawText(g, progLine, smallFont ?? font, line2, subFore,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter
                 | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
         }
 
+        /// <summary>第 1 行文案：完整相机名放不下时退短名（"上相机"→"上"）。</summary>
+        private string PickCameraLine(int maxW, Font font)
+        {
+            string full = string.IsNullOrEmpty(CameraText) ? "" : CameraText;
+            if (full.Length == 0 || font == null) return full;
+            if (Measure(full, font).Width <= maxW) return full;
+            string shortName = string.IsNullOrEmpty(CameraShortText) ? full : CameraShortText;
+            if (Measure(shortName, font).Width <= maxW) return shortName;
+            return full;
+        }
+
+        /// <summary>第 2 行文案："程序号 · 点位号"（如 "P001 · 点位1"）；宽度不够逐级缩写，程序号优先保留。</summary>
+        private string BuildProgramLine(int maxW, Font font)
+        {
+            if (font == null) return "";
+            string prog = string.IsNullOrEmpty(ProgramText) ? "" : ProgramText;
+            string pointNo = PointNumberText ?? "";
+            // 未配置时 ProgramText 是"未配"/"None"（由窗体给），照样参与排版
+            string sep = " · ";
+
+            string[] candidates =
+            {
+                prog + sep + pointNo,                                   // P001 · 点位1
+                NarrowProgramLabel(prog) + sep + ShortPointNumberText,   // P1 · 点1
+                NarrowProgramLabel(prog) + "·" + PointNumberText,        // P1·1
+                ShortPointNumberText,                                    // 点1（极端：程序号挤不下）
+            };
+            foreach (var c in candidates)
+            {
+                if (string.IsNullOrEmpty(c)) continue;
+                if (Measure(c, font).Width <= maxW) return c;
+            }
+            return candidates[0];
+        }
+
+
         /// <summary>
         /// 空窗口槽位：虚线圆角框 + "拖入点位"。
-        /// <para>悬停/被拖到上方时（DragTarget）虚线变蓝加粗，文字改成"放到这里"，
+        /// <para>被拖到上方时（DragTarget）虚线变蓝加粗，文字改成"放到这里"，
         /// 明确告诉用户"松手就把点位放进这个槽"。</para>
         /// </summary>
         private void DrawEmptySlot(Graphics g, bool dark)
@@ -576,24 +776,15 @@ namespace IrisVision.Controls
         // ────────────────────────────────────────────────────────────────────
 
         /// <summary>
-        /// 选胶囊文案：优先完整文本；放不下退"短文本"；再放不下交给 DrawText 省略号。
-        /// <para>【为什么做降级】格子宽度由矩阵等分决定（7 列时约 94px），
-        /// "上相机·点位21" 在 8pt 下约 85px，加抓手/内边距就超宽；短文本
-        /// "上·点21" 约 50px，保证现场能一眼分清是哪台相机的哪个点位。</para>
+        /// 程序号的"最窄形式"（V2.18.25）：去掉 "P" 前缀只留数字（"P12" → "12"），
+        /// 未配置时用单个短横 "–"。用于窄格子里保住"程序号可见"（见 DrawPointPill 三级择优）。
         /// </summary>
-        private string PickCaption(int maxW, bool disabled)
+        private static string NarrowProgramLabel(string label)
         {
-            string full = string.IsNullOrEmpty(PointText) ? "" : PointText;
-            Font font = _fontPoint ?? Font;
-            if (font == null) return full;
-
-            int room = maxW - GripWidth - 12;
-            if (Measure(full, font).Width <= room) return full;
-
-            string shortText = string.IsNullOrEmpty(ShortPointText) ? full : ShortPointText;
-            if (Measure(shortText, font).Width <= room) return shortText;
-
-            return full;
+            if (string.IsNullOrEmpty(label)) return "";
+            // 已配置格式固定是 "P" + 数字；未配置是 "未配"/"None" → 统一缩成 "–"
+            if (label.Length > 1 && (label[0] == 'P' || label[0] == 'p')) return label.Substring(1);
+            return "–";
         }
 
         private static Size Measure(string text, Font font)

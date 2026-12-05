@@ -6,11 +6,24 @@ namespace IrisVision.Views
     /// WindowPointForm 的窗体设计器分部文件（自动生成风格，可手动维护）。
     /// 布局请对照 WindowPointForm.cs 类注释里的 ASCII 布局图：
     ///   顶部说明标签（lblHint，提示文案随操作状态实时切换）
-    ///   窗口↔点位矩阵（pnlMatrix + tblMatrix，格子是运行时代码生成的 WindowSlotCell，不在设计器里；
-    ///     V2.18.21 起点位可直接鼠标拖拽换位，【交换位置】按钮已删除）
-    ///  相机程序映射区（grpProgram）：相机下拉 cmbCamera + 点位/程序号表格 dgvPrograms +
-    ///     btnAddProg/btnDelProg 新增删除（V1.12.25 同页混排新增；lblProgNote 说明已删）
-    ///   底部：编辑点位 / 恢复默认 / 禁用启用 / 确定 / 取消
+    ///   型号选择行（lblModel + cmbModel，V2.18.25 从"程序映射区"上移到矩阵上方，
+    ///     用于在矩阵里预览/预配别的产品型号，不改主界面运营型号）
+    ///   窗口↔点位矩阵（pnlMatrix + tblMatrix，格子是运行时代码生成的 WindowSlotCell，
+    ///     不在设计器里；V2.18.21 起可拖拽换位；V2.18.25 起格子里直接显示/编辑相机程序号；
+    ///     V2.18.28 起每格右上角自带禁用/启用小按钮）
+    ///   底部：恢复默认 / 确定 / 取消
+    ///
+    /// 【V2.18.25 融合改造】删除了原来独立的"相机程序映射"分组框（相机下拉 + 点位/程序号
+    /// 表格 + 新增/删除映射按钮）与【编辑点位】按钮：
+    ///   - 程序号改为在格子里的徽标上直接点选（程序是"这个点位"的属性，格子本来就写着
+    ///     "上相机·点位3"，两者是同一个东西的两个侧面）；
+    ///   - 【编辑点位】被 V2.18.21 的拖拽换位完全覆盖（候选点位必然已被某个窗口占用，
+    ///     选中必然触发互换 = 拖到那一格松手），属于冗余入口。
+    ///   窗体高度因此从 664 降到 450（客户区，自动标题栏另加 32）。
+    ///
+    /// 【V2.18.28 删除底部【禁用/启用】按钮】用户明确要求"这个按钮删掉，没有存在的意义了"：
+    ///   禁用入口改为**每格右上角的小按钮**（点击即切换，右键菜单照旧），
+    ///   底部只剩【恢复默认】【确定】【取消】——选中格子不再需要"再找一个按钮去点"。
     /// </summary>
     partial class WindowPointForm
     {
@@ -28,27 +41,14 @@ namespace IrisVision.Views
         private void InitializeComponent()
         {
             this.lblHint = new System.Windows.Forms.Label();
-            this.pnlMatrix = new System.Windows.Forms.Panel();
-            this.tblMatrix = new System.Windows.Forms.TableLayoutPanel();
-            this.btnEditPoint = new Kaleidoscope.UI.WinForms.KxPillButton();
-            this.btnReset = new Kaleidoscope.UI.WinForms.KxPillButton();
-            this.btnDisable = new Kaleidoscope.UI.WinForms.KxPillButton();
-            this.btnOk = new Kaleidoscope.UI.WinForms.KxPillButton();
-            this.btnCancel = new Kaleidoscope.UI.WinForms.KxPillButton();
-            this.grpProgram = new System.Windows.Forms.GroupBox();
-            this.lblProgHint = new System.Windows.Forms.Label();
-            this.btnAddProg = new Kaleidoscope.UI.WinForms.KxPillButton();
-            this.btnDelProg = new Kaleidoscope.UI.WinForms.KxPillButton();
-            this.cmbCamera = new Kaleidoscope.UI.WinForms.KxPillComboBox();
-            this.lblCamera = new System.Windows.Forms.Label();
             this.lblModel = new System.Windows.Forms.Label();
             this.cmbModel = new Kaleidoscope.UI.WinForms.KxPillComboBox();
-            this.dgvPrograms = new System.Windows.Forms.DataGridView();
-            this.colStation = new System.Windows.Forms.DataGridViewComboBoxColumn();
-            this.colProgram = new System.Windows.Forms.DataGridViewComboBoxColumn();
+            this.pnlMatrix = new System.Windows.Forms.Panel();
+            this.tblMatrix = new System.Windows.Forms.TableLayoutPanel();
+            this.btnReset = new Kaleidoscope.UI.WinForms.KxPillButton();
+            this.btnOk = new Kaleidoscope.UI.WinForms.KxPillButton();
+            this.btnCancel = new Kaleidoscope.UI.WinForms.KxPillButton();
             this.pnlMatrix.SuspendLayout();
-            this.grpProgram.SuspendLayout();
-            ((System.ComponentModel.ISupportInitialize)(this.dgvPrograms)).BeginInit();
             this.SuspendLayout();
             // 
             // lblHint
@@ -58,13 +58,30 @@ namespace IrisVision.Views
             this.lblHint.Name = "lblHint";
             this.lblHint.Size = new System.Drawing.Size(720, 42);
             this.lblHint.TabIndex = 0;
-            this.lblHint.Text = "每格 = 一个显示窗口：左上角【窗口编号】固定不动，中央胶囊是【归属相机·点位号】。\r\n【按住胶囊拖到另一格松手】即交换（可跨相机、可拖进空窗口）；单击选中、右键禁用、下方配程序映射。";
+            this.lblHint.Text = "每格 = 一个窗口：左上角编号固定、右上角圆钮切换禁用；方块第 1 行相机名、第 2 行程序号·点位号。\r\n按住方块拖到另一格即交换；单击选中、双击第 2 行改程序号；右键也可禁用。";
+            // 
+            // lblModel
+            // 
+            this.lblModel.Location = new System.Drawing.Point(20, 66);
+            this.lblModel.Name = "lblModel";
+            this.lblModel.Size = new System.Drawing.Size(54, 26);
+            this.lblModel.TabIndex = 15;
+            this.lblModel.Text = "型号：";
+            this.lblModel.TextAlign = System.Drawing.ContentAlignment.MiddleLeft;
+            // 
+            // cmbModel
+            // 
+            this.cmbModel.DropDownStyle = System.Windows.Forms.ComboBoxStyle.DropDownList;
+            this.cmbModel.Location = new System.Drawing.Point(78, 64);
+            this.cmbModel.Name = "cmbModel";
+            this.cmbModel.Size = new System.Drawing.Size(150, 27);
+            this.cmbModel.TabIndex = 16;
             // 
             // pnlMatrix
             // 
             this.pnlMatrix.BorderStyle = System.Windows.Forms.BorderStyle.FixedSingle;
             this.pnlMatrix.Controls.Add(this.tblMatrix);
-            this.pnlMatrix.Location = new System.Drawing.Point(20, 64);
+            this.pnlMatrix.Location = new System.Drawing.Point(20, 100);
             this.pnlMatrix.Name = "pnlMatrix";
             this.pnlMatrix.Size = new System.Drawing.Size(720, 296);
             this.pnlMatrix.TabIndex = 1;
@@ -81,156 +98,18 @@ namespace IrisVision.Views
             this.tblMatrix.Size = new System.Drawing.Size(718, 294);
             this.tblMatrix.TabIndex = 0;
             // 
-            // grpProgram
-            // 
-            this.grpProgram.Controls.Add(this.lblProgHint);
-            this.grpProgram.Controls.Add(this.btnAddProg);
-            this.grpProgram.Controls.Add(this.btnDelProg);
-            this.grpProgram.Controls.Add(this.cmbCamera);
-            this.grpProgram.Controls.Add(this.lblCamera);
-            this.grpProgram.Controls.Add(this.cmbModel);
-            this.grpProgram.Controls.Add(this.lblModel);
-            this.grpProgram.Controls.Add(this.dgvPrograms);
-            this.grpProgram.Location = new System.Drawing.Point(20, 368);
-            this.grpProgram.Name = "grpProgram";
-            this.grpProgram.Size = new System.Drawing.Size(720, 228);
-            this.grpProgram.TabIndex = 7;
-            this.grpProgram.TabStop = false;
-            this.grpProgram.Text = "相机程序映射（点位 → 相机程序号，每台相机各自一张表）";
-            // 
-            // lblCamera
-            // 
-            this.lblCamera.Location = new System.Drawing.Point(16, 34);
-            this.lblCamera.Name = "lblCamera";
-            this.lblCamera.Size = new System.Drawing.Size(60, 26);
-            this.lblCamera.TabIndex = 8;
-            this.lblCamera.Text = "相机：";
-            this.lblCamera.TextAlign = System.Drawing.ContentAlignment.MiddleLeft;
-            // 
-            // cmbCamera
-            // 
-            this.cmbCamera.DropDownStyle = System.Windows.Forms.ComboBoxStyle.DropDownList;
-            this.cmbCamera.Location = new System.Drawing.Point(78, 32);
-            this.cmbCamera.Name = "cmbCamera";
-            this.cmbCamera.Size = new System.Drawing.Size(190, 27);
-            this.cmbCamera.TabIndex = 9;
-            this.cmbCamera.DropDownWidth = 230;
-            // 
-            // lblModel
-            // 
-            this.lblModel.Location = new System.Drawing.Point(280, 34);
-            this.lblModel.Name = "lblModel";
-            this.lblModel.Size = new System.Drawing.Size(54, 26);
-            this.lblModel.TabIndex = 15;
-            this.lblModel.Text = "型号：";
-            this.lblModel.TextAlign = System.Drawing.ContentAlignment.MiddleLeft;
-            // 
-            // cmbModel
-            // 
-            this.cmbModel.DropDownStyle = System.Windows.Forms.ComboBoxStyle.DropDownList;
-            this.cmbModel.Location = new System.Drawing.Point(340, 32);
-            this.cmbModel.Name = "cmbModel";
-            this.cmbModel.Size = new System.Drawing.Size(122, 27);
-            this.cmbModel.TabIndex = 16;
-            // 
-            // lblProgHint
-            // 
-            this.lblProgHint.AutoSize = false;
-            this.lblProgHint.ForeColor = System.Drawing.Color.FromArgb(((int)(((byte)(100)))), ((int)(((byte)(100)))), ((int)(((byte)(100)))));
-            this.lblProgHint.Location = new System.Drawing.Point(470, 26);
-            this.lblProgHint.Name = "lblProgHint";
-            this.lblProgHint.Size = new System.Drawing.Size(220, 40);
-            this.lblProgHint.TabIndex = 10;
-            this.lblProgHint.TextAlign = System.Drawing.ContentAlignment.MiddleLeft;
-            this.lblProgHint.Text = "按“相机+型号”查表切程序；\r\n型号没配表时回退该相机的旧映射表。";
-            // 
-            // dgvPrograms
-            // 
-            this.dgvPrograms.AllowUserToAddRows = false;
-            this.dgvPrograms.AllowUserToDeleteRows = false;
-            this.dgvPrograms.AllowUserToResizeRows = false;
-            this.dgvPrograms.BackgroundColor = System.Drawing.Color.White;
-            this.dgvPrograms.CellBorderStyle = System.Windows.Forms.DataGridViewCellBorderStyle.None;
-            this.dgvPrograms.ColumnHeadersHeightSizeMode = System.Windows.Forms.DataGridViewColumnHeadersHeightSizeMode.AutoSize;
-            this.dgvPrograms.Columns.AddRange(new System.Windows.Forms.DataGridViewColumn[] {
-            this.colStation,
-            this.colProgram});
-            this.dgvPrograms.DefaultCellStyle.BackColor = System.Drawing.SystemColors.Window;
-            this.dgvPrograms.DefaultCellStyle.ForeColor = System.Drawing.SystemColors.ControlText;
-            this.dgvPrograms.DefaultCellStyle.SelectionBackColor = System.Drawing.SystemColors.Highlight;
-            this.dgvPrograms.DefaultCellStyle.SelectionForeColor = System.Drawing.SystemColors.HighlightText;
-            this.dgvPrograms.EnableHeadersVisualStyles = false;
-            this.dgvPrograms.GridColor = System.Drawing.SystemColors.ControlDark;
-            this.dgvPrograms.Location = new System.Drawing.Point(16, 72);
-            this.dgvPrograms.MultiSelect = false;
-            this.dgvPrograms.Name = "dgvPrograms";
-            this.dgvPrograms.RowHeadersVisible = false;
-            this.dgvPrograms.SelectionMode = System.Windows.Forms.DataGridViewSelectionMode.FullRowSelect;
-            this.dgvPrograms.Size = new System.Drawing.Size(688, 116);
-            this.dgvPrograms.TabIndex = 11;
-            // 
-            // colStation
-            // 
-            this.colStation.HeaderText = "点位（选择）";
-            this.colStation.Name = "colStation";
-            this.colStation.SortMode = System.Windows.Forms.DataGridViewColumnSortMode.NotSortable;
-            this.colStation.Width = 100;
-            // 
-            // colProgram
-            // 
-            this.colProgram.HeaderText = "相机程序号（选择）";
-            this.colProgram.Name = "colProgram";
-            this.colProgram.SortMode = System.Windows.Forms.DataGridViewColumnSortMode.NotSortable;
-            this.colProgram.Width = 150;
-            // 
-            // btnAddProg
-            // 
-            this.btnAddProg.Location = new System.Drawing.Point(16, 198);
-            this.btnAddProg.Name = "btnAddProg";
-            this.btnAddProg.Size = new System.Drawing.Size(90, 30);
-            this.btnAddProg.TabIndex = 12;
-            this.btnAddProg.Text = "新增映射";
-            this.btnAddProg.UseVisualStyleBackColor = true;
-            // 
-            // btnDelProg
-            // 
-            this.btnDelProg.Location = new System.Drawing.Point(114, 198);
-            this.btnDelProg.Name = "btnDelProg";
-            this.btnDelProg.Size = new System.Drawing.Size(100, 30);
-            this.btnDelProg.TabIndex = 13;
-            this.btnDelProg.Text = "删除选中行";
-            this.btnDelProg.UseVisualStyleBackColor = true;
-            // 
-            // btnEditPoint
-            // 
-            this.btnEditPoint.Location = new System.Drawing.Point(20, 614);
-            this.btnEditPoint.Name = "btnEditPoint";
-            this.btnEditPoint.Size = new System.Drawing.Size(100, 30);
-            this.btnEditPoint.TabIndex = 2;
-            this.btnEditPoint.Text = "编辑点位";
-            this.btnEditPoint.UseVisualStyleBackColor = true;
-            // 
             // btnReset
             // 
-            this.btnReset.Location = new System.Drawing.Point(130, 614);
+            this.btnReset.Location = new System.Drawing.Point(20, 408);
             this.btnReset.Name = "btnReset";
             this.btnReset.Size = new System.Drawing.Size(100, 30);
             this.btnReset.TabIndex = 4;
             this.btnReset.Text = "恢复默认";
             this.btnReset.UseVisualStyleBackColor = true;
             // 
-            // btnDisable
-            // 
-            this.btnDisable.Location = new System.Drawing.Point(240, 614);
-            this.btnDisable.Name = "btnDisable";
-            this.btnDisable.Size = new System.Drawing.Size(100, 30);
-            this.btnDisable.TabIndex = 15;
-            this.btnDisable.Text = "禁用/启用";
-            this.btnDisable.UseVisualStyleBackColor = true;
-            // 
             // btnOk
             // 
-            this.btnOk.Location = new System.Drawing.Point(540, 614);
+            this.btnOk.Location = new System.Drawing.Point(540, 406);
             this.btnOk.Name = "btnOk";
             this.btnOk.Size = new System.Drawing.Size(90, 32);
             this.btnOk.TabIndex = 5;
@@ -240,7 +119,7 @@ namespace IrisVision.Views
             // btnCancel
             // 
             this.btnCancel.DialogResult = System.Windows.Forms.DialogResult.Cancel;
-            this.btnCancel.Location = new System.Drawing.Point(640, 614);
+            this.btnCancel.Location = new System.Drawing.Point(640, 406);
             this.btnCancel.Name = "btnCancel";
             this.btnCancel.Size = new System.Drawing.Size(90, 32);
             this.btnCancel.TabIndex = 6;
@@ -253,14 +132,13 @@ namespace IrisVision.Views
             this.AutoScaleDimensions = new System.Drawing.SizeF(8F, 19F);
             this.AutoScaleMode = System.Windows.Forms.AutoScaleMode.Font;
             this.CancelButton = this.btnCancel;
-            this.ClientSize = new System.Drawing.Size(760, 664);
+            this.ClientSize = new System.Drawing.Size(760, 454);
             this.Controls.Add(this.btnCancel);
             this.Controls.Add(this.btnOk);
-            this.Controls.Add(this.btnDisable);
             this.Controls.Add(this.btnReset);
-            this.Controls.Add(this.btnEditPoint);
-            this.Controls.Add(this.grpProgram);
             this.Controls.Add(this.pnlMatrix);
+            this.Controls.Add(this.cmbModel);
+            this.Controls.Add(this.lblModel);
             this.Controls.Add(this.lblHint);
             this.Font = new System.Drawing.Font("微软雅黑", 10F);
             this.FormBorderStyle = System.Windows.Forms.FormBorderStyle.FixedDialog;
@@ -270,8 +148,6 @@ namespace IrisVision.Views
             this.StartPosition = System.Windows.Forms.FormStartPosition.CenterParent;
             this.Text = "窗口/点位与相机程序配置";
             this.pnlMatrix.ResumeLayout(false);
-            this.grpProgram.ResumeLayout(false);
-            ((System.ComponentModel.ISupportInitialize)(this.dgvPrograms)).EndInit();
             this.ResumeLayout(false);
 
         }
@@ -280,23 +156,12 @@ namespace IrisVision.Views
 
         // 设计器声明的字段（命名遵循匈牙利前缀规范）
         private Label lblHint;
-        private Panel pnlMatrix;
-        private TableLayoutPanel tblMatrix;
-        private Kaleidoscope.UI.WinForms.KxPillButton btnEditPoint;
-        private Kaleidoscope.UI.WinForms.KxPillButton btnReset;
-        private Kaleidoscope.UI.WinForms.KxPillButton btnDisable;
-        private Kaleidoscope.UI.WinForms.KxPillButton btnOk;
-        private Kaleidoscope.UI.WinForms.KxPillButton btnCancel;
-        private GroupBox grpProgram;
-        private Label lblProgHint;
-        private Kaleidoscope.UI.WinForms.KxPillButton btnAddProg;
-        private Kaleidoscope.UI.WinForms.KxPillButton btnDelProg;
-        private Kaleidoscope.UI.WinForms.KxPillComboBox cmbCamera;
-        private Label lblCamera;
         private Label lblModel;
         private Kaleidoscope.UI.WinForms.KxPillComboBox cmbModel;
-        private DataGridView dgvPrograms;
-        private DataGridViewComboBoxColumn colStation;
-        private DataGridViewComboBoxColumn colProgram;
+        private Panel pnlMatrix;
+        private TableLayoutPanel tblMatrix;
+        private Kaleidoscope.UI.WinForms.KxPillButton btnReset;
+        private Kaleidoscope.UI.WinForms.KxPillButton btnOk;
+        private Kaleidoscope.UI.WinForms.KxPillButton btnCancel;
     }
 }

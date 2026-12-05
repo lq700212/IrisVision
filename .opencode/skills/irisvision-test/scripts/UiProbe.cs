@@ -5,6 +5,8 @@
 //   ① 窗口点位配置表下拉改值不回退（V2.15.x 值无效回退锚点）；
 //   ② 窗口点位编辑（SwapCells 点位互换+禁用跟随/EmphasisFor 三态优先级〔绿/蓝/黄〕/Clone 深拷贝/
 //      相机型号单向联动/FlushProgramGrid 去重排序/拖拽换位回归锁：btnSwap 已删、格子为 WindowSlotCell）；
+//      V2.18.28 起另锁：格子右上角禁用/启用圆钮（命中区/点击翻转/不进拖拽/不选中/右键保留/空窗口无钮）、
+//      底部 btnDisable 已删；
 //   ③ 产品型号配置窗（预载/深拷贝隔离/确定写回/DeleteRows 优先勾选）；
 //   ④ 补录/异常弹窗（构造预填/失败文本显隐/MuteToday/读到真码自动关闭，V2.14.48 首覆盖）。
 //   用代码模拟用户点选下拉、切型号/相机、点确定，断言界面显示与写回配置的值。
@@ -30,8 +32,10 @@ using System.Linq;
 using System.Reflection;
 using System.Text;
 using System.Windows.Forms;
+using IrisVision.Controls;
 using IrisVision.Models;
 using IrisVision.Services;
+using IrisVision.Utils;
 using IrisVision.Views;
 using Kaleidoscope.Security;
 using Kaleidoscope.UI.WinForms;
@@ -79,6 +83,115 @@ internal static class UiProbe
         TestReportForm();
         TestDirTreeEditForm();
         TestPillButtonFontOwnership();
+        TestDropdownMenu();
+    }
+
+    // ─────────── ⑩ 标题栏下拉菜单 DropdownMenu（V2.18.24）───────────
+    /// <summary>
+    /// V2.18.24 新增的标题栏下拉菜单（白卡片 + 文字行 + 悬停高亮 + 分组分隔线）。
+    ///
+    /// 【为什么要有这一组】它是**纯运行时现建的窗体**（不像 Designer 窗体有固定控件树），
+    /// 尺寸/行数/圆角/键盘接线全靠代码算——改一处就可能"卡片高度对不上、行少一行、
+    /// 键盘导航失灵"。用户在 V2.18.24 前反馈旧下拉"很丑"，本次改造后必须锁住：
+    ///   ① 卡片尺寸 = ComputeCardSize（行数/分隔线计入高度）；
+    ///   ② 行控件数 = 普通项 + 分隔线（不吞项、不多画）；
+    ///   ③ 卡片圆角 Region 已套、底色取主题 Surface（深浅主题都不发白/发黑）；
+    ///   ④ KeyHandler 已装配（V2.18.24 实测坑：只靠 KeyDown 时按 ↑/↓ 完全没反应，
+    ///      因为菜单行是子控件、方向键被对话框键机制先吃掉 → 必须走 ProcessCmdKey）；
+    ///   ⑤ Esc 能关（关闭路径唯一，避免"菜单关不掉"）。
+    /// 【红线】host 窗体不 Show（不抢前台、不依赖桌面交互）；弹出的卡片用完立刻 Close。
+    /// </summary>
+    private static void TestDropdownMenu()
+    {
+        Console.WriteLine();
+        Console.WriteLine("── ⑩ 标题栏下拉菜单 DropdownMenu：卡片尺寸/行数/圆角/键盘接线（V2.18.24）──");
+
+        var items = new List<DropdownMenuItem>
+        {
+            DropdownMenuItem.Action("系统配置", null),
+            DropdownMenuItem.Action("软件调试", null),
+            DropdownMenuItem.Separator(),
+            DropdownMenuItem.Action("English", null),
+            DropdownMenuItem.Action("深色", null),
+            DropdownMenuItem.Separator(),
+            DropdownMenuItem.Action("数据报表", null),
+            DropdownMenuItem.Action("软件授权", null, false),   // 禁用项也要出现（灰字）
+        };
+
+        Form popup = null;
+        try
+        {
+            using (var host = new Form())
+            using (var btn = new Button { Text = "设置 ▾", Width = 88, Height = 30 })
+            {
+                host.Controls.Add(btn);
+                DropdownMenu.Show(btn, items);
+
+                // Show 是非模态的，DoEvents 把消息跑完让窗体真正建出来
+                for (int i = 0; i < 40 && popup == null; i++)
+                {
+                    Application.DoEvents();
+                    foreach (Form f in Application.OpenForms)
+                    {
+                        if (f != host && f.Visible && f.FormBorderStyle == FormBorderStyle.None)
+                        {
+                            popup = f;
+                            break;
+                        }
+                    }
+                    if (popup == null) System.Threading.Thread.Sleep(10);
+                }
+
+                Check("菜单卡片已弹出", popup != null);
+                if (popup != null)
+                {
+                    // 期望尺寸：6 个普通项 + 2 条分隔线
+                    Size expect = DropdownMenu.ComputeCardSize(88, 0, 6, 2);
+                    Eq("卡片宽=最小宽", expect.Width, popup.ClientSize.Width);
+                    Eq("卡片高=内边距+6行+2线", expect.Height, popup.ClientSize.Height);
+
+                    // 行控件数（普通行 + 分隔线行）
+                    int rowCount = 0;
+                    foreach (Control c in popup.Controls) if (c.GetType().Name == "DropdownRow") rowCount++;
+                    Eq("行控件数=6项+2线", 8, rowCount);
+
+                    Check("卡片已套圆角 Region", popup.Region != null);
+                    Eq("卡片底色取主题 Surface", AppTheme.Surface.ToArgb(), popup.BackColor.ToArgb());
+                    Eq("卡片无边框（Region 裁不出系统边框）",
+                        FormBorderStyle.None, popup.FormBorderStyle);
+
+                    // 键盘接线：KeyHandler 必须已装配（只挂 KeyDown 会完全失灵，V2.18.24 实测）
+                    FieldInfo kh = popup.GetType().GetField("KeyHandler",
+                        BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                    Check("键盘处理器已装配（ProcessCmdKey 路径）",
+                        kh != null && kh.GetValue(popup) != null);
+
+                    // Esc 关闭（关闭路径唯一）
+                    MethodInfo pck = popup.GetType().GetMethod("ProcessCmdKey",
+                        BindingFlags.Instance | BindingFlags.NonPublic);
+                    if (pck != null)
+                    {
+                        var msg = new Message();
+                        object[] args = { msg, Keys.Escape };
+                        pck.Invoke(popup, args);
+                        Application.DoEvents();
+                        Check("Esc 能关闭菜单", popup.IsDisposed || !popup.Visible);
+                    }
+                    else
+                    {
+                        Check("ProcessCmdKey 可反射调用", false);
+                    }
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Check("下拉菜单构造/关闭全程不崩（异常：" + ex.GetType().Name + " " + ex.Message + "）", false);
+        }
+        finally
+        {
+            try { if (popup != null && !popup.IsDisposed) popup.Close(); } catch { }
+        }
     }
 
     // ─────────── KxPillButton 字体所有权（V2.18.20 崩溃回归）───────────
@@ -257,11 +370,25 @@ internal static class UiProbe
         }
     }
 
-    // ─────────── 窗口/点位与相机程序配置（WindowPointForm.dgvPrograms）───────────
+    // ─────────── 窗口/点位与相机程序（WindowPointForm，V2.18.25 融合后的格子程序号）───────────
+    /// <summary>
+    /// V2.18.25 融合改造回归锁：原来独立的"相机程序映射"分组框（相机下拉 + 点位/程序号表格
+    /// + 新增/删除映射按钮）与【编辑点位】按钮已删除，程序号改为格子里那个徽标上直接点选。
+    ///
+    /// 【这一组守什么】
+    ///   ① 旧控件彻底消失（不留幽灵入口，也不留"点了没反应"的死区）；
+    ///   ② 程序号徽标按"点位所属相机 + 当前型号 + 点位号"查表，值与运行时
+    ///      ProductionCoordinator.ResolveProgramForStation 同口径（查错表 = 界面骗人）；
+    ///   ③ 未配置的点位画成"未配"（灰虚线），不能显示成 P0（P0 是合法程序，混了就误切程序）；
+    ///   ④ 点徽标命中区（ProgramBadgeBounds）必须真的登记，否则点上去会变成拖拽；
+    ///   ⑤ 点确定把改动写回 CameraConfig.ModelStationPrograms；
+    ///   ⑥ **V2.18.27 用户要求**：第 1 行相机名的双击改点位入口删除（换不动、没意义）、
+    ///      方块悬停动效全部删除——反射锁死，防止将来又被加回来。
+    /// </summary>
     private static void TestWindowPointGrid()
     {
         Console.WriteLine();
-        Console.WriteLine("── ① 窗口点位配置表：选中高亮 + 下拉改值不回退 + 确定写回 ──");
+        Console.WriteLine("── ① 格子程序号徽标：查表口径 + 未配显示 + 点选命中 + 确定写回（V2.18.25）──");
 
         var cams = new List<CameraConfig>
         {
@@ -272,14 +399,14 @@ internal static class UiProbe
                 {
                     new ModelStationPrograms { ModelName = "U171", Programs = new List<StationProgramItem>
                     {
-                        new StationProgramItem { StationNo = 1, ProgramNo = -1 },
+                        new StationProgramItem { StationNo = 1, ProgramNo = 0 },    // P0 是合法程序，必须与"未配"区分
                         new StationProgramItem { StationNo = 2, ProgramNo = 7 },
-                        new StationProgramItem { StationNo = 3, ProgramNo = -1 },
+                        // 点位 3 故意不配 → 界面应显示"未配"
                     } },
                     new ModelStationPrograms { ModelName = "Z121", Programs = new List<StationProgramItem>
                     {
                         new StationProgramItem { StationNo = 1, ProgramNo = 3 },
-                        new StationProgramItem { StationNo = 2, ProgramNo = -1 },
+                        new StationProgramItem { StationNo = 2, ProgramNo = -1 },   // 显式"不切换"
                     } },
                 }
             },
@@ -291,7 +418,7 @@ internal static class UiProbe
                     new ModelStationPrograms { ModelName = "U171", Programs = new List<StationProgramItem>
                     {
                         new StationProgramItem { StationNo = 1, ProgramNo = 2 },
-                        // 老配置残留的异常值：点位 9（超出常规点位表）、程序号 200（越界 >127）
+                        // 老配置残留的异常值：程序号 200 越界（>127）
                         new StationProgramItem { StationNo = 9, ProgramNo = 200 },
                     } },
                 }
@@ -302,140 +429,172 @@ internal static class UiProbe
             new List<int> { 1, 2, 3, 4 }, 2, 2, cams,
             new List<bool> { true, true, true, true },
             new List<string> { "U171", "Z121" }, false, "U171", new List<ModelWindowPointMap>());
-        // 放到屏幕外：探针要真实 Show（DataGridView 拉起下拉编辑控件必须有句柄），但不打断用户
+        // 放到屏幕外：探针要真实 Show（格子控件必须有句柄才能绘制/登记命中区），但不打断用户
         form.StartPosition = FormStartPosition.Manual;
         form.Location = new Point(-3000, -3000);
         form.Show();
         Application.DoEvents();
 
-        var dgv = (DataGridView)form.Controls.Find("dgvPrograms", true)[0];
-        var cmbModel = (Kaleidoscope.UI.WinForms.KxPillComboBox)form.Controls.Find("cmbModel", true)[0];
-        var cmbCamera = (Kaleidoscope.UI.WinForms.KxPillComboBox)form.Controls.Find("cmbCamera", true)[0];
-        int dataErrors = 0;
-        dgv.DataError += (s, e) => { dataErrors++; e.ThrowException = false; };
-
-        // 产品里的"不切换"文案（中英双语由 I18n 决定），用反射取同一份常量，避免用例写死语言
-        string noSwitch = (string)typeof(WindowPointForm)
-            .GetProperty("NoSwitch", BindingFlags.NonPublic | BindingFlags.Static).GetValue(null);
-
-        // ── 选中高亮（用户诉求①：选中行要整行高亮）──
-        Check("选中模式=整行(FullRowSelect)", dgv.SelectionMode == DataGridViewSelectionMode.FullRowSelect);
-        Check("选中行有高亮底色(非透明)", dgv.DefaultCellStyle.SelectionBackColor.A == 255
-            && dgv.DefaultCellStyle.SelectionBackColor != Color.Empty);
-        Check("选中行有高亮字色(非透明)", dgv.DefaultCellStyle.SelectionForeColor.A == 255);
-        // 行为锚点：模拟"点击某一行" → 该行整行选中（FullRowSelect 下 SelectedRows=该行，
-        // SelectedCells 只含当前单元格，不能用来判整行高亮——这里用 SelectedRows 权威判定）
-        dgv.ClearSelection();
-        dgv.CurrentCell = dgv.Rows[1].Cells[0];     // 选中第2行
-        Application.DoEvents();
-        bool row1Sel = dgv.SelectedRows.Count == 1 && dgv.SelectedRows[0].Index == 1;
-        bool row0Not = !dgv.Rows[0].Selected;
-        Check("点击第2行后整行高亮(SelectedRows=第2行)", row1Sel);
-        Check("点击第2行后其它行不高亮", row0Not);
-
-        // ── 初始灌值：点位/程序号都是字符串（与下拉候选同类型，这是"不回退"的前提）──
-        string init = Dump(dgv);
-        Console.WriteLine("    初始: " + init);
-        Check("初始单元格值全为字符串", AllString(dgv));
-        Eq("初始第1行程序号显示", noSwitch, Text(dgv, 0, 1));
-        Eq("初始第2行程序号显示", "7", Text(dgv, 1, 1));
-
-        // ── 用户诉求②：改程序号 → 点其它行，值不能回退成"不切换"──
-        SelectInCombo(dgv, 0, 1, "5");
-        dgv.CurrentCell = dgv.Rows[1].Cells[1];      // 点其它行
-        Application.DoEvents();
-        Console.WriteLine("    改程序号后: " + Dump(dgv));
-        Eq("改程序号5后仍显示5（不回退成" + noSwitch + "）", "5", Text(dgv, 0, 1));
-
-        // ── 同类问题：只改点位（不动程序号）──
-        SelectInCombo(dgv, 0, 0, "4");
-        dgv.CurrentCell = dgv.Rows[1].Cells[0];      // 点其它行
-        Application.DoEvents();
-        Console.WriteLine("    改点位后: " + Dump(dgv));
-        Eq("改点位4后仍显示4（不回退成候选第一项）", "4", Text(dgv, 0, 0));
-        Eq("改点位后程序号保持5", "5", Text(dgv, 0, 1));
-
-        // ── 切型号（会重建点位候选 + 重灌表格）：已配的值不能被悄悄改号 ──
-        cmbModel.SelectedItem = "Z121";
-        Application.DoEvents();
-        Console.WriteLine("    切型号Z121后: " + Dump(dgv));
-        Eq("Z121 第1行程序号", "3", Text(dgv, 0, 1));
-        Eq("Z121 第2行程序号", noSwitch, Text(dgv, 1, 1));
-        cmbModel.SelectedItem = "U171";
-        Application.DoEvents();
-        Console.WriteLine("    切回U171后: " + Dump(dgv));
-        Check("切回U171仍保留点位4/程序5的改动", FindRow(dgv, "4", "5") >= 0);
-
-        // ── 老配置异常值：点位9 要显示得出来、程序号200 按"不切换"显示 ──
-        cmbCamera.SelectedIndex = 1;                 // 切到"下相机"（表里含 9/200）
-        Application.DoEvents();
-        Console.WriteLine("    下相机(含异常值): " + Dump(dgv));
-        Check("异常点位9能原样显示（补进候选，不回退）", FindRow(dgv, "9", noSwitch) >= 0);
-        cmbCamera.SelectedIndex = 0;                 // 切回上相机
-        Application.DoEvents();
-
-        // ── 点确定：写回内存配置的值必须等于界面上看到的 ──
-        typeof(WindowPointForm).GetMethod("OnOk", BindingFlags.NonPublic | BindingFlags.Instance)
-            .Invoke(form, null);
-        var saved = new StringBuilder();
-        foreach (var p in cams[0].ModelStationPrograms[0].Programs)
-            saved.Append("[").Append(p.StationNo).Append("→").Append(p.ProgramNo).Append("]");
-        Console.WriteLine("    写回上相机U171表: " + saved);
-        Eq("点确定写回 U171 表（点位2→7/3→-1/4→5）", "[2→7][3→-1][4→5]", saved.ToString());
-
-        // ── 全程不该出现"值无效"（DataError）──
-        Eq("全程 DataGridView DataError 次数", 0, dataErrors);
-
-        form.Close();
-        form.Dispose();
-    }
-
-    // ── 工具：模拟"用户点开下拉选中某一项" ──
-    private static void SelectInCombo(DataGridView dgv, int row, int col, object item)
-    {
-        dgv.CurrentCell = dgv.Rows[row].Cells[col];
-        dgv.BeginEdit(true);
-        var combo = dgv.EditingControl as ComboBox;
-        if (combo == null) { Check("拿到第" + row + "行第" + col + "列的下拉编辑控件", false); return; }
-        Check("下拉候选含 " + item + "（第" + row + "行第" + col + "列）", combo.Items.Contains(item));
-        Check("编辑态下拉为只读(DropDownList，禁手输)", combo.DropDownStyle == ComboBoxStyle.DropDownList);
-        combo.SelectedIndex = combo.Items.IndexOf(item);
-        dgv.EndEdit();
-        Application.DoEvents();
-    }
-
-    private static string Text(DataGridView dgv, int row, int col)
-    {
-        return Convert.ToString(dgv.Rows[row].Cells[col].FormattedValue);
-    }
-
-    private static bool AllString(DataGridView dgv)
-    {
-        foreach (DataGridViewRow r in dgv.Rows)
-            foreach (DataGridViewCell c in r.Cells)
-                if (c.Value != null && !(c.Value is string)) return false;
-        return true;
-    }
-
-    private static int FindRow(DataGridView dgv, string station, string program)
-    {
-        foreach (DataGridViewRow r in dgv.Rows)
-            if (Convert.ToString(r.Cells[0].FormattedValue) == station
-             && Convert.ToString(r.Cells[1].FormattedValue) == program) return r.Index;
-        return -1;
-    }
-
-    private static string Dump(DataGridView dgv)
-    {
-        var sb = new StringBuilder();
-        foreach (DataGridViewRow r in dgv.Rows)
+        try
         {
-            if (sb.Length > 0) sb.Append(" | ");
-            sb.Append("[点位=").Append(r.Cells[0].FormattedValue)
-              .Append(" 程序=").Append(r.Cells[1].FormattedValue).Append("]");
+            // ── ① 旧控件彻底消失（V2.18.25）──
+            foreach (var dead in new[] { "grpProgram", "dgvPrograms", "btnEditPoint",
+                                         "btnAddProg", "btnDelProg", "cmbCamera", "lblCamera",
+                                         "lblProgHint" })
+            {
+                Check("旧控件已删除：" + dead, form.Controls.Find(dead, true).Length == 0);
+            }
+            Check("型号下拉仍在（矩阵按型号铺排，不能删）",
+                form.Controls.Find("cmbModel", true).Length == 1);
+
+            // ── ② 程序号查表口径（与 ProductionCoordinator.ResolveProgramForStation 一致）──
+            Eq("上相机·点位1 → P0（0 是合法程序）", 0, (int)Call(form, "ResolveProgramNo", 1, 1));
+            Eq("上相机·点位2 → P7", 7, (int)Call(form, "ResolveProgramNo", 1, 2));
+            Eq("上相机·点位3 未配 → -1", -1, (int)Call(form, "ResolveProgramNo", 1, 3));
+            Eq("下相机·点位1 → P2", 2, (int)Call(form, "ResolveProgramNo", 2, 1));
+            Eq("下相机·点位9 程序号200越界 → -1（不当成能切 P200）",
+                -1, (int)Call(form, "ResolveProgramNo", 2, 9));
+
+            // ── ③ 胶囊内两段：点位文字区 + 程序号区，各自命中区已登记（V2.18.25）──
+            // 【必须先强制绘制一次】两个命中矩形都是 OnPaint 里登记的；探针把窗体放在屏幕外
+            // （-3000,-3000）避免打断用户，而屏幕外的窗体不会自动触发 OnPaint，不画就没有命中区。
+            // DrawToBitmap 会同步跑一遍 OnPaint，等价于"屏幕上真的画出来了"。
+            using (var bmp = new Bitmap(Math.Max(1, form.Width), Math.Max(1, form.Height)))
+                form.DrawToBitmap(bmp, new Rectangle(0, 0, bmp.Width, bmp.Height));
+            Application.DoEvents();
+
+            var cells = (Array)GetField(form, "_cells");
+            var c00 = (IrisVision.Controls.WindowSlotCell)cells.GetValue(0, 0);   // 窗口1 = 上相机·点位1
+            var c01 = (IrisVision.Controls.WindowSlotCell)cells.GetValue(0, 1);   // 窗口2 = 上相机·点位2
+            Eq("窗1 程序号 P000（三位对齐）", "P000", c00.ProgramText);
+            Check("窗1 程序号=已配置", c00.ProgramConfigured);
+            Eq("窗2 程序号 P007（三位对齐）", "P007", c01.ProgramText);
+
+            // 【V2.18.25 关键结构】程序号与点位在**同一个胶囊内**：
+            //   ① 两段命中区都已登记（程序号段供双击、点位段仅供布局/探针）；
+            //   ② 两段都在胶囊矩形（PointPillBounds）内部——这是"一个框"的结构锚点；
+            //   ③ 点位区在上、程序号区在下，且不重叠。
+            //   【V2.18.27】点位段不再有鼠标入口，但仍由绘制登记，用来守住"方块两行不重叠"。
+            Check("窗1 点位区已登记", c00.PointLabelBounds.Width > 0);
+            Check("窗1 程序号区已登记", c00.ProgramBadgeBounds.Width > 0);
+            Check("点位区在胶囊内（同一个框）",
+                c00.PointPillBounds.Contains(c00.PointLabelBounds));
+            Check("程序号区在胶囊内（同一个框）",
+                c00.PointPillBounds.Contains(c00.ProgramBadgeBounds));
+            Check("点位区在上、程序号区在下（不重叠，V2.18.25 方块两行）",
+                c00.PointLabelBounds.Bottom <= c00.ProgramBadgeBounds.Top);
+            Check("两段命中区都在格子内部（不越界）",
+                new Rectangle(Point.Empty, c00.Size).Contains(c00.PointLabelBounds)
+                && new Rectangle(Point.Empty, c00.Size).Contains(c00.ProgramBadgeBounds));
+
+            // ── ④ 未配置点位：显示"未配"而不是 P0（否则现场会误切到 P000）──
+            // 把窗3 点位改成"上相机·点位3"（该点位在 U171 表里没配）
+            var map = (List<WindowPointItem>)Call(form, "_windowEditMap");
+            map[2] = new WindowPointItem { CameraId = 1, StationNo = 3 };
+            Call(form, "RefreshCells");
+            Application.DoEvents();
+            var c10 = (IrisVision.Controls.WindowSlotCell)cells.GetValue(1, 0);   // 窗口3
+            Check("窗3 未配置 → ProgramConfigured=false", !c10.ProgramConfigured);
+            Check("窗3 未配置 → 文字不是 P0（是'未配'）",
+                c10.ProgramText != "P0" && c10.ProgramText.Length > 0);
+
+            // ── ⑤ 单击/双击分工（V2.18.25 用户要求：单击只选中、双击才编辑；V2.18.27 双击只剩程序号）──
+            // 直接调 EditProgramForWindow 会弹模态框卡住探针，
+            // 所以只验证"命中分支的方向对不对"：用反射读 _dragArmed 是否被留在 false。
+            Check("程序号段包含其中心点",
+                c00.ProgramBadgeBounds.Contains(
+                    c00.ProgramBadgeBounds.X + c00.ProgramBadgeBounds.Width / 2,
+                    c00.ProgramBadgeBounds.Y + c00.ProgramBadgeBounds.Height / 2));
+            Check("点位段包含其中心点",
+                c00.PointLabelBounds.Contains(
+                    c00.PointLabelBounds.X + c00.PointLabelBounds.Width / 2,
+                    c00.PointLabelBounds.Y + c00.PointLabelBounds.Height / 2));
+
+            // 【关键回归锁】MouseDown 落在两段命中区里**不再弹窗**（V2.18.25 改为双击才编辑）：
+            // 按下去应当照常进入"待拖"（单击/拖拽路径），而不是弹出模态框。
+            var onProgSeg = new MouseEventArgs(MouseButtons.Left, 1,
+                c00.ProgramBadgeBounds.X + 4, c00.ProgramBadgeBounds.Y + 4, 0);
+            SetField(form, "_dragArmed", false);
+            Call(form, "OnCellMouseDown", 0, c00, onProgSeg);
+            Check("按下程序号段不弹窗、照常进入待拖（单击只选中）",
+                (bool)GetField(form, "_dragArmed"));
+            SetField(form, "_dragArmed", false);
+            SetField(form, "_dragFrom", -1);
+            SetField(form, "_dragging", false);
+
+            var onPointSeg = new MouseEventArgs(MouseButtons.Left, 1,
+                c00.PointLabelBounds.X + 4, c00.PointLabelBounds.Y + 4, 0);
+            SetField(form, "_dragArmed", false);
+            Call(form, "OnCellMouseDown", 0, c00, onPointSeg);
+            Check("按下点位段也不弹窗、照常进入待拖",
+                (bool)GetField(form, "_dragArmed"));
+            SetField(form, "_dragArmed", false);
+            SetField(form, "_dragFrom", -1);
+            SetField(form, "_dragging", false);
+
+            // 双击入口必须已挂（否则双击完全没反应）
+            Check("双击编辑入口已存在（OnCellMouseDoubleClick）",
+                typeof(WindowPointForm).GetMethod("OnCellMouseDoubleClick",
+                    BindingFlags.NonPublic | BindingFlags.Instance) != null);
+
+            // 【V2.18.27 用户要求】第 1 行相机名的双击改点位入口删除：
+            //   ① EditPointForWindow 方法必须不存在（删干净，防止又被加回来）；
+            //   ② 双击落在点位段上必须"什么都不做"——新实现只认 ProgramBadgeBounds 分支，
+            //      这里直接调用是安全的（不会弹模态框卡住探针），调用后拖拽状态不变即通过。
+            Check("V2.18.27 旧 EditPointForWindow 已删除",
+                typeof(WindowPointForm).GetMethod("EditPointForWindow",
+                    BindingFlags.NonPublic | BindingFlags.Instance) == null);
+            bool dragArmedBak = (bool)GetField(form, "_dragArmed");
+            Call(form, "OnCellMouseDoubleClick", 0, c00, onPointSeg);
+            Application.DoEvents();
+            Check("V2.18.27 双击点位段不弹窗、不改变拖拽状态",
+                (bool)GetField(form, "_dragArmed") == dragArmedBak);
+
+            // 【V2.18.27 悬停动效全删】控件上的悬停状态属性不得再存在——用户明确要求
+            // 红框方块不要悬停动效（上浮/变底色/蓝边/行内提亮都去掉）。
+            var cellT = typeof(IrisVision.Controls.WindowSlotCell);
+            Check("V2.18.27 悬停属性 Hovered 已删除",
+                cellT.GetProperty("Hovered", BindingFlags.Public | BindingFlags.Instance) == null);
+            Check("V2.18.27 悬停属性 ProgramHovered 已删除",
+                cellT.GetProperty("ProgramHovered", BindingFlags.Public | BindingFlags.Instance) == null);
+            Check("V2.18.27 悬停属性 PointLabelHovered 已删除",
+                cellT.GetProperty("PointLabelHovered", BindingFlags.Public | BindingFlags.Instance) == null);
+
+            // ── ⑥ 改程序号写回：SetProgramNo 落进"当前型号"表，不切换=删行 ──
+            Call(form, "SetProgramNo", 1, 2, 5);
+            Eq("SetProgramNo 改 P7→P5", 5, (int)Call(form, "ResolveProgramNo", 1, 2));
+            Call(form, "SetProgramNo", 1, 2, -1);
+            var edits = (List<Dictionary<string, List<StationProgramItem>>>)GetField(form, "_programEdits");
+            Check("不切换 = 从型号表里删行（不留 -1 行，运行时查不到就不切）",
+                edits[0]["U171"].All(x => x.StationNo != 2));
+            Call(form, "SetProgramNo", 1, 2, 7);   // 还原成初始值，下面验写回
+
+            // ── ⑦ 点确定：写回 CameraConfig.ModelStationPrograms（同实例引用）──
+            typeof(WindowPointForm).GetMethod("OnOk", BindingFlags.NonPublic | BindingFlags.Instance)
+                .Invoke(form, null);
+            var saved = new StringBuilder();
+            foreach (var p in cams[0].ModelStationPrograms[0].Programs)
+                saved.Append("[").Append(p.StationNo).Append("→").Append(p.ProgramNo).Append("]");
+            Console.WriteLine("    写回上相机U171表: " + saved);
+            Eq("点确定写回 U171 表（点位1→0 / 2→7）", "[1→0][2→7]", saved.ToString());
+
+            // ── ⑧ 型号下拉切 Z121 → 矩阵按 Z121 点位表重建、程序号跟着换表 ──
+            var cmbM = (Kaleidoscope.UI.WinForms.KxPillComboBox)form.Controls.Find("cmbModel", true)[0];
+            cmbM.SelectedItem = "Z121";
+            Application.DoEvents();
+            Eq("切 Z121 后·上相机点位1 → P3（换表生效）",
+                3, (int)Call(form, "ResolveProgramNo", 1, 1));
+            cmbM.SelectedItem = "U171";
+            Application.DoEvents();
+            Eq("切回 U171 后·上相机点位1 → P0", 0, (int)Call(form, "ResolveProgramNo", 1, 1));
         }
-        return sb.ToString();
+        finally
+        {
+            form.Close();
+            form.Dispose();
+        }
     }
+
 
     // 扫码枪桩（SerialInputForm/ScannerFailForm 自动关闭用例）：可手动触发读码事件
     private sealed class FakeScanner : IScanner
@@ -576,19 +735,24 @@ internal static class UiProbe
             Check("格子已是WindowSlotCell", cellsField != null && cellsField.Length > 0
                 && cellsField.GetValue(0, 0) is IrisVision.Controls.WindowSlotCell);
 
-            // —— 布局回归锁（V2.18.21 实拍 bug）：自动标题栏腾位后，两行提示不能被矩阵盖住 ——
+            // —— 布局回归锁（V2.18.21 实拍 bug；V2.18.25 布局重排后更新锚点）——
             // 病根：库 ShiftTopContentDown 只挪"Top<32"的 lblHint，矩阵不动 → 提示第二行被 pnlMatrix
             // 压住（截图坐实）。修法=MakeRoomForAutoHeader 整体 +32。这里锁住"不重叠 + 完整可显示"。
+            // V2.18.25 删掉程序映射分组框后，"型号行 → 矩阵 → 底部按钮"三段垂直顺序同样要锁。
             var lbl = (Label)GetField(form, "lblHint");
             var pnlM = (Panel)GetField(form, "pnlMatrix");
-            var grpP = (GroupBox)GetField(form, "grpProgram");
+            var cmbM2 = (Control)GetField(form, "cmbModel");
             var btnOkP = (Button)GetField(form, "btnOk");
             Check("V2.18.21 提示标签在标题栏下方(Top≥32)", lbl.Top >= 32);
             Check("V2.18.21 提示标签与矩阵不重叠(Bottom≤Matrix.Top)", lbl.Bottom <= pnlM.Top);
             Check("V2.18.21 提示完整可显示(PreferredHeight≤Height)", lbl.PreferredHeight <= lbl.Height);
-            Check("V2.18.21 提示与矩阵间距≥4", pnlM.Top - lbl.Bottom >= 4);
-            Check("V2.18.21 程序区在矩阵下方不重叠", grpP.Top >= pnlM.Bottom);
-            Check("V2.18.21 确定按钮在程序区下方", btnOkP.Top >= grpP.Bottom);
+            Check("V2.18.25 型号行在提示与矩阵之间",
+                cmbM2.Top >= lbl.Bottom && pnlM.Top >= cmbM2.Bottom);
+            Check("V2.18.21 提示与型号行间距≥4", cmbM2.Top - lbl.Bottom >= 4);
+            Check("V2.18.25 矩阵在型号行下方不重叠", pnlM.Top >= cmbM2.Bottom);
+            Check("V2.18.21 确定按钮在矩阵下方", btnOkP.Top >= pnlM.Bottom);
+            Check("V2.18.25 窗体无空白下沿（客户区高 ≤ 按钮底 + 60）",
+                form.ClientSize.Height <= btnOkP.Bottom + 60);
             var tipObj = (ToolTip)GetField(form, "_cellTip");
             Check("V2.18.21 提示标签有完整说明 ToolTip",
                 tipObj != null && tipObj.GetToolTip(lbl).Length > lbl.Text.Length);
@@ -609,6 +773,14 @@ internal static class UiProbe
             Call(form, "OnCellMouseMove", 0, new MouseEventArgs(MouseButtons.Left, 0, 10, 10, 0));
             Check("拖拽:超阈值后开始拖拽", (bool)GetField(form, "_dragging"));
             Check("拖拽:幽灵胶囊已出现", GetField(form, "_dragGhost") != null);
+
+            // 【V2.18.26 拖拽源格留空】源格方块已被"拿起来"，原位必须什么都不画：
+            // 只保留空槽位底 + 序号徽标。判据 = IsDragSource 为真且三个命中区都被清空
+            // （清空同时意味着"点不到看不见的东西"，与 OnPaint 的 return 分支一致）。
+            Check("拖拽:源格标记为 IsDragSource", c00.IsDragSource);
+            Check("拖拽:源格方块命中区已清空（原位留空、点不到）",
+                c00.PointPillBounds.Width == 0 && c00.PointLabelBounds.Width == 0
+                && c00.ProgramBadgeBounds.Width == 0);
 
             // —— V2.18.23 跟手口径：幽灵从源胶囊"原地浮起"，不再瞬移到鼠标右下 ——
             // ① 初始位置必须与源格点位胶囊同心（说明是"从按住的胶囊上浮起"）；
@@ -708,41 +880,117 @@ internal static class UiProbe
                 BindingFlags.NonPublic | BindingFlags.Static).Invoke(null, new object[] { srcTab });
             Check("CloneTable跳过null元", cpTab.Count == 1 && cpTab[0].StationNo == 1);
 
-            // —— ModelCandidatesFor / SyncModelForCamera 单向联动 ——
-            var candUp = (List<string>)Call(form, "ModelCandidatesFor", 0);
-            Check("上相机候选含U171/Z121", candUp.Contains("U171") && candUp.Contains("Z121"));
-            var candDown = (List<string>)Call(form, "ModelCandidatesFor", 1);
-            Check("下相机候选仅U171（Z121无点位被过滤）", candDown.Count == 1 && candDown[0] == "U171");
-            Eq("旧型号在候选保留", "U171", (string)Call(form, "SyncModelForCamera", 1, "U171"));
-            Eq("旧型号不在候选落首项", "U171", (string)Call(form, "SyncModelForCamera", 1, "Z121"));
+            // —— ModelCandidatesFor / SyncModelForCamera 已随"相机程序映射区"删除（V2.18.25）——
+            Check("V2.18.25 旧 ModelCandidatesFor 已删除",
+                t.GetMethod("ModelCandidatesFor", BindingFlags.NonPublic | BindingFlags.Instance) == null);
+            Check("V2.18.25 旧 SyncModelForCamera 已删除",
+                t.GetMethod("SyncModelForCamera", BindingFlags.NonPublic | BindingFlags.Instance) == null);
+            Check("V2.18.25 旧 PopulateCameraItems 已删除",
+                t.GetMethod("PopulateCameraItems", BindingFlags.NonPublic | BindingFlags.Instance) == null);
+            Check("V2.18.25 旧 ReloadProgramGrid 已删除",
+                t.GetMethod("ReloadProgramGrid", BindingFlags.NonPublic | BindingFlags.Instance) == null);
+            Check("V2.18.25 旧 FlushProgramGrid 已删除",
+                t.GetMethod("FlushProgramGrid", BindingFlags.NonPublic | BindingFlags.Instance) == null);
 
-            // —— FlushProgramGrid：非法跳行/越界程序→-1/同点位后者覆盖/按点位排序 ——
-            var dgv = (DataGridView)form.Controls.Find("dgvPrograms", true)[0];
-            dgv.Rows.Clear();
-            dgv.Rows.Add("3", "5");
-            dgv.Rows.Add("3", "7");
-            dgv.Rows.Add("x", "5");
-            dgv.Rows.Add("4", "200");
-            dgv.Rows.Add("5", noSwitch);
-            Application.DoEvents();
-            Call(form, "FlushProgramGrid");
-            var slot = (List<StationProgramItem>)Call(form, "_slot");
-            Eq("Flush去重后3条", 3, slot.Count);
-            var row3 = slot.Find(x => x.StationNo == 3);
-            Check("同点位后者覆盖(3→7)", row3 != null && row3.ProgramNo == 7);
-            var row4 = slot.Find(x => x.StationNo == 4);
-            Check("越界程序200→-1", row4 != null && row4.ProgramNo == -1);
-            var row5 = slot.Find(x => x.StationNo == 5);
-            Check("不切换→-1", row5 != null && row5.ProgramNo == -1);
-            Check("按点位排序", slot[0].StationNo == 3 && slot[1].StationNo == 4 && slot[2].StationNo == 5);
-            // 排序：倒序灌入仍正序落副本
-            dgv.Rows.Clear();
-            dgv.Rows.Add("5", "1");
-            dgv.Rows.Add("3", "2");
-            Application.DoEvents();
-            Call(form, "FlushProgramGrid");
-            var slot2 = (List<StationProgramItem>)Call(form, "_slot");
-            Check("倒序灌入正序落盘", slot2.Count == 2 && slot2[0].StationNo == 3 && slot2[1].StationNo == 5);
+            // —— 程序号查表 / 写回（V2.18.25 取代表格 Flush 逻辑）——
+            // ProbeCameras：上相机 U171 点位1→-1、2→7、3→-1；下相机 U171 点位1→2、9→200(越界)
+            Eq("查表：上相机点位2→P7", 7, (int)Call(form, "ResolveProgramNo", 1, 2));
+            Eq("查表：上相机点位1未配置→-1", -1, (int)Call(form, "ResolveProgramNo", 1, 1));
+            Eq("查表：下相机点位1→P2", 2, (int)Call(form, "ResolveProgramNo", 2, 1));
+            Eq("查表：下相机点位9程序号200越界→-1", -1, (int)Call(form, "ResolveProgramNo", 2, 9));
+            Eq("查表：不存在的点位→-1", -1, (int)Call(form, "ResolveProgramNo", 1, 99));
+
+            // SetProgramNo：改值 / 改成不切换（-1 应删行）/ 写进的是"当前型号"表
+            Call(form, "SetProgramNo", 1, 2, 5);
+            Eq("SetProgramNo 改 P7→P5", 5, (int)Call(form, "ResolveProgramNo", 1, 2));
+            Call(form, "SetProgramNo", 1, 2, -1);
+            Eq("SetProgramNo 改不切换→-1", -1, (int)Call(form, "ResolveProgramNo", 1, 2));
+            var edits = (List<Dictionary<string, List<StationProgramItem>>>)GetField(form, "_programEdits");
+            var upU171 = edits[0]["U171"];
+            Check("不切换=从表里删行（不留 -1 行）",
+                upU171.All(x => x.StationNo != 2));
+            Call(form, "SetProgramNo", 1, 2, 7);   // 还原，后续用例按原配置走
+
+            // —— 型号下拉：取代原"相机+型号"双下拉（V2.18.25）——
+            var cmbM = (Kaleidoscope.UI.WinForms.KxPillComboBox)form.Controls.Find("cmbModel", true)[0];
+            Check("型号下拉存在且列 U171/Z121", cmbM.Items.Contains("U171") && cmbM.Items.Contains("Z121"));
+            Check("型号下拉默认选中当前矩阵型号 U171", Convert.ToString(cmbM.SelectedItem) == "U171");
+            Check("V2.18.25 相机下拉已删除", form.Controls.Find("cmbCamera", true).Length == 0);
+
+            // ─────────── V2.18.28：右上角禁用/启用圆钮（底部按钮已删）───────────
+            // 用户要求："每个小窗口右上角加一个窗口禁用的按钮标识，点击禁用窗口，右键禁用保留。"
+            // 随后："这个按钮删掉，没有存在的意义了"（指底部【禁用/启用】）。
+            Check("V2.18.28 底部禁用按钮已删除(控件)", form.Controls.Find("btnDisable", true).Length == 0);
+            Check("V2.18.28 底部禁用按钮字段已删除(Designer)",
+                t.GetField("btnDisable", BindingFlags.NonPublic | BindingFlags.Instance) == null);
+            Check("V2.18.28 ToggleSelectedDisabled 已删除",
+                t.GetMethod("ToggleSelectedDisabled", BindingFlags.NonPublic | BindingFlags.Instance) == null);
+
+            // 新开一个干净窗体：上面的用例已把点位/禁用改得面目全非
+            var formB = NewProbeForm(ProbeCameras());
+            try
+            {
+                var cellsB = (Array)GetField(formB, "_cells");
+                var b00 = (IrisVision.Controls.WindowSlotCell)cellsB.GetValue(0, 0);
+                var b01 = (IrisVision.Controls.WindowSlotCell)cellsB.GetValue(0, 1);
+                var enabledB = (List<bool>)GetField(formB, "_enabled");
+
+                // ① 命中区：16×16、贴右上角（右缘距边 8、顶 6）、不压左上角序号徽标
+                Rectangle rb = b00.DisableButtonBounds;
+                Check("V2.18.28 圆钮尺寸16×16", rb.Width == 16 && rb.Height == 16);
+                Check("V2.18.28 圆钮贴右上角(右缘距8/顶6)",
+                    rb.Right == b00.Width - 8 && rb.Top == 6);
+                Check("V2.18.28 圆钮不压左上角徽标(起点≥28)",
+                    rb.Left >= 28);
+                var btnCenter = new Point(rb.X + rb.Width / 2, rb.Y + rb.Height / 2);
+                Check("V2.18.28 命中圆钮中心", b00.HitDisableButton(btnCenter));
+                Check("V2.18.28 格中央不命中圆钮",
+                    !b00.HitDisableButton(new Point(b00.Width / 2, b00.Height / 2)));
+
+                // ② 左键点圆钮 = 切换禁用，不进拖拽、不选中
+                bool beforeToggle = enabledB[0];
+                SetField(formB, "_selectedIdx", -1);
+                Call(formB, "OnCellMouseDown", 0, b00,
+                    new MouseEventArgs(MouseButtons.Left, 1, btnCenter.X, btnCenter.Y, 0));
+                Check("V2.18.28 点圆钮翻转启用状态", enabledB[0] != beforeToggle);
+                Check("V2.18.28 点圆钮不进拖拽", !(bool)GetField(formB, "_dragArmed")
+                    && (int)GetField(formB, "_dragFrom") == -1);
+                Check("V2.18.28 点圆钮不选中格子", (int)GetField(formB, "_selectedIdx") == -1);
+                Call(formB, "OnCellMouseUp", 0, b00,
+                    new MouseEventArgs(MouseButtons.Left, 1, btnCenter.X, btnCenter.Y, 0));
+                Check("V2.18.28 圆钮松手后仍不选中", (int)GetField(formB, "_selectedIdx") == -1);
+
+                // ③ 再点一次恢复；禁用态按钮仍在（可点回来），格子呈 Disabled
+                Call(formB, "OnCellMouseDown", 0, b00,
+                    new MouseEventArgs(MouseButtons.Left, 1, btnCenter.X, btnCenter.Y, 0));
+                Check("V2.18.28 再点圆钮恢复启用", enabledB[0] == beforeToggle);
+                enabledB[0] = false;
+                Call(formB, "RefreshCells");
+                Check("V2.18.28 禁用态格子=Disabled",
+                    b00.Mode == IrisVision.Controls.WindowSlotMode.Disabled);
+                Check("V2.18.28 禁用态圆钮仍可点(非空)", !b00.DisableButtonBounds.IsEmpty);
+                enabledB[0] = true;
+                Call(formB, "RefreshCells");
+
+                // ④ 右键禁用保留（同一格右键翻转）
+                bool beforeRight = enabledB[0];
+                Call(formB, "OnCellMouseDown", 0, b00,
+                    new MouseEventArgs(MouseButtons.Right, 1, 10, 10, 0));
+                Check("V2.18.28 右键禁用仍保留", enabledB[0] != beforeRight);
+
+                // ⑤ 空窗口不画圆钮（没有点位，禁用语义不成立）
+                var mapB = (List<WindowPointItem>)Call(formB, "_windowEditMap");
+                mapB[1] = null;
+                Call(formB, "RefreshCells");
+                Check("V2.18.28 空窗口无圆钮", b01.DisableButtonBounds.IsEmpty);
+                Check("V2.18.28 空窗口格=Empty",
+                    b01.Mode == IrisVision.Controls.WindowSlotMode.Empty);
+            }
+            finally
+            {
+                formB.Close();
+                formB.Dispose();
+            }
         }
         finally
         {

@@ -14,7 +14,8 @@ namespace IrisVision.Views
     ///   │ 产品型号:[cmbModel▾] 序列号:[lblSerialTitle][lblSerial·只读框]    │
     ///   │   [btnManualSerial人工补录] | 总数:[lblTotal] OK:[lblOk]      │
     ///   │   NG:[lblNg] | [btnSettlePiece结算本件][btnLogin登录][btnAbout设置·最右] │
-    ///   │   （btnAbout 下拉：系统配置/语言切换/主题切换/数据报表/软件授权，V2.18.16）  │
+    ///   │   （btnAbout 下拉：系统配置/软件调试/语言/主题/数据报表/软件授权；           │
+    ///   │    V2.18.24 换 Controls\DropdownMenu 圆角卡片菜单，见该类头注释）             │
     ///   │          ●[lblPlcStatus] ●[lblScannerStatus] ●[相机灯]        │
     ///   ├──────────────────────────────────────────────────────────────┤
     ///   │  pnlWindowScroll（AutoScroll=true，行多超高时出竖直滚动条）       │

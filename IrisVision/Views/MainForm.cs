@@ -21,7 +21,8 @@ namespace IrisVision.Views
     /// │        [结算本件] [登录] [设置 ▾]      ●PLC ●扫码枪 ●上相机 ●下相机 │
     /// │（标题栏实际为单行，受注释宽度限制拆两行示意；                        │
     /// │  【设置 ▾】下拉：系统配置/软件调试/语言/主题/数据报表/软件授权，      │
-    /// │  V2.17.1 对齐 AgingTestSystem、V2.18.16 按钮改名；                    │
+    /// │  V2.18.16 按钮改名；V2.18.24 换圆角卡片菜单（文字行+悬停高亮+分隔线， │
+    /// │  键盘 ↑↓/Enter/Esc 可用，宽度按最长文字自适应）；                     │
     /// │  相机灯/下拉显示配置名称：有名称显名称，无名称回退"相机N"即序号；    │
     /// │  ≤2台相机名限长10字符超出"…"截断、灯宽自适应，悬停看完整名/IP/状态；│
     /// │  ≥3台聚拢成"总标签+下拉"）                                          │
@@ -1973,28 +1974,40 @@ namespace IrisVision.Views
             string reportText = I18n.T("数据报表", "Report");
             string configText = I18n.T("系统配置", "Configure");
             string debugText = I18n.T("软件调试", "Debug");
-            // 各项直拼（文本/可用性/点击处理一一对应，顺序=显示顺序），一次调用弹出。
-            var items = new List<(string Text, EventHandler ClickHandler, bool Enabled)>();
+            // 菜单项用 DropdownMenuItem 组装（文本/可用性/点击动作一一对应，顺序=显示顺序），
+            // 由 Controls\DropdownMenu 统一弹出（V2.18.24：白卡片 + 文字行 + 悬停高亮，
+            // 取代旧版"一列蓝色胶囊按钮"——用户实拍反馈那样太丑）。
+            var items = new List<DropdownMenuItem>();
             // ① 系统配置（V2.18.16 收进菜单；V2.18.19 起按权限决定是否出现）：
             //    - 未启用登录校验（security.adminEnabled=false）→ 按旧行为直接开放；
             //    - 已启用 → 必须已登录且会话未超时，角色为普通账号或开发者（≥ admin）；
             //    - 授权门禁 _menuSettingsEnabled 为 false（未激活/到期）时显示但置灰。
+            bool hasPermissionSection = false;
             if (_config.Display.ShowSettingsButton && HasSystemConfigPermission())
-                items.Add((configText, (s, e) => OpenSettings(), _menuSettingsEnabled));
+            {
+                items.Add(DropdownMenuItem.Action(configText, OpenSettings, _menuSettingsEnabled));
+                hasPermissionSection = true;
+            }
             // ② 软件调试（V2.18.19）：只认角色=开发者（不看登录校验开关——关闭校验时
             //    开发者手动登录 dev 也应有调试入口）；点击进开发者模式窗体
             //    （账号管理 / 相机扫码枪 PLC 通讯验证 / Siemens S7 测试页）。
             if (HasDeveloperToolsPermission())
-                items.Add((debugText, (s, e) => OpenDeveloperMode(), true));
+            {
+                items.Add(DropdownMenuItem.Action(debugText, OpenDeveloperMode));
+                hasPermissionSection = true;
+            }
+            // 权限区与"外观区"之间画分隔线（只有前面真出现过权限项才画，
+            // 否则未登录时菜单顶部会凭空多一条线）。
+            if (hasPermissionSection) items.Add(DropdownMenuItem.Separator());
             // ③ 语言（点一下切到另一种语言）
-            items.Add((langText, (s, e) => ToggleLanguage(), true));
             // ④ 主题（点一下切到另一种主题）
-            items.Add((themeText, (s, e) => ToggleTheme(), true));
-            // ⑤ 数据报表
-            items.Add((reportText, (s, e) => OpenReport(), true));
-            // ⑥ 软件授权（永不置灰，见方法注释）
-            items.Add((licenseText, (s, e) => OpenActivation(), true));
-            ShowDropdownPopup(btnAbout, items.ToArray());
+            items.Add(DropdownMenuItem.Action(langText, ToggleLanguage));
+            items.Add(DropdownMenuItem.Action(themeText, ToggleTheme));
+            // ⑤ 数据报表 ⑥ 软件授权（永不置灰，见方法注释）——功能区分组展示
+            items.Add(DropdownMenuItem.Separator());
+            items.Add(DropdownMenuItem.Action(reportText, OpenReport));
+            items.Add(DropdownMenuItem.Action(licenseText, OpenActivation));
+            DropdownMenu.Show(btnAbout, items);
         }
 
         // ────────────── 菜单项权限判定（V2.18.19）──────────────
@@ -2131,186 +2144,12 @@ namespace IrisVision.Views
             lblStatus.Text = I18n.T("状态", "Status") + ": " + text;
         }
 
-        /// <summary>下拉选项纵向内边距（原生 Button 上下边框约 4px，余量不足字贴边即被裁）。</summary>
-        private const int PopupItemVPad = 10;
-
-        /// <summary>
-        /// 下拉选项格尺寸（纯函数，V2.17.1 对齐 AgingTestSystem `ComputePopupItemSize` 口径，
-        /// V2.17.2 收紧宽度：选项宽恒＝按钮宽）。
-        /// 用户要求选项与按钮等宽对齐（harness 实拍验收），文本再长也不撑开——与那边
-        /// "max(按钮, 文＋边距)" 的区别仅此一处：`maxTextW` 参数保留（签名与那边同源，
-        /// 将来选项字变长想回撑开时直接改回一行），当前不参与计算。
-        /// 高仍取 max（同字体下文本高不可能超按钮高，实际恒＝按钮高；留 max 防极端字体）。
-        /// 约束：选项文本必须人工控短（当前最长英文界面 "Activation" 实测约 70px，
-        /// 中文界面"软件授权"约 48px，88 宽刚好装下），加长文本前先跑 AboutProbe
-        /// harness 看裁字，不许悄悄加长。
-        /// </summary>
-        /// <param name="hostW">主按钮宽（＝选项宽，用户要求的对齐线）</param>
-        /// <param name="hostH">主按钮高（下限）</param>
-        /// <param name="maxTextW">各选项文本实测最大宽（保留未用，见上）</param>
-        /// <param name="textH">选项文本实测高（单行，各项同高取最大）</param>
-        /// <returns>选项格尺寸（宽＝hostW、高≥1；列宽＝W、行高＝H、窗高＝H×项数）</returns>
-        /// public 供回归用例直接调（纯函数，无窗口可测；对照那边 public 口径）。
-        public static Size ComputePopupItemSize(int hostW, int hostH, int maxTextW, int textH)
-        {
-            int w = hostW;
-            int h = Math.Max(hostH, textH + PopupItemVPad);
-            if (w < 1) w = 1;
-            if (h < 1) h = 1;
-            return new Size(w, h);
-        }
-
-        /// <summary>
-        /// 主按钮下方弹下拉（无边框窗体＋真 Button 列表；V2.17.1 对齐 AgingTestSystem
-        /// `ShowDropdownPopup` 口径，不用系统 ContextMenuStrip 是为了和主按钮对齐风格）：
-        /// 选项按钮蓝底白字/字体/尺寸与主按钮一致（尺寸只当下限＋文本实测撑开，
-        /// 原生按钮边框厚、等尺寸硬套会裁字）；点选项/失焦/Esc 关窗。
-        /// 适配说明（相对那边）：本项目按钮是原生 Button（非 SunnyUI），底色/字色/字体
-        /// 直接读主按钮属性，不走 ThemeManager；弹出窗无裸露底（ClientSize 精确＝按钮总和），
-        /// 仍把窗体底设成同色兜底。
-        /// </summary>
-        /// <param name="hostButton">触发下拉的主按钮：下拉显示在按钮下方（兼选项样式唯一来源）</param>
-        /// <param name="items">下拉项数组（文本＋点击处理＋是否可用，顺序＝显示顺序）；
-        /// V2.18.16 增加 Enabled：软件授权不可用时"系统配置"项显示但置灰。</param>
-        private void ShowDropdownPopup(Control hostButton, (string Text, EventHandler ClickHandler, bool Enabled)[] items)
-        {
-            // ===== 1. 创建弹出窗体（无边框 + 圆角卡片，V2.18.16） =====
-            var popup = new Form
-            {
-                FormBorderStyle = FormBorderStyle.None,  // 无边框
-                StartPosition = FormStartPosition.Manual, // 手动指定位置
-                ShowInTaskbar = false,                   // 不在任务栏显示
-                KeyPreview = true,                       // 允许接收按键（按 Esc 关闭）
-                // 禁自动缩放：下面 ClientSize/行高列宽全是运行时物理像素
-                // （hostButton.Width/Height），再跟缩一次就和主按钮对不上。
-                // 纯代码窗体＋全显式尺寸，AutoScaleMode.None 即正确值。
-                AutoScaleMode = AutoScaleMode.None,
-                // MinimumSize 破 Windows 最小跟踪宽度（min-track 136px）：
-                // 边框 None 的窗体窄于 136 会被系统钳到 136（那边 harness 二分实锤），
-                // MinimumSize=(1,1) 让 WinForms 接管 MINMAXINFO（(0,0) 不接管照样被钳），
-                // 本下拉宽 88 起步，必须加这行才能精确落地。
-                MinimumSize = new Size(1, 1),
-                // V2.18.16：底色改主题 Surface（浅色=白、深色=深灰）——下拉项改成
-                // 圆角蓝按钮后，项与项之间会露出卡片底色当"缝隙"，白底/深灰底最干净。
-                BackColor = AppTheme.Surface,
-            };
-            // 卡片四周留一点内边距，让圆角按钮不贴卡片边缘（贴边会看起来像直角）。
-            const int PopupPad = 6;
-            const int PopupCorner = 10;
-
-            // ===== 2. 计算弹出窗体尺寸 =====
-            // 选项格＝按钮宽（V2.17.2 用户要求等宽对齐）× ComputePopupItemSize 算出的行高；
-            // 文本仍实测（行高要它；列宽已恒＝按钮宽，maxTextW 暂不用、签名保留将来回撑）。
-            // 字体与主按钮同源（下面 Font = hostButton.Font），字号一处调、两处跟。
-            int maxTextW = 0;
-            int textH = 0;
-            foreach (var it in items)
-            {
-                Size need = TextRenderer.MeasureText(it.Text, hostButton.Font);
-                if (need.Width > maxTextW) maxTextW = need.Width;
-                if (need.Height > textH) textH = need.Height;
-            }
-            Size itemSize = ComputePopupItemSize(hostButton.Width, hostButton.Height, maxTextW, textH);
-            int itemWidth = itemSize.Width;
-            int itemHeight = itemSize.Height;
-            // V2.18.16：卡片 = 按钮列宽 + 左右内边距；高 = 行高×项数 + 上下内边距。
-            popup.ClientSize = new Size(itemWidth + PopupPad * 2,
-                                        itemHeight * items.Length + PopupPad * 2);
-
-            // 卡片圆角外形 + 1px 描边（自绘描边画在 Region 内侧，圆弧不会被硬裁出断口）。
-            // 为什么整张卡片也裁 Region：下拉是"一叠圆角按钮"托在矩形白底上会露四个直角，
-            // 与项目"所有下拉/按钮都圆角"的视觉口径不一致（用户实拍反馈过）。
-            popup.Region = Kaleidoscope.UI.WinForms.KxRoundPath.OuterRegion(
-                popup.ClientSize.Width, popup.ClientSize.Height, false, PopupCorner);
-            popup.Paint += (s, e) =>
-            {
-                using (var path = Kaleidoscope.UI.WinForms.KxRoundPath.RoundRect(
-                    popup.ClientSize.Width, popup.ClientSize.Height, PopupCorner))
-                using (var pen = new Pen(AppTheme.Border, 1f))
-                {
-                    e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-                    e.Graphics.DrawPath(pen, path);
-                }
-            };
-
-            // ===== 3. TableLayoutPanel 垂直排列选项按钮 =====
-            var layout = new TableLayoutPanel
-            {
-                Dock = DockStyle.Fill,
-                ColumnCount = 1,
-                RowCount = items.Length,
-                Padding = new Padding(PopupPad),   // 与卡片内边距一致
-                Margin = new Padding(0),
-                BackColor = AppTheme.Surface,
-            };
-            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, itemWidth));
-            for (int i = 0; i < items.Length; i++)
-            {
-                layout.RowStyles.Add(new RowStyle(SizeType.Absolute, itemHeight));
-            }
-
-            // ===== 4. 每个下拉项一个自绘圆角按钮（V2.18.16：从原生直角 Button 换 KxPillButton） =====
-            // 【为什么必须换自绘控件】原生 Button + Region 裁出来是"直线+一小段弧"的假圆角，
-            // 端头会有鼓包（V2.18.15 口径，实拍 OK/NG 徽标坐实）；纯色控件要真圆角只能用
-            // 库内自绘控件。原生 Button 的系统焦点虚线框也裁不掉。
-            for (int i = 0; i < items.Length; i++)
-            {
-                var item = items[i];
-                var btn = new Kaleidoscope.UI.WinForms.KxPillButton
-                {
-                    Text = item.Text,               // 下拉项文本
-                    Dock = DockStyle.Fill,          // 填满单元格
-                    // 上下各留 1px 缝：让相邻两行的圆角之间露出卡片底色，
-                    // 视觉上是"一叠各自的圆角按钮"，不会粘成一整块。
-                    Margin = new Padding(0, 1, 0, 1),
-                    ForeColor = Color.White,        // 与标题栏主按钮一致：蓝底白字
-                    Font = hostButton.Font,         // 继承主按钮字体（只引用不 new，不泄漏）
-                    Enabled = item.Enabled,         // V2.18.16：未激活时"系统配置"置灰
-                    Cursor = item.Enabled ? Cursors.Hand : Cursors.Default,
-                    TabStop = false,                // 菜单项不进 Tab 链（Esc/鼠标操作）
-                    Accent = AppTheme.PrimaryBlue,  // 自绘控件用 Accent 铺底，不读 BackColor
-                    PillShape = Kaleidoscope.UI.WinForms.KxPillShape.Rounded, // 圆角矩形（非胶囊）
-                    PillRadius = 6,
-                };
-                // 禁用项：KxPillButton 内部按系统禁用色（浅灰底 + 灰字）绘制，
-                // 在白/深灰卡片上对比清楚，不需要再手调底色。
-
-                // 点选项：先关弹出窗，再执行业务。循环变量先抄到局部，
-                // 避免闭包捕获同一个 i（C#5 之前 foreach 经典坑，这里顺手防住）。
-                var capturedItem = item;
-                btn.Click += (s, e) =>
-                {
-                    popup.Close();
-                    capturedItem.ClickHandler(s, e);
-                };
-                layout.Controls.Add(btn, 0, i);
-            }
-            popup.Controls.Add(layout);
-
-            // ===== 5. 弹出位置：主按钮下方左对齐 =====
-            popup.Location = hostButton.PointToScreen(new Point(0, hostButton.Height));
-
-            // ===== 6. 自动关闭：失焦关 / Esc 关 / 关窗解绑＋释放 =====
-            EventHandler deactivateHandler = null;
-            deactivateHandler = (s, e) => { popup.Close(); };
-            popup.Deactivate += deactivateHandler;
-            KeyEventHandler keyDownHandler = null;
-            keyDownHandler = (s, e) =>
-            {
-                if (e.KeyCode == Keys.Escape) popup.Close();
-            };
-            popup.KeyDown += keyDownHandler;
-            // 关窗时取消订阅（避免闭包持有 popup 引用泄漏）＋ Dispose（非模态 Close 不释放）。
-            popup.FormClosed += (s, e) =>
-            {
-                popup.Deactivate -= deactivateHandler;
-                popup.KeyDown -= keyDownHandler;
-                popup.Dispose();
-            };
-
-            // ===== 7. 非模态弹出（不阻塞主窗体；owner 传主窗，失焦关闭才可靠） =====
-            popup.Show(this);
-        }
+        // 【V2.18.24】旧"一列蓝色胶囊按钮"的下拉实现（ShowDropdownPopup /
+        // ComputePopupItemSize / PopupItemVPad）已整体删除，改由
+        // Controls\DropdownMenu 统一弹出（白卡片 + 文字行 + 悬停高亮 + 分组分隔线）。
+        // 【为什么删】用户实拍反馈旧下拉"很丑"：整列实心蓝块噪音大、没有菜单操作暗示、
+        // 宽度被钉死成主按钮宽导致文字拥挤。新实现把"菜单长什么样"收敛到控件一处，
+        // 尺寸纯函数见 DropdownMenu.ComputeCardSize（回归用例 ㉒ 已同步）。
 
         /// <summary>
         /// 【设置 ▾】菜单 → 数据报表（V2.18.2；V2.18.16 随按钮更名）：打开本地报表窗口，按件/点位查检测记录。
@@ -2594,13 +2433,14 @@ namespace IrisVision.Views
                 return;
             }
 
-            // 下拉项宽 = 按钮宽 88px：英文文本必须短（"Switch account" 会裁字，用 "Switch"）。
-            var items = new List<(string Text, EventHandler ClickHandler, bool Enabled)>();
-            items.Add((I18n.T("切换账号", "Switch"), (s, e) => PromptLogin(), true));
+            // 菜单项同样走 Controls\DropdownMenu（V2.18.24）——与【设置 ▾】同一套
+            // 白卡片 + 文字行外观；卡片按最长文本自适应，英文也不再需要人为缩写。
+            var items = new List<DropdownMenuItem>();
+            items.Add(DropdownMenuItem.Action(I18n.T("切换账号", "Switch account"), PromptLogin));
             if (_currentRole == LoginRole.Developer)
-                items.Add((I18n.T("用户管理", "Users"), (s, e) => OpenUserManager(), true));
-            items.Add((I18n.T("退出登录", "Log out"), (s, e) => ClearUserSession(), true));
-            ShowDropdownPopup(btnLogin, items.ToArray());
+                items.Add(DropdownMenuItem.Action(I18n.T("用户管理", "Users"), OpenUserManager));
+            items.Add(DropdownMenuItem.Action(I18n.T("退出登录", "Log out"), ClearUserSession));
+            DropdownMenu.Show(btnLogin, items);
         }
 
         /// <summary>

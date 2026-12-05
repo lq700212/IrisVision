@@ -24,7 +24,7 @@
 //   ⑳ 杂项（PlaceholderLocalizer中英互逆/ColorFromName/徽标开关/出厂账号/ScanConfig默认/
 //       AppTheme剩余分支/I18n事件）
 //   ㉑ 软件授权（V2.18.4 ECDsa：产品身份/设备码/payload/签发核心临时密钥验签/门禁隔离）
-//   ㉒ 选项下拉尺寸（V2.17.1：ComputePopupItemSize下限/撑开/钳制/真实文本，纯函数）
+//   ㉒ 下拉菜单卡片尺寸（V2.18.24：ComputeCardSize 最小宽/文本自适应/行高/分隔线/钳制，纯函数）
 //   ㉘ 设置菜单权限（V2.18.19：系统配置 ≥ admin / 软件调试仅开发者，纯函数）
 //
 // 【红线】禁止调用 ConfigStore.Load()/Save()——无参版本固定读写 bin\Debug\Config\
@@ -46,6 +46,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Windows.Forms;   // ⑩ 组要 new DataGridView 单元格做 UI 取值用例（tests.ps1 同步加了 /r）
+using IrisVision.Controls;
 using IrisVision.Models;
 using IrisVision.Services;
 using IrisVision.Utils;
@@ -124,7 +125,7 @@ internal static class TestRunner
         TestMisc2();                // ⑳ 杂项（全纯内存/内存控件，I18n/主题状态结尾还原）
         TestAppTheme();           // ⑪ V2.16.2：深色/浅色主题（改全局主题状态，放 I18n 紧前，结尾还原浅色）
         TestSoftActivation();     // ㉑ V2.18.4 软件授权（ECDsa：临时密钥签发验签 + 门禁隔离，不碰真私钥）
-        TestAboutPopupSize();       // ㉒ V2.17.1 选项下拉尺寸（纯函数，无窗口可跑）
+        TestAboutPopupSize();       // ㉒ V2.18.24 下拉菜单卡片尺寸（纯函数，无窗口可跑）
         TestS7Relay();              // ㉓ V2.18.0 S7-300 中转（配置/偏移/Boolean 写法/条码截断，不连真 PLC）
         TestReportService();        // ㉔ V2.18.2 本地数据报表（临时目录建库，件级+点位级查询）
         TestXlsxExport();           // ㉕ V2.18.3 报表导出 Excel（零依赖 XLSX 生成器，临时文件）
@@ -1482,50 +1483,106 @@ internal static class TestRunner
         I18n.Language = "zh-CN";                 // 还原默认
     }
 
-    // ───────────────────── ⑩ 窗口点位配置表下拉单元格取值（V2.15.x 防回退）──────────────────────
-    // 【背景】DataGridViewComboBoxCell 规定"单元格值必须能在下拉候选里找到"，找不到就判"值无效"，
-    //   并把单元格回退成候选第一项——点位/程序号候选里"一个字符串 + 一堆 int"时，用户改完程序号
-    //   提交后值被转成字符串"5"，与候选里的 int 5 对不上 → 改完的值被悄悄回退成"不切换"（候选第一项）。
-    // 【修法】候选与单元格值【全部用字符串】+ 下拉禁手输（DropDownList）+ 重建候选时把已有值补回候选。
-    // 这里用反射直接测那三个纯函数（UI 交互层由人工/冒烟覆盖，用例集只锚纯逻辑）。
+    // ───────────────────── ⑩ 窗口程序号查表（V2.18.25 融合改造后）──────────────────────
+    // 【背景】V2.18.25 把"相机程序映射"分组框（相机下拉 + 点位/程序号表格 + 新增/删除映射）
+    //   整个删掉，程序号改为格子里那个徽标上直接点选。原先这一组测的 NumText/CellText/
+    //   EnsureCandidate 三个"下拉候选防回退"辅助函数已随表格一起删除。
+    //
+    // 【现在守什么】新的查表/写回纯逻辑：
+    //   ① FindProgramNo 口径必须与运行时 ProductionCoordinator.FindProgram 一致
+    //      （命中且 0~127 才算配置；越界/负数/不在表里一律 -1 = 不切换）；
+    //   ② 型号表"命中即定论"——即使该点位不在型号表里也不回退默认表（与运行时同语义，
+    //      否则界面显示"P5"、现场却不切程序，是比不显示更坏的 bug）。
     private static void TestWindowPointGridCells()
     {
-        Group("⑩ 窗口点位配置表下拉单元格取值（V2.15.x 防回退：候选/值全字符串）");
+        Group("⑩ 窗口程序号查表（V2.18.25：型号表优先 / 0~127 合法 / 越界当未配）");
         var t = typeof(IrisVision.Views.WindowPointForm);
 
-        // NumText：int → 候选文本（固定不变文化，绝不能被本地化成 "1,234"）
-        Eq("NumText(5)", "5", (string)InvokePrivateStatic(t, "NumText", 5));
-        Eq("NumText(0)", "0", (string)InvokePrivateStatic(t, "NumText", 0));
-        Eq("NumText(127)", "127", (string)InvokePrivateStatic(t, "NumText", 127));
+        // FindProgramNo：静态纯函数，直接测
+        var table = new List<StationProgramItem>
+        {
+            new StationProgramItem { StationNo = 1, ProgramNo = 0 },     // 0 是合法程序 P000
+            new StationProgramItem { StationNo = 2, ProgramNo = 7 },
+            new StationProgramItem { StationNo = 3, ProgramNo = -1 },    // 显式不切换
+            new StationProgramItem { StationNo = 4, ProgramNo = 200 },   // 越界（>127）
+            null,                                                        // 空安全
+        };
+        Eq("FindProgramNo 点位1→0（P000 合法）", 0,
+            (int)InvokePrivateStatic(t, "FindProgramNo", table, 1));
+        Eq("FindProgramNo 点位2→7", 7,
+            (int)InvokePrivateStatic(t, "FindProgramNo", table, 2));
+        Eq("FindProgramNo 点位3 显式 -1 → -1", -1,
+            (int)InvokePrivateStatic(t, "FindProgramNo", table, 3));
+        Eq("FindProgramNo 点位4 越界 200 → -1（不假装能切 P200）", -1,
+            (int)InvokePrivateStatic(t, "FindProgramNo", table, 4));
+        Eq("FindProgramNo 表里没有的点位 → -1", -1,
+            (int)InvokePrivateStatic(t, "FindProgramNo", table, 99));
+        Eq("FindProgramNo null 表 → -1", -1,
+            (int)InvokePrivateStatic(t, "FindProgramNo", null, 1));
 
-        // CellText：单元格值 → 文本（null/空 → 空串；字符串与老配置残留的 int 都能吃；去首尾空格）
-        var grid = new DataGridView();
-        grid.Columns.Add(new DataGridViewTextBoxColumn());
-        grid.Columns.Add(new DataGridViewTextBoxColumn());
-        grid.Rows.Add("3", "5");
-        var c1 = grid.Rows[0].Cells[1];
-        Eq("CellText 取字符串值", "3", (string)InvokePrivateStatic(t, "CellText", grid.Rows[0].Cells[0]));
-        c1.Value = 7;                                    // 老配置残留 int 也要能吃
-        Eq("CellText 取 int 值", "7", (string)InvokePrivateStatic(t, "CellText", c1));
-        c1.Value = null;
-        Eq("CellText null → 空串", "", (string)InvokePrivateStatic(t, "CellText", c1));
-        c1.Value = "  9  ";
-        Eq("CellText 去首尾空格", "9", (string)InvokePrivateStatic(t, "CellText", c1));
+        // 型号表"命中即定论"：该点位不在型号表里 → -1，绝不回退默认表
+        // （与 ProductionCoordinator.ResolveProgramForStation 的 return 语义逐字一致）
+        var cam = new CameraConfig
+        {
+            CameraId = 1, Name = "上相机",
+            StationPrograms = new List<StationProgramItem>          // 默认表：点位 9 → 42
+            {
+                new StationProgramItem { StationNo = 9, ProgramNo = 42 },
+            },
+            ModelStationPrograms = new List<ModelStationPrograms>
+            {
+                new ModelStationPrograms { ModelName = "U171", Programs = new List<StationProgramItem>
+                {
+                    new StationProgramItem { StationNo = 1, ProgramNo = 5 },
+                } },
+            }
+        };
+        // 构造窗体只为拿到实例方法 ResolveProgramNo（不 Show，无窗口副作用）
+        var form = new WindowPointForm(
+            new List<int>(), 1, 1, new List<CameraConfig> { cam },
+            new List<bool>(), new List<string> { "U171", "Z121" }, false, "U171",
+            new List<ModelWindowPointMap>());
+        try
+        {
+            Eq("型号表命中 → P5", 5, (int)InvokePrivateInstance(form, "ResolveProgramNo", 1, 1));
+            Eq("型号表存在但点位不在表里 → -1（不回退默认表的 P42）", -1,
+                (int)InvokePrivateInstance(form, "ResolveProgramNo", 1, 9));
+            Eq("不存在的相机 → -1", -1, (int)InvokePrivateInstance(form, "ResolveProgramNo", 99, 1));
 
-        // EnsureCandidate：候选补值 + 按文本去重（候选里的 "5" 与新值 int 5 视为同一项，不重复添加）
-        var col = new DataGridViewComboBoxColumn();
-        col.Items.Add("不切换");
-        col.Items.Add("5");
-        InvokePrivateStatic(t, "EnsureCandidate", col, (object)5);       // 同文本不同类型 → 不重复添加
-        Eq("EnsureCandidate 同文本不重复添加", 2, col.Items.Count);
-        InvokePrivateStatic(t, "EnsureCandidate", col, (object)"9");     // 新值 → 补进候选（保住用户配的值）
-        Eq("EnsureCandidate 新值补进候选", 3, col.Items.Count);
-        Eq("EnsureCandidate 补进去的是字符串", "9", Convert.ToString(col.Items[2]));
-        InvokePrivateStatic(t, "EnsureCandidate", col, (object)null);    // null/空不补、不崩
-        InvokePrivateStatic(t, "EnsureCandidate", col, (object)"");
-        Eq("EnsureCandidate null/空不补", 3, col.Items.Count);
-        grid.Dispose();
+            // 切型号：Z121 没有表 → 回退默认表（StationPrograms 点位 9 → 42）
+            // 切型号：Z121 没有表 → 回退默认表（StationPrograms 点位 9 → 42）
+            // KxPillComboBox 是 Panel 外壳 + 内嵌 ComboBox（库 V1.3.0），对外只暴露
+            // Items/SelectedIndex/SelectedItem 三个转发属性；这里用 SelectedIndex 切换最稳。
+            var cmb = (Control)form.Controls.Find("cmbModel", true)[0];
+            var itemsProp = cmb.GetType().GetProperty("Items");
+            var selIdxProp = cmb.GetType().GetProperty("SelectedIndex");
+            bool switched = false;
+            if (itemsProp != null && selIdxProp != null)
+            {
+                var items = itemsProp.GetValue(cmb);
+                var contains = items.GetType().GetMethod("Contains");
+                var indexOf = items.GetType().GetMethod("IndexOf");
+                if (contains != null && indexOf != null
+                    && (bool)contains.Invoke(items, new object[] { "Z121" }))
+                {
+                    selIdxProp.SetValue(cmb, (int)indexOf.Invoke(items, new object[] { "Z121" }));
+                    Application.DoEvents();
+                    switched = true;
+                }
+            }
+            Check("型号下拉可切到 Z121", switched);
+            if (switched)
+            {
+                Eq("切到没配表的 Z121 → 回退默认表 P42", 42,
+                    (int)InvokePrivateInstance(form, "ResolveProgramNo", 1, 9));
+            }
+        }
+        finally
+        {
+            form.Dispose();
+        }
     }
+
 
     // ───────────────────── ⑫ 相机判定解析 ParseResult 全分支 ─────────────────────
     // 【背景】T2/RT 响应有标准（RT,00000000 逐位）与详细（RT,计数,OK,... 明文）两种格式；
@@ -3145,36 +3202,48 @@ internal static class TestRunner
         }
     }
 
-    // ───────────────────── ㉒ 选项下拉尺寸（V2.17.1 真按钮列表＋V2.17.2 等宽收紧）────────────────────
+    // ───────────────────── ㉒ 下拉菜单卡片尺寸（V2.18.24 白卡片自适应）────────────────────
+    /// <summary>
+    /// 【V2.18.24】旧 V2.17.1/V2.17.2 的"选项宽恒=主按钮宽"口径已被用户推翻
+    /// （实拍反馈一列蓝色胶囊按钮"很丑"），现改为 Controls\DropdownMenu 的白卡片菜单：
+    /// 宽 = max(最小宽 148, 主按钮宽, 最长文本宽 + 左右边距 32)，高 = 上下内边距 + 行高/分隔线。
+    /// 这里锁死尺寸语义（含非法输入钳制），保证"文本变长卡片撑开、英文不再被裁字"。
+    /// </summary>
     private static void TestAboutPopupSize()
     {
-        Group("㉒ 选项下拉选项格 ComputePopupItemSize（宽恒=按钮宽＋高下限＋非法钳制）");
-        // 短文本→按钮尺寸原样（选项字再短也不比按钮小，对齐风格）
-        Size a = MainForm.ComputePopupItemSize(88, 30, 50, 16);
-        Eq("短文本宽=按钮宽", 88, a.Width);
-        Eq("短文本高=按钮高", 30, a.Height);
-        // V2.17.2 等宽收紧：长文本也不撑开（与 AgingTestSystem 区别点；文本靠人工控短，
-        // harness AboutProbe 实拍验收裁字，这里只锁尺寸语义）
-        Size b = MainForm.ComputePopupItemSize(88, 30, 200, 16);
-        Eq("长文本宽仍=按钮宽", 88, b.Width);
-        Eq("长文本高仍下限", 30, b.Height);
-        // 高文本撑高：文高40＋纵边距10
-        Size c = MainForm.ComputePopupItemSize(88, 30, 50, 40);
-        Eq("高文本宽仍下限", 88, c.Width);
-        Eq("高文本撑高", 50, c.Height);
-        // 非法输入钳制（手改/异常不炸，后续布局不出现 0 宽窗）
-        Size d = MainForm.ComputePopupItemSize(0, 0, -20, -20);
-        Eq("非法钳宽≥1", 1, d.Width);
-        Eq("非法钳高≥1", 1, d.Height);
-        // 真实场景：当前最长英文项"Activation"（微软雅黑9，与按钮同字体）实测，
-        // 宽度恒=按钮宽（防回退到撑开），高度=下限（单行装得下，不换行）
+        Group("㉒ 下拉菜单卡片 DropdownMenu.ComputeCardSize（最小宽＋文本自适应＋行高/分隔线＋钳制）");
+
+        // 短文本：卡片取最小宽（148），比主按钮 88 宽，文字有呼吸感
+        Size a = DropdownMenu.ComputeCardSize(88, 50, 1, 0);
+        Eq("短文本宽=最小宽148", 148, a.Width);
+        Eq("单项高=上下内边距12+行高34", 46, a.Height);
+
+        // 长文本：卡片按文本撑开（文本 200 + 左右边距 32 = 232），不再裁字/挤字
+        Size b = DropdownMenu.ComputeCardSize(88, 200, 1, 0);
+        Eq("长文本宽=文本200+边距32", 232, b.Width);
+        Eq("长文本高不变", 46, b.Height);
+
+        // 主按钮比最小宽还宽时取按钮宽（弹出卡片不比触发按钮窄，左对齐才不别扭）
+        Size c = DropdownMenu.ComputeCardSize(300, 50, 1, 0);
+        Eq("主按钮更宽时取按钮宽", 300, c.Width);
+
+        // 多行 + 分隔线：6 项 + 2 条线 = 12 + 6×34 + 2×9 = 234
+        Size d = DropdownMenu.ComputeCardSize(88, 80, 6, 2);
+        Eq("6项2线高", 234, d.Height);
+
+        // 非法输入（负数/零）钳制：空内容高度兜底 ≥1，宽取最小宽，后续不会出现 0 宽窗
+        Size e = DropdownMenu.ComputeCardSize(-10, -20, 0, 0);
+        Eq("非法宽钳到最小宽", 148, e.Width);
+        Eq("空内容高钳≥1", 1, e.Height);
+
+        // 真实场景：英文菜单最长项 "Switch account"（微软雅黑 9，与按钮同字体）
+        // 必须完整装进卡片（V2.18.24 前该文本因宽恒=88 被裁，现场只能缩写为 "Switch"）
         using (var f = new Font("微软雅黑", 9F))
         {
-            Size need = TextRenderer.MeasureText("Activation", f);
-            Size e = MainForm.ComputePopupItemSize(88, 30, need.Width, need.Height);
-            Eq("真实文本宽=按钮宽", 88, e.Width);
-            Eq("真实文本高=按钮高", 30, e.Height);
-            Check("真实文本装得下（实测+边距≤88）", need.Width + 8 <= 88);
+            Size need = TextRenderer.MeasureText("Switch account", f);
+            Size g = DropdownMenu.ComputeCardSize(88, need.Width, 3, 0);
+            Check("英文 Switch account 装得下（实测+32≤卡片宽）", need.Width + 32 <= g.Width);
+            Eq("3 项高=12+3×34", 114, g.Height);
         }
     }
 

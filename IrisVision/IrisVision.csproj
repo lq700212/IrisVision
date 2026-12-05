@@ -231,6 +231,8 @@
     <Compile Include="Controls\WindowSlotCell.cs">
       <SubType>Component</SubType>
     </Compile>
+    <!-- V2.18.24：标题栏下拉菜单（自绘圆角卡片 + 文字行 + 悬停高亮 + 分组分隔线） -->
+    <Compile Include="Controls\DropdownMenu.cs" />
     <Compile Include="Models\AppConfig.cs" />
     <Compile Include="Models\WindowData.cs" />
     <Compile Include="Services\PlcService.cs" />

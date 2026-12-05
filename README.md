@@ -6,11 +6,11 @@
 它派两台基恩士相机切程序开拍，每张图一个 OK/NG 徽标落进大屏窗口矩阵，
 判定立刻写回 PLC 放行，图片按 SN 全量归档。**
 
-![version](https://img.shields.io/badge/version-V2.18.22-blue)
+![version](https://img.shields.io/badge/version-V2.18.28-blue)
 ![framework](https://img.shields.io/badge/-.NET%20Framework%204.7.2%20WinForms-5C2D91?logo=dotnet)
 ![language](https://img.shields.io/badge/language-C%23%207.3-239120?logo=csharp)
 ![platform](https://img.shields.io/badge/platform-Windows-0078D6?logo=windows)
-![tests](https://img.shields.io/badge/tests-1027%20regression%20%2B%20173%20UI-passing)
+![tests](https://img.shields.io/badge/tests-1026%20regression%20%2B%20231%20UI-passing)
 
 软件中文名**光阑视界**、英文名 **IrisVision**（V2.16.9 起工程名 / exe 文件名 /
 命名空间统一为 IrisVision；此前叫 CommandCenter，项目未上线不兼容旧名）。
@@ -179,11 +179,16 @@ PLC 写 40001=1（扫码请求）
 
 - **切换型号**：主界面标题栏型号下拉直切——写盘 + 窗口矩阵按新型号点位表重排 + 立即下发 PLC
   （40007 序号 + 40008~40012 型号 ASCII），设备连接一路复用不断开；**换型不用重启**。
-- **窗口↔点位映射**：默认"前上相机后下相机"铺排；在【窗口/点位配置…】里可**编辑点位 / 拖拽换位 /
+- **窗口↔点位映射**：默认"前上相机后下相机"铺排；在【窗口/点位配置…】里可**拖拽换位 /
   恢复默认**，结果按型号存 `display.windowPointMaps`；被禁用的点位跟着窗口走（交换时禁用标志一起搬）。
-  **拖拽换位（V2.18.21）**：按住格子中央的点位胶囊拖到另一格松手即交换（可跨相机、可拖进空窗口），
-  窗口序号固定不换；Esc 或松手在空白处取消，单击仍选中、右键仍禁用。**V2.18.23 起幽灵胶囊从原位浮起、
-  鼠标移多少它移多少（不再瞬移到鼠标右下），手感更跟手**。
+  **格子样式（V2.18.25；V2.18.27 起第 1 行只作显示；V2.18.28 起禁用入口在右上角）**：每格左上角是固定窗口编号、
+  右上角是**禁用/启用小圆钮**（红圈禁止符=点它禁用、绿圈对勾=点它启用），下方是一个方块、内部两行——第 1 行相机名、
+  第 2 行"P001 · 点位1"（程序号 + 点位号），**程序号是点位的属性、随点位一起搬**；
+  **双击第 2 行改程序号**（换点位一律拖拽，第 1 行双击不弹窗、方块也没有悬停动效），
+  单击只选中；**禁用/启用 = 点右上角圆钮或右键点格子**（V2.18.28 起底部按钮已删，空窗口不显示圆钮）。
+  **拖拽换位（V2.18.21）**：按住方块拖到另一格松手即交换（可跨相机、可拖进空窗口），
+  窗口序号固定不换；Esc 或松手在空白处取消。**V2.18.25 起拖拽时方块保持原样移动**
+  （源格方块留空、幽灵同款方块），手感更像"把这一块拿起来挪走"。
 - **存图点位 = 相机点位号**（不是窗口序号）：上下相机点位号各自从 1 起会重复，靠存图目录里的
   `{相机}` 层隔开。
 
@@ -421,8 +426,12 @@ modelStationPrograms:
 
 | 字段 | 默认 | 说明 |
 | --- | --- | --- |
-| `language` | `zh-CN` | `zh-CN`=中文 / `en-US`=English。主界面标题栏【设置】下拉菜单切换，**点击即切即存**（热切换免重启）；仅界面文字翻译，日志保持中文 |
-| `theme` | `Light` | `Light`=浅色 / `Dark`=深色。同在【设置】下拉菜单，全界面立即换肤免重启；OK 绿/NG 红/PLC 灯等语义色两主题不变 |
+| `language` | `zh-CN` | `zh-CN`=中文 / `en-US`=English。主界面标题栏【设置 ▾】下拉菜单切换，**点击即切即存**（热切换免重启）；仅界面文字翻译，日志保持中文 |
+| `theme` | `Light` | `Light`=浅色 / `Dark`=深色。同在【设置 ▾】下拉菜单，全界面立即换肤免重启；OK 绿/NG 红/PLC 灯等语义色两主题不变 |
+
+> **菜单外观（V2.18.24）**：【设置 ▾】/【登录】弹出的是**圆角卡片菜单**（白/深灰底、左对齐文字行、
+> 悬停浅蓝高亮 + 左侧蓝条、分组细分隔线、禁用项灰字），支持 ↑/↓ 移动选中、Enter 执行、Esc 关闭、
+> 点外面收起；卡片宽度按最长文字自适应。旧版"一列实心蓝色胶囊按钮"已删除。
 
 ### 显示窗口（display{}）
 
@@ -560,7 +569,8 @@ IrisVision/                    ← 工程根
 │                              DeveloperModeForm / WindowPointForm / DirTreeEditForm …）
 │                              ※ 静态布局在 *.Designer.cs 里可视化维护；动态部分（窗口矩阵、
 │                                 状态灯）在业务文件里运行时生成
-├── Controls/                  自绘控件（CameraDisplayControl 相机窗 + OK/NG 徽标等）
+├── Controls/                  自绘控件（CameraDisplayControl 相机窗 + OK/NG 徽标 /
+│                              WindowSlotCell 窗口点位格子 / DropdownMenu 标题栏下拉菜单）
 ├── Services/                  通讯与业务编排（ProductionCoordinator / PlcService /
 │                              KeyenceIV4Camera / ImageStore / ScannerService(s) /
 │                              S7RelayService / ReportService / ConnectionMonitor）

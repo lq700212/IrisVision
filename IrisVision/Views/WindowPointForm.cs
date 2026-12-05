@@ -10,17 +10,17 @@ using IrisVision.Utils;
 
 namespace IrisVision.Views
 {
-/// <summary>
+    /// <summary>
     /// 窗口/点位与相机程序配置对话框：它同时管两个映射（V1.12.25 起同页混排）：
     ///   ① 【窗口 ↔ 相机点位】可视化格子矩阵（V2.12.1 起统一模型，V2.13 起支持手动编辑）：
     ///      每个格子=一个显示窗口，默认按"前上相机后下相机、各相机点位表顺序"铺排（点数=
     ///      各相机点位表条目和），格子下方标注"归属相机·点位号"（如上相机·点位3）；
-    ///      **V2.13 恢复手动编辑；V2.18.21 起换位改为直接拖拽**：编辑点位（从相机点位表已有点位里选）/
-    ///      鼠标按住点位胶囊拖到另一窗口即交换位置（任意两窗口，含跨相机、含空窗口；不同相机点号相同
+    ///      **V2.13 恢复手动编辑；V2.18.21 起换位改为直接拖拽；V2.18.27 起换点位只走拖拽**：
+    ///      鼠标按住点位方块拖到另一窗口即可交换位置（任意两窗口，含跨相机、含空窗口；不同相机点号相同
     ///      但点位不同，靠"归属相机·点位号"二元组区分）/ 恢复默认（重置出厂铺排 + 全部启用）——
     ///      自适应/非自适应都可用，结果存进 DisplayConfig.WindowPointMaps（按型号分表）。
-    ///      **两层视觉（V2.18.21）**：底层=固定窗口槽位（左上角"窗口 N"徽标永不交换），
-    ///      上层=可拖动的点位胶囊（"上相机·点位3"，左侧≡抓手）——序号不动、只有点位可搬。
+    ///      **两层视觉（V2.18.25 方块两行）**：底层=固定窗口槽位（左上角"窗口 N"徽标永不交换），
+    ///      下方=可拖动的点位方块（第 1 行相机名、第 2 行"P001 · 点位1"）——序号不动、只有点位可搬。
     ///   ② 【点位 → 相机程序号】每台相机各自一张表（V1.12.25 新增），**V2.8 起再按产品型号分表**：
     ///      同一台相机的程序库会随产品型号变化（如"上相机"型号 U171 用 P000~P012、Z121 用 P013~P028），
     ///      所以型号下拉【只列真实产品型号】（V2.12.x 起移除"默认（不区分型号）"项），打开时
@@ -39,26 +39,32 @@ namespace IrisVision.Views
     /// ┌───────────────────────────────────────────────────────────────────┐
     /// │ 窗口/点位与相机程序配置                                              │
     /// │ [lblHint 操作说明]                                                   │
+    /// │ 型号: [cmbModel▾]   ← 选型号即切换矩阵预览（不改主界面运营型号）      │
     /// │ ┌──────────────────────────────┐                                   │
-    /// │ │ 窗口↔点位矩阵（双层格子：固定序号徽标 + 可拖点位胶囊）             │
+    /// │ │ 窗口↔点位矩阵（序号 + 方块两行）                                   │
     /// │ │ ┌──────┬──────┬──────┬──────┐                                    │
     /// │ │ │窗口1 │窗口2 │窗口3 │窗口4 │ ← 左上角序号永不交换（槽位）        │
-    /// │ │ │≡上·点1│≡上·点2│≡上·点3│≡下·点1│ ← 胶囊可按住拖到另一格交换      │
-    /// │ │ └──────┴──────┴──────┴──────┘                                    │
-    /// │ └──────────────────────────────┘                                   │
-    /// │ ┌ [grpProgram 相机程序映射]──────────────────────────────────┐ │
-    /// │ │ 相机: [cmbCamera▾]  型号: [cmbModel▾]  查"相机+型号"切程序     │ │
-    /// │ │ ┌────────────┬──────────────┐                              │ │
-    /// │ │ │ 点位(下拉)  │ 相机程序(下拉) │ ← dgvPrograms 下拉选择        │ │
-    /// │ │ ├────────────┼──────────────┤      "新增映射"加一行          │ │
-    /// │ │ │  3         │   P2         │                              │ │
-    /// │ │ └────────────┴──────────────┘                              │ │
-    /// │ │ [btnAddProg 新增映射] [btnDelProg 删除选中行] 下区提示:点位从下拉选、  │ │
-    /// │ │   程序号=相机程序库(0~127,与窗口数无关)；型号=产品型号(U171…)  │ │
-    /// │ └───────────────────────────────────────────────────────────┘ │
-    /// │ [btnEditPoint 编辑点位][btnReset 恢复默认][btnDisable 禁用/启用]              │
+    /// │ │ │上相机│上相机│上相机│下相机│ ← 第 1 行相机名（仅显示）            │
+    /// │ │ │P000·1│P001·2│P002·3│P003·4│ ← 第 2 行程序号·点位（双击改程序）  │
+    /// │ │ └──────┴──────┴──────┴──────┘  每格右上角有禁用/启用圆钮：点击切换   │
+    /// │ └──────────────────────────────┘  （右键同效；空窗口不显示该钮）    │
+    /// │ [btnReset 恢复默认]                                                │
     /// │                                            [btnOk] [btnCancel]     │
     /// └───────────────────────────────────────────────────────────────────┘
+    ///
+    /// 【V2.18.25 融合改造（为什么删掉"相机程序映射"分组框与【编辑点位】）】
+    ///   ① 程序号是"这个点位"的属性，不是窗口的属性——格子里本来就写着"上相机·点位3"，
+    ///      把程序号放进同一格，用户不用在"格子"和"表格"之间来回对照，也不会出现
+    ///      "看着窗口 5 的图、改着表格第 3 行"的错位操作；
+    ///   ② 原表格的【新增映射】【删除选中行】语义（该点位不切程序）可以用程序号
+    ///      选择框里的"不切换"选项表达，不需要独立行级增删；
+    ///   ③ 【编辑点位】已被 V2.18.21 的拖拽完全覆盖：候选点位 = 该型号各相机点位表
+    ///      全部点位，而窗口数 ≥ 点位数 → 每个候选必然已被某窗口占用 → 选中必触发互换
+    ///      = "把点位拖到那一格松手"，是同一个操作的两套入口，留一个即可；
+    ///   ⑤ **交互口径（用户明确要求）**：单击只选中、**双击才编辑**——第 1 行相机名
+    ///      **仅显示、双击不弹窗**（V2.18.27 用户要求：换点位一律用拖拽，双击换点位
+    ///      候选恒剩自己、换不动，去掉悬停动效与双击入口）；双击第 2 行改程序号；
+    ///      拖拽时方块保持原样移动（源格保持原样）。
     ///
     /// 【为什么这么做】
     ///   - 窗口总数 = 布局窗口数（DisplayConfig.ResolveLayout.windowCount：自适应=各相机按当前型号
@@ -66,30 +72,30 @@ namespace IrisVision.Views
     ///     【空窗口】，见下方"空窗口"说明）。默认窗口=点位表条目顺序铺排；V2.13 起在保持该总数
     ///     前提下允许手动调整"哪个窗口对应哪台相机的哪个点位"（现场调整两路内容、给窗口换点位），
     ///     自适应/非自适应都可编辑——只影响矩阵行列形状，不影响点位编辑。
-    ///   - 相机程序映射是"同页混排"新增区：因为点位和相机程序是强关联的（一次到的件、谁拍、
-    ///     拍时切哪个程序），放同一对话框里一起配，避免到处找。
-    ///   - 相机下拉只影响【哪个相机的表被编辑】，不影响上面的窗口↔点位矩阵。
+    ///   - 程序号与点位同页：两者强关联（一次到的件、谁拍、拍时切哪个程序），
+    ///     放进同一格一起配，避免到处找。
     ///   【统一模型（V2.12.1）+ 独立映射（V2.13）+ 空窗口（V2.14.18）】窗口总数 = ResolveLayout
     ///     .windowCount（自适应=点位数；非自适=行列乘积、含空窗口）；窗口↔点位对应默认=相机点位表
     ///     顺序铺排（尾部多出的格子=空窗口 null 条目），手动编辑后写 DisplayConfig.WindowPointMaps
     ///     （按型号分表，见 DefaultWindowPointMap / ResolveWindowPointMap）。
-    ///     主界面切型号、或本窗体"程序映射区"型号下拉切型号时，矩阵都会跟随重建（ApplyMatrixForModel）。
-    ///     存图点位 = 相机点位号（文件名 {点位}），靠存图目录的 {相机} 层按相机隔开（见 ImageStore）。
+    ///     主界面切型号、或本窗体型号下拉切型号时，矩阵都会跟随重建（ApplyMatrixForModel）。
     ///   【空窗口（V2.14.18）】非自适下点位不够时，行列乘积多出的格子显示为"空窗口（无点位）"：
     ///     - 主界面照样建这个窗口占位（显示区被填满），只是不接图；协调器不会给空窗口发图；
-    ///     - **按住另一个窗口的点位胶囊拖到空窗口上松手**即可把点位搬进来（空窗口变成该点位的窗口、
+    ///     - **按住另一个窗口的点位方块拖到空窗口上松手**即可把点位搬进来（空窗口变成该点位的窗口、
     ///       原窗口变空，禁用状态随点位一起迁移）；
-    ///     - 【编辑点位】【禁用/启用】对空窗口不可用（无点位可编辑、无"点位坏了停用"语义），
-    ///       选中空窗口时这两个按钮自动置灰；【恢复默认】把空窗口还原为出厂铺排（尾部 null）。
-    ///   【禁用窗口/点位（V1.12.28）】右键点击格子、或选中后点"禁用/启用"按钮切换某窗口的启停：
+    ///     - 【禁用/启用】对空窗口不可用（无"点位坏了停用"语义），
+    ///       空窗口不显示右上角圆钮、右键也被拦下；【恢复默认】把空窗口还原为出厂铺排（尾部 null）。
+    ///   【禁用窗口/点位（V1.12.28；V2.18.28 换入口）】点格子**右上角的小圆钮**、或**右键点击格子**，
+    ///   切换某窗口的启停（两种入口等价；底部【禁用/启用】按钮已按用户要求删除）。
+    ///   未禁用时圆钮是红圈禁止符（点它=禁用），已禁用时是绿圈对勾（点它=启用），一眼可分：
     ///   禁用的格子显示灰底"已禁用"；生效后主界面该窗口不显示（矩阵紧凑重排）、PLC 拍照请求写到
     ///   该点位时上位机不触发相机、不显示、不存图、不计数，直接把结果写成 3（跳过）让 PLC 走下一工位。
-/// 所有改动先落在内存编辑副本上，点"确定"才写回 DisplayConfig.WindowEnabled、
+    /// 所有改动先落在内存编辑副本上，点"确定"才写回 DisplayConfig.WindowEnabled、
     ///   WindowPointMaps 与各相机 ModelStationPrograms（同一实例引用，保证设置窗体保存时拿到最新值）；
     ///   WindowStationMap 已退役不再写回（见 DisplayConfig.WindowStationMap 注释）。
     ///   【格子高亮配色（V2.14.21，V2.18.21 扩展拖拽目标蓝）】四种状态四种颜色、互不混淆：
-    ///   普通选中=浅黄（_selectedIdx，禁用/编辑按钮的定位高亮）；拖拽目标=浅蓝（_dropTarget，
-    ///   拖到哪一格、那格就亮蓝并呼吸，松手即交换）；交换完成（拖拽换位 / 编辑点位自动互换）
+    ///   普通选中=浅黄（_selectedIdx，单击选中的提示高亮，V2.18.28 起不再承担"禁用按钮定位"）；拖拽目标=浅蓝（_dropTarget，
+    ///   拖到哪一格、那格就亮蓝并呼吸，松手即交换）；交换完成（拖拽换位）
     ///   后参与互换的两扇窗=绿色（SwapDoneColor）做 1.6s 呼吸脉冲后自动熄灭（_swapFlash +
     ///   _flashTimer）；禁用格子高亮时只加同色粗边框、底色保持灰不换
     ///   （见 RefreshCells/EmphasisFor/WindowSlotCell）。
@@ -103,7 +109,7 @@ namespace IrisVision.Views
         /// <summary>
         /// 窗口↔点位独立映射的编辑副本（V2.13）：外层 Dictionary 的 key=产品型号，
         /// value=该型号下的"窗口→(相机,点位)"映射（长度=该型号窗口总数，Points[i]=窗口 i+1）。
-        /// 默认铺排=前上相机后下相机（DisplayConfig.DefaultWindowPointMap）；编辑点位/拖拽换位
+        /// 默认铺排=前上相机后下相机（DisplayConfig.DefaultWindowPointMap）；拖拽换位
         /// 只改这个副本，点确定才写回 WindowPointMaps 目标配置。
         /// </summary>
         private readonly Dictionary<string, List<WindowPointItem>> _windowPointEdits
@@ -114,7 +120,7 @@ namespace IrisVision.Views
 
         /// <summary>
         /// 交换完成后的"闪烁高亮"窗口序号集合（V2.14.21，V2.18.21 起驱动呼吸脉冲）：
-        /// 拖动换位（SwapCells）或编辑点位自动互换（EditSelectedPoint）完成后，参与互换的两扇窗
+        /// 拖拽换位（SwapCells）成功后，参与互换的两扇窗
         /// 加进本集合，用"交换完成绿"高亮并做 1.6s 呼吸脉冲，让用户一眼看到"刚换完的是哪两扇窗"；
         /// 计时结束后自动清空恢复普通底色。与 _selectedIdx（普通选中浅黄）、
         /// _dropTarget（拖拽目标蓝）互相独立，EmphasisFor 按优先级取状态。
@@ -124,8 +130,8 @@ namespace IrisVision.Views
         /// <summary>
         /// 格子动画定时器（V2.18.21 由 V2.14.21 的一次性 1.6s 定时器改造）：
         /// 80ms 一跳，负责 ① 交换完成绿的呼吸脉冲（20 跳 = 1600ms 后自动熄灭）；
-        /// ② 拖拽目标格的呼吸边框；③ 让"指针悬停 → 点位胶囊上浮"有连续动画感。
-        /// **只在有动画进行时运行**（无闪烁、无拖拽目标就 Stop），空闲零开销。
+        /// ② 拖拽目标格的呼吸边框。**只在有动画进行时运行**（无闪烁、无拖拽目标就 Stop），
+        /// 空闲零开销。V2.18.27 起不再驱动"悬停上浮"（用户要求去掉悬停动效）。
         /// </summary>
         private Timer _flashTimer;
 
@@ -138,7 +144,7 @@ namespace IrisVision.Views
         // ────────────── 拖拽换位状态（V2.18.21，取代旧"交换位置"按钮两击模式）──────────────
         // 交互：左键按住有点位的格子 → 移动超过系统拖拽阈值 → 进入拖动（点位胶囊变虚线
         // "移动中"、ghost 跟手移动）→ 移到另一格上方（目标格浅蓝呼吸）→ 松手调 SwapCells。
-        // 未超过阈值就松手 = 普通单击（选中/取消选中），保证"编辑点位/禁用启用"仍有定位目标。
+        // 未超过阈值就松手 = 普通单击（选中/取消选中）；点右上角圆钮则直接切换禁用（V2.18.28）。
 
         /// <summary>拖拽源格序号（-1=当前没有按住格子）。</summary>
         private int _dragFrom = -1;
@@ -158,25 +164,24 @@ namespace IrisVision.Views
         /// <summary>按下 Esc 取消拖动后，抑制紧随其后的那次 MouseUp（否则会被当成单击选中）。</summary>
         private bool _suppressNextClick;
 
-        /// <summary>拖动时跟随鼠标的"点位胶囊幽灵"（加到窗体顶层，位置随鼠标）。</summary>
+        /// <summary>拖动时跟随鼠标的"点位方块幽灵"（加到窗体顶层，位置随鼠标）。</summary>
         private DragGhostPanel _dragGhost;
 
         /// <summary>
         /// 拖拽"抓取偏移"（V2.18.23）：ghost 左上角相对鼠标屏幕坐标的差值，进入拖动时
         /// 由 <see cref="AnchorGhostToSource"/> 算一次、整个拖动期间保持不变。
         /// <para>有了它，MoveGhost 就能做到"鼠标移多少、幽灵移多少"——幽灵不再固定贴在
-        /// 鼠标右下角，而是从被按住的那颗点位胶囊的原位浮起，像用手指捏着胶囊拖动。</para>
-        /// </summary>
+        /// 鼠标右下角，而是从被按住的那颗点位方块的原位浮起，像用手指捏着它拖动。</para>
         private Size _dragGrabOffset;
 
         /// <summary>格子共用字体（只建一次；WindowSlotCell 按它的字体族再建自用副本）。</summary>
         private Font _cellFont;
 
-        /// <summary>格子悬停提示（"按住胶囊拖到另一格即可换位"）：ToolTip 自带延迟，不刷屏。</summary>
+        /// <summary>格子悬停提示（"按住方块拖到另一格即可换位"）：ToolTip 自带延迟，不刷屏。</summary>
         private ToolTip _cellTip;
 
         /// <summary>程序号下拉的"不切换"选项文案（V2.15.0 双语）：显示、判断三处共用同一个
-        /// 取值，确保英文模式下"No switch"既能显示、FlushProgramGrid 的字符串比对也匹配。</summary>
+        /// 取值，确保英文模式下"No switch"既能显示、字符串比对也匹配。</summary>
         private static string NoSwitch => I18n.T("不切换", "No switch");
 
         /// <summary>编辑副本（V1.12.28 窗口禁用）：与 _map 同下标表示"该窗口是否启用"，确定时整体写回。</summary>
@@ -196,10 +201,6 @@ namespace IrisVision.Views
         /// <summary>全局产品型号候选列表（构造传入，AppConfig.ProductModels，界面型号下拉候选）。</summary>
         private readonly List<string> _productModels;
 
-        /// <summary>当前程序映射区正在编辑的型号（V2.12.x 起恒为真实型号，无"默认"项；
-        /// 打开时默认=第一台相机的第一个有效型号，见 BuildProgramGrid）。</summary>
-        private string _programModel = "";
-
         private int _rows;   // 矩阵行数（与主界面一致；切型号会随点位表重算）
         private int _cols;   // 矩阵列数（切型号会随点位表重算）
 
@@ -211,7 +212,7 @@ namespace IrisVision.Views
         private readonly string _productModel;
 
         /// <summary>当前矩阵正在铺排用的产品型号（V2.12.1）：初始=构建传入当前型号，
-        /// 用户在"相机程序映射区"型号下拉切型号时矩阵跟随重建（见 ApplyMatrixForModel）。</summary>
+        /// 用户在矩阵上方的"型号"下拉切型号时矩阵跟随重建（见 ApplyMatrixForModel）。</summary>
         private string _matrixModel;
 
         /// <summary>用户手填行列（V2.12.1）：非自适下作为"排列宽度/行数"的形状基准，切型号重建沿用。</summary>
@@ -224,26 +225,16 @@ namespace IrisVision.Views
         private int _windowCount;
 
         /// <summary>格子控件矩阵（行×列），Tag 存格子序号（0 起）。V2.18.21 起为双层自绘控件
-        /// （固定序号徽标 + 可拖动点位胶囊），取代旧的单行文本 Button。</summary>
+        /// 「固定序号徽标 + 可拖动点位方块」，V2.18.25 再加一条序号徽标。</summary>
         private WindowSlotCell[,] _cells;
 
-        /// <summary>当前选中的格子序号（-1 = 未选中）；用于"禁用/启用"定位。</summary>
+        /// <summary>当前选中的格子序号（-1 = 未选中）；单击高亮提示（V2.18.28 起不再用于禁用按钮定位）。</summary>
         private int _selectedIdx = -1;
 
-        /// <summary>当前相机映射区正在编辑哪台相机（cmbCamera 下标，-1=还没选）</summary>
-        private int _programCamIdx = -1;
-
-        /// <summary>全量型号候选（_productModel ∪ _productModels，型号候选过滤的原始集合，见 BuildProgramGrid）。</summary>
+        /// <summary>全量型号候选（_productModel ∪ _productModels，型号下拉候选，见 InitModelSelector）。</summary>
         private List<string> _allModels = new List<string>();
 
-        /// <summary>全量相机下标列表（1:1 对应 _cameras，cmbCamera 的恒定候选——单向下拉里相机恒列全量）。</summary>
-        private List<int> _allCameraIdx = new List<int>();
-
-        /// <summary>cmbCamera 当前位置 → 相机下标 的映射（V2.14.x 单向联动后相机下拉恒列全量、位置=相机下标，
-        /// 但保留这张换算表更安全——未来若再加过滤不破坏 SelectedIndex 换算，见 PopulateCameraItems）。</summary>
-        private List<int> _cameraPositions = new List<int>();
-
-        /// <summary>ApplySelections 重建下拉期间置 true，抑制 SelectedIndexChanged 重入（避免重建时事件连环触发）。</summary>
+        /// <summary>初始化型号下拉期间置 true，抑制 SelectedIndexChanged 重入（避免构造期误触发矩阵重建）。</summary>
         private bool _syncing;
 
         /// <summary>
@@ -302,7 +293,7 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
             // 若目标配置里已有该型号的已编辑映射（长度=该型号窗口总数），载入继续编辑——
             // 保证"上次改过的点位/交换"下次打开还能看到、能再改。
             // 【V2.14.x 修复"取消也生效"】目标配置（WindowPointMaps）里的 Points 是持久化引用，
-            // 必须深拷贝一份当编辑副本。若直接引用它，SwapCells/EditSelectedPoint/ResetAll
+            // 必须深拷贝一份当编辑副本。若直接引用它，SwapCells/ResetAll
             // 的改动会立刻污染配置——用户点【取消】点位改动照样生效、后续设置页保存照落盘
             // （WindowEnabled/_programEdits 本来就是副本，唯独这里漏了拷贝）。
                 var defMap = DisplayConfig.DefaultWindowPointMap(_cameras, _matrixModel, _windowCount);
@@ -367,92 +358,14 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
                 _cellFont?.Dispose();
                 _cellFont = null;
             };
-            // 格子统一字体（8pt 粗体：两层结构里序号徽标 7.5pt、点位胶囊 8pt，由控件再派生）；
+            // 三处统一字号（8pt 常规：格子结构、序号徽标 7.5pt、点位方块 8pt，由控件自建副本）
             // 悬停提示统一一个 ToolTip 实例（避免每个格子建一个 ToolTip 句柄）。
             _cellFont = new Font("Microsoft YaHei", 8F, FontStyle.Bold);
             _cellTip = new ToolTip { InitialDelay = 450, ReshowDelay = 200, AutoPopDelay = 4000 };
-            // DataError 兜底：DataGridViewComboBoxCell 单元格值不在下拉候选里时（旧配置里非法点位/
-            // 程序号、切型号窗口期 _matrixModel 与 _programModel 不一致等边界），DataGridView 默认会
-            // 弹"值无效"异常对话框。ReloadProgramGrid 已把候选补齐/规范化，这里再兜底吞掉漏网的，
-            // 保证打开对话框不弹窗；该行数据仍保留，用户编辑该行自然修正。
-            dgvPrograms.DataError += (s, e) => e.ThrowException = false;
-            // 选中行醒目高亮（V2.15.x）：DataGridViewComboBoxColumn 的 ComboBox 渲染引擎会用自己的
-            // 白色背景覆盖 DefaultCellStyle.SelectionBackColor，导致选中行几乎看不出高亮。
-            // 用 CellPainting 在所有单元格绘制之前先铺一层蓝色背景，确保选中行整行醒目可见。
-            // V2.15.23 修复：移除 e.AdvancedBorderStyle == null 检查，该条件在 ComboBox 编辑状态下
-            // 为 null，导致编辑中的单元格无法绘制蓝色高亮背景。
-            dgvPrograms.CellPainting += (s, e) =>
-            {
-                if (e.RowIndex < 0) return;
-                if (e.PaintParts == DataGridViewPaintParts.None) return;
-                bool isCurrentRow = dgvPrograms.CurrentRow != null && e.RowIndex == dgvPrograms.CurrentRow.Index;
-                if (isCurrentRow && e.ColumnIndex >= 0)
-                {
-                    using (var brush = new SolidBrush(SystemColors.Highlight))
-                        e.Graphics.FillRectangle(brush, e.CellBounds);
-                    e.Paint(e.ClipBounds, DataGridViewPaintParts.ContentForeground);
-                    e.Handled = true;
-                }
-            };
-            // V2.15.x 下拉列禁手输（EditingControlShowing）：把编辑态的下拉框切成 DropDownList，
-            // 用户只能从候选里选、不能键盘敲。
-            // 【为什么必须加】DataGridViewComboBoxCell 的编辑控件默认是可输入的 ComboBox，
-            // 手敲的文本若不在候选里，提交时 DataGridView 判定"值无效"→ 单元格回退成候选第一项
-            // （程序号第一项就是"不切换"）。切成 DropDownList 后提交值恒等于候选里的某一项，
-            // 从源头上杜绝"改完的值被悄悄回退"（配合下面"候选与值全用字符串"的改动）。
-            // 注意：切 DropDownList 会清掉编辑控件的选中项，所以切完要把原来的选中项还原回去，
-            // 否则一点开下拉就是空选、看着像"程序号丢了"。
-            // V2.15.x 下拉列禁手输（EditingControlShowing）：把编辑态的下拉框切成 DropDownList，
-            // 用户只能从候选里选、不能键盘敲。
-            // 【为什么必须加】DataGridViewComboBoxCell 的编辑控件默认是可输入的 ComboBox，
-            // 手敲的文本若不在候选里，提交时 DataGridView 判定"值无效"→ 单元格回退成候选第一项
-            // （程序号第一项就是"不切换"）。切成 DropDownList 后提交值恒等于候选里的某一项，
-            // 从源头上杜绝"改完的值被悄悄回退"（配合下面"候选与值全用字符串"的改动）。
-            // 注意：切 DropDownList 会清掉编辑控件的选中项，所以切完要把原来的选中项还原回去，
-            // 否则一点开下拉就是空选、看着像"程序号丢了"。
-            dgvPrograms.EditingControlShowing += (s, e) =>
-            {
-                var combo = e.Control as ComboBox;
-                if (combo == null || combo.DropDownStyle == ComboBoxStyle.DropDownList) return;
-                object current = combo.SelectedItem;
-                combo.DropDownStyle = ComboBoxStyle.DropDownList;
-                if (current != null && combo.Items.Contains(current)) combo.SelectedItem = current;
-            };
-            // V2.15.23：ComboBox 编辑态背景色对齐选中行高亮（系统高亮蓝）。
-            // 问题：CellPainting 绘制的蓝色背景会被 ComboBox 编辑控件覆盖（ComboBox 自带白色背景），
-            // 导致"点位/程序号"列在编辑中看不到蓝色高亮。解决：CellBeginEdit 时把编辑控件的
-            // BackColor/ForeColor 设为系统高亮色，CellEndEdit 恢复默认，确保编辑态整行视觉一致。
-            dgvPrograms.CellBeginEdit += (s, e) =>
-            {
-                if (e.RowIndex < 0 || e.ColumnIndex < 0) return;
-                var dgv = s as DataGridView;
-                if (dgv == null || dgv.CurrentCell == null) return;
-                var combo = dgv.EditingControl as ComboBox;
-                if (combo != null)
-                {
-                    combo.BackColor = SystemColors.Highlight;
-                    combo.ForeColor = SystemColors.HighlightText;
-                }
-            };
-            dgvPrograms.CellEndEdit += (s, e) =>
-            {
-                if (e.RowIndex < 0 || e.ColumnIndex < 0) return;
-                var dgv = s as DataGridView;
-                if (dgv == null) return;
-                // 编辑结束后恢复 ComboBox 背景色
-                var combo = dgv.EditingControl as ComboBox;
-                if (combo != null)
-                {
-                    combo.BackColor = SystemColors.Window;
-                    combo.ForeColor = SystemColors.ControlText;
-                }
-                // 强制重绘当前行，确保 CellPainting 绘制的蓝色高亮正确显示
-                dgv.InvalidateRow(e.RowIndex);
-            };
             BuildMatrix();              // 按 _rows×_cols 动态生成窗口格子按钮
-            BuildProgramGrid();         // 初始化相机程序映射区：下拉 + 表格列
+            InitModelSelector();        // 初始化"型号"下拉（V2.18.25：取代原相机程序映射区）
             WireEvents();               // 挂按钮/格子交互
-            RefreshCells();             // 首次填充"编号 + 相机·点位"文字
+            RefreshCells();             // 首次填充"编号 + 程序号 + 相机·点位"文字
             ApplyLanguage();            // V2.15.0 国际化：按当前语言初始化文本
             ApplyTheme();               // V2.16.2 深色模式：打开瞬间按当前主题上色（模态期间主题不变，无需订阅事件）
             // V2.18.13：弹窗圆角化（本窗无自绘横幅标题栏 → 自动补一条蓝色标题栏+关闭钮）。
@@ -489,8 +402,7 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
         /// Z121=上18+下3=21 窗…，V2.15.21 上相机点位表更新后两型号窗口数一致），切型号必须重建
         /// TableLayoutPanel，否则矩阵跟不上新型号（用户实测的
         /// "切型号后矩阵不刷新"bug 的根治）。步骤：重算布局 → _map/_enabled 重新对齐（保留已有的
-        /// 禁用状态，按窗口号前缀截断）→ BuildMatrix 重建格子 → RefillStationColumn（点位列候选
-        /// 随矩阵点位更新）→ RefreshCells。
+        /// 禁用状态，按窗口号前缀截断）→ BuildMatrix 重建格子 → RefreshCells（程序号徽标随型号重查）。
         /// 行列形状：非自适沿用进入对话框时传入手填行列（_manualRows/_manualCols），自适自动算。
         /// </summary>
         private void ApplyMatrixForModel(string model)
@@ -522,20 +434,19 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
 
             _selectedIdx = -1;
             BuildMatrix();
-            RefillStationColumn();
             RefreshCells();
         }
 
         /// <summary>
         /// 动态生成窗口矩阵：与主界面 TableLayoutPanel 一样按百分比等分。
-        /// 每个格子是 <see cref="WindowSlotCell"/>（V2.18.21 双层视觉：固定序号槽位 + 可拖动点位胶囊），
+        /// 每个格子是 <see cref="WindowSlotCell"/>（V2.18.25 双层视觉：固定序号槽位 + 可拖动点位方块），
         /// Tag 存序号。只生成 _windowCount 个格子（V2.14.18：非自适 _windowCount=行×列、全生成
         /// （含空窗口占位）；自适应 _windowCount=相机点位和，布局网格 rows×cols 中尾部多出的空格子
         /// 不生成、保持空白）。
         /// <para><b>拖拽换位（V2.18.21）</b>：左键按下有点位的格子 → 移动超过系统拖拽阈值进入拖动
-        /// （点位胶囊变虚线"移动中"、ghost 跟随鼠标）→ 移到另一格上方（目标格浅蓝呼吸）→ 松手调
+        /// （ghost 跟随鼠标、源格保持原样）→ 移到另一格上方（目标格浅蓝呼吸）→ 松手调
         /// SwapCells 交换。空窗口不能拖出、但可以接（拖进去即占用）。
-        /// 未超过阈值就松手 = 普通单击（选中/取消选中），供"编辑点位/禁用启用"定位。</para>
+        /// 未超过阈值就松手 = 普通单击（选中/取消选中），供"禁用/启用"定位。</para>
         /// </summary>
         private void BuildMatrix()
         {
@@ -563,10 +474,13 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
                     Tag = cur
                 };
                 // 拖拽三事件（手工状态机，不用原生 DragDrop：矩阵内换位不需要跨进程数据交换，
-                // 原生 DragDrop 的拖影是系统图标、做不出"点位胶囊幽灵"的视觉）。
+                // 原生 DragDrop 的拖影是系统图标、做不出"点位方块幽灵"的视觉）。
                 b.MouseDown += (s, e) => OnCellMouseDown(cur, b, e);
                 b.MouseMove += (s, e) => OnCellMouseMove(cur, e);
                 b.MouseUp += (s, e) => OnCellMouseUp(cur, b, e);
+                // V2.18.25：**双击 = 编辑**（单击只选中）；V2.18.27 起只剩第 2 行（程序号·点位号）
+                // → 改程序号；落在第 1 行（相机名）不再弹窗（换点位一律拖拽）。
+                b.MouseDoubleClick += (s, e) => OnCellMouseDoubleClick(cur, b, e);
                 // 意外丢失鼠标捕获（Alt+Tab、系统弹窗、切窗口）时立即收尾，
                 // 否则 ghost 会永远挂在鼠标旁边。主动释放时 _dragging 已先置 false（见 EndDrag）。
                 b.MouseCaptureChanged += (s, e) =>
@@ -574,445 +488,246 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
                     if (_dragging && !b.Capture) EndDrag(true);
                 };
                 _cellTip?.SetToolTip(b, I18n.T(
-                    "按住点位胶囊拖到另一个窗口即可换位；单击选中，右键禁用/启用。",
-                    "Hold the point pill and drag it onto another window to swap; click to select, right-click to disable/enable."));
+                    "按住点位方块拖到另一个窗口即可换位；单击选中、双击程序号行改程序；点右上角圆钮或右键禁用/启用。",
+                    "Hold the point block and drag it onto another window to swap; click to select, double-click the program row to change the program; click the top-right round button or right-click to disable/enable."));
                 _cells[r, c] = b;
                 grid.Controls.Add(b, c, r);
             }
         }
 
-        /// <summary>
-        /// 初始化相机程序映射区（V1.12.25；V2.8 加型号维度；V2.12.x 移默认项；V2.14.x 改单向联动）：
-        ///   - 相机下拉【恒列所有相机】（不再过滤）；型号下拉【联动候选】＝当前所选相机"有点位"的
-        ///     型号（该相机没点位的型号不出现）——选择顺序固定"先选相机 → 再选型号"（单向），
-        ///     选型号不再反过去过滤/跳转相机，避免双向互相牵扯；
-        ///   - 打开时相机默认=第一台相机、型号默认=主界面当前型号
-        ///     （不在该相机候选里则用其第一个有效型号）；切型号经 onModelChanged 回调只同步设置页型号
-        ///     （延迟生效，不实时切主界面运营型号）；
-        ///   - DataGridView 两列：点位 / 相机程序号（V1.12.26 起下拉选择，不必手输）；
-        ///   - 选中某台相机 + 某型号时把该组合的编辑副本灌进表格。
-        /// 【下拉可选项·V1.12.26 澄清；V2.14.18 更新】点位列＝相机点位表里的点位号（候选来自
-        ///   `ProgramsFor(型号)`，与窗口数无关；窗口矩阵里每个窗口对一个点位或空窗口，映射表长度=窗口数）；
-        ///   程序号列＝相机侧程序库（"不切换"+0~127，程序数量和编号
-        ///   由相机实际装的程序决定、与窗口数量无关，现场动态选）。
-        /// 【型号过滤的边界】若某相机在任何型号下都没有点位（未配任何点位表），候选会回退全量——
-        ///   保证下拉永不为空、界面可用。
-        /// </summary>
-        private void BuildProgramGrid()
+        /// <summary>初始化"型号"下拉（V2.18.25，取代原相机程序映射区）：
+        /// 候选 = 全局产品型号 ∪ 当前运营型号，默认选当前矩阵型号。</summary>
+        private void InitModelSelector()
         {
-            // 全量候选（型号过滤的原始集合）：
-            //   相机 = 所有相机（_allCameraIdx，1:1 对应 _cameras，恒作相机下拉候选）；
-            //   型号 = 全局产品型号列表（AppConfig.ProductModels）+ 当前运营型号（_productModel，
-            //           即主界面标题栏 cmbModel 的选中值，来自 SettingsForm 传入。主界面候选是预置三型号，
-            //           与本窗体候选不同源，先把当前型号加进去保证能选中、能编辑到这张表，重复值去重）。
-            _allCameraIdx = new List<int>();
-            for (int i = 0; i < _cameras.Count; i++) _allCameraIdx.Add(i);
+            // 候选集合：先放主界面当前运营型号（保证它一定可选、能编辑到），再并入全局型号列表，
+            // 重复值去重（主界面候选与本窗体候选不同源，必须先合并再排序，否则当前型号可能不在列表里）。
             _allModels = new List<string>();
             if (!string.IsNullOrWhiteSpace(_productModel)) _allModels.Add(_productModel);
             foreach (var m in _productModels)
                 if (!string.IsNullOrWhiteSpace(m) && !_allModels.Contains(m)) _allModels.Add(m);
 
-            // 单向联动初始值：相机默认 = 第一台相机（_cameras[0]，现场=上相机）；型号默认 = 优先主界面
-            // 当前型号（_productModel，打开时与 MainForm 标题栏 cmbModel 对齐），若该型号不在第一台
-            // 相机的有效候选里（该相机没有它的点位），回退到该相机候选的第一个选项。之后切相机时
-            // 型号候选随相机过滤（SyncModelForCamera），切型号不再影响相机下拉——单向。
-            int initCam = _allCameraIdx.Count > 0 ? _allCameraIdx[0] : -1;
-            var initModels = ModelCandidatesFor(initCam);
-            string initModel = !string.IsNullOrWhiteSpace(_productModel) && initModels.Contains(_productModel)
-                ? _productModel                                     // 主界面当前型号可用 → 对齐主界面
-                : (initModels.Count > 0 ? initModels[0] : "");      // 否则该相机第一个有效型号
-            string modelSel = SyncModelForCamera(initCam, initModel);
-            _programCamIdx = initCam;
-            _programModel = modelSel;
-            // 填充两个下拉（此时 WireEvents 尚未挂，SelectedIndex 赋值不会触发联动回调，安全）
-            PopulateCameraItems(initCam);
-            PopulateModelItems(modelSel);
-
-            // 点位下拉候选：以【窗口映射的点位】为准（数量=窗口数；点位默认=窗口编号，改也只是互换或个别调整）。
-            // 为什么不再加"所有相机已配点位"当候选（V1.12.26 澄清）：点位数量应能被窗口数量确定，
-            // 混入异常点位会让下拉多出不存在的点位号。此处仅兜底追加"已配但窗口里没有"的存量点位
-            // （老数据），保证下拉里已配置的行仍能显示/重选，正常情况集合就等于窗口映射点位。
-            RefillStationColumn();
-
-            // 程序号下拉候选："不切换"（-1，保持相机当前程序，等价于该点位未配映射）+ 0~127。
-            // 注意：程序号数量和具体编号是【相机侧程序库】定的，与窗口数量无关——相机装了几个程序、
-            // 编号是多少（可跳过不连续），现场就在这 0~127 全集里动态选，配几行就是几个程序。
-            // 0 也是合法程序号（相机 P000），必须能选到；"不切换"解析为 -1。
-            // 【V2.15.x 候选一律用字符串，红线】候选里"一个字符串 + 一堆 int"是"改完程序号显示回退成
-            // 不切换"的根因：DataGridView 提交下拉编辑时把值转成了字符串"5"，而候选里存的是 int 5，
-            // 二者对不上 → DataGridView 判"值无效"→ 单元格回退成候选第一项（第一项恰好是"不切换"）。
-            // 候选和单元格值【全部用字符串】后，提交值 = 候选里的同一字符串，永远不会判无效。
-            colProgram.Items.Clear();
-            colProgram.Items.Add(NoSwitch);
-            for (int p = 0; p <= 127; p++) colProgram.Items.Add(NumText(p));
-
-            if (_cameras.Count > 0)
-            {
-                // 相机候选已按联动填充、_programCamIdx 已同步，此处显式灌入表格（构造时事件未挂，需手动调一次）
-                ReloadProgramGrid();
-            }
-            if (_cameras.Count == 0)
-            {
-                dgvPrograms.Enabled = false;
-                btnAddProg.Enabled = false;
-                btnDelProg.Enabled = false;
-            }
-        }
-
-        /// <summary>
-        /// 型号候选列表：= 当前相机（camIdx）"有点位"的型号
-        /// （该相机 ProgramsFor(型号).Count>0）。边界：该相机在任何型号下都没点位时回退全量型号。
-        /// 【V2.14.x 单向联动】型号候选只由"所选相机"决定；相机候选恒列所有相机（见 PopulateCameraItems），
-        /// 不再反过来由型号过滤相机。
-        /// </summary>
-        private List<string> ModelCandidatesFor(int camIdx)
-        {
-            var list = new List<string>();
-            if (camIdx >= 0 && camIdx < _cameras.Count)
-            {
-                var cam = _cameras[camIdx];
-                foreach (var m in _allModels)
-                    if (cam != null && cam.ProgramsFor(m).Count > 0) list.Add(m);
-            }
-            return list.Count > 0 ? list : new List<string>(_allModels);
-        }
-
-        /// <summary>
-        /// 单向联动收敛（V2.14.x 起替代 V2.12.x 的双向 SyncDropDowns）：只按"当前相机"过滤并收敛
-        /// 【型号】候选。用户选择顺序固定 = 先选相机 → 型号下拉只列该相机有点位的型号。具体：preferModel
-        /// （当前选中型号）若还在新相机候选里就原样保留，否则自动落到该相机第一个有效型号（不可能出现
-        /// 无效组合，如"上相机+Z121"这种该相机没有点位的型号根本不会出现在候选里）。切型号不再反过去
-        /// 过滤/跳转相机下拉——单向，避免双向过滤时"选型号把相机跳走"的困惑。
-        /// </summary>
-        private string SyncModelForCamera(int camIdx, string preferModel)
-        {
-            var models = ModelCandidatesFor(camIdx);
-            return models.Contains(preferModel) ? preferModel : (models.Count > 0 ? models[0] : "");
-        }
-
-        /// <summary>把收敛后的 (相机,型号) 落到两个下拉。_syncing 抑制事件重入（重建下拉期间
-        /// 的 SelectedIndex 变化不再触发 SelectedIndexChanged，由调用方统一 ReloadProgramGrid 与
-        /// 矩阵/上层同步）。</summary>
-        private void ApplySelections(int camIdx, string model)
-        {
+            // _syncing 抑制 SelectedIndexChanged：构造期事件还没挂（WireEvents 在后面），
+            // 但显式加锁更稳——将来若把 InitModelSelector 挪到 WireEvents 之后也不会误触发矩阵重建。
             _syncing = true;
             try
             {
-                _programCamIdx = camIdx;
-                _programModel = model;
-                PopulateCameraItems(camIdx);
-                PopulateModelItems(model);
+                cmbModel.Items.Clear();
+                foreach (var m in _allModels) cmbModel.Items.Add(m);
+                int idx = _allModels.IndexOf(_matrixModel);
+                if (idx < 0 && _allModels.Count > 0) idx = 0;
+                if (idx >= 0) cmbModel.SelectedIndex = idx;
             }
             finally { _syncing = false; }
         }
 
-        /// <summary>重建相机下拉：恒列【所有相机】（单向联动，相机候选不再被型号过滤），选中
-        /// selectedCam（相机下标）。同时维护 _cameraPositions 映射（位置→相机下标），供 SelectedIndexChanged
-        /// 换算用——当前恒为全量下标（位置=相机下标），保留映射代码以便未来再过滤时不破坏换算。
-        /// 注：cmbModel.SelectedIndexChanged 与 cmbCamera.SelectedIndexChanged 都依赖本方法重建相机下拉。</summary>
-        private void PopulateCameraItems(int selectedCam)
+        /// <summary>
+        /// 查"相机 + 当前型号 + 点位"的程序号；-1 = 未配置（运行时不切程序）。
+        /// <para>查表顺序与 ProductionCoordinator.ResolveProgramForStation 一致：型号表命中即定论
+        /// （点位不在表里也不回退默认表），型号没配表才回退 StationPrograms。</para>
+        /// <para><b>必须先读编辑副本 _programEdits 再读原配置</b>——否则刚改完的值显示不出来。</para>
+        /// </summary>
+        private int ResolveProgramNo(int cameraId, int stationNo)
         {
-            var list = new List<int>(_allCameraIdx);
-            _cameraPositions = list;
-            cmbCamera.Items.Clear();
-            foreach (int ci in list)
+            var cam = FindCameraById(cameraId);
+            if (cam == null || stationNo < 1) return -1;
+            int camIdx = _cameras.IndexOf(cam);
+
+            // ① 优先查编辑副本（本窗所有改动都在这里，见方法注释）
+            if (camIdx >= 0 && camIdx < _programEdits.Count && !string.IsNullOrWhiteSpace(_matrixModel))
             {
-                var cam = _cameras[ci];
-                // V2.13.4：无名称时优先 CameraId 真编号、其次行序，与设置页第一列一致
-                string name = string.IsNullOrWhiteSpace(cam.Name)
-                    ? (cam.CameraId > 0 ? I18n.T($"相机{cam.CameraId}", $"Cam{cam.CameraId}") : I18n.T($"相机{ci + 1}", $"Cam{ci + 1}"))
-                    : cam.Name;
-                cmbCamera.Items.Add($"{name}  {cam.IpAddress}");
+                var dict = _programEdits[camIdx];
+                if (dict.TryGetValue(_matrixModel, out var editTable) && editTable != null)
+                    return FindProgramNo(editTable, stationNo);
             }
-            int idx = list.IndexOf(selectedCam);
-            if (idx < 0 && list.Count > 0) idx = 0;
-            if (idx >= 0) cmbCamera.SelectedIndex = idx;
-        }
 
-        /// <summary>按当前相机（_programCamIdx）候选重建型号下拉（只列该相机有点位的型号，单向），
-        /// 并选中 selectedModel。型号候选是字符串（型号名本身），SelectedItem 即型号，无需额外位置映射。</summary>
-        private void PopulateModelItems(string selectedModel)
-        {
-            var list = ModelCandidatesFor(_programCamIdx);
-            cmbModel.Items.Clear();
-            foreach (var m in list) cmbModel.Items.Add(m);
-            int idx = list.IndexOf(selectedModel);
-            if (idx < 0 && list.Count > 0) idx = 0;
-            if (idx >= 0) cmbModel.SelectedIndex = idx;
-        }
-
-        /// <summary>重建"点位列"下拉候选（V2.12.1）：点位由【相机点位表】唯一决定，候选 = 当前矩阵型号
-        /// （_matrixModel）下各相机点位表里的点位号 ∪ 历史 _map 兜底（老配置），保证下拉里已配行仍能
-        /// 重选。构造与 ApplyMatrixForModel（切型号）都会调用——型号变了点位集合跟着变。</summary>
-        private void RefillStationColumn()
-        {
-            var set = new SortedSet<int>();
-            foreach (var cam in _cameras)
+            // ② 副本里没有该型号表（理论上不会发生）→ 回退原配置，顺序同运行时
+            if (!string.IsNullOrWhiteSpace(_matrixModel) && cam.ModelStationPrograms != null)
             {
-                if (cam == null) continue;
-                foreach (var it in cam.ProgramsFor(_matrixModel))
-                    if (it != null && it.StationNo >= 1) set.Add(it.StationNo);
+                foreach (var m in cam.ModelStationPrograms)
+                {
+                    if (m != null && m.Programs != null
+                        && string.Equals(m.ModelName, _matrixModel, StringComparison.OrdinalIgnoreCase))
+                        return FindProgramNo(m.Programs, stationNo);
+                }
             }
-            foreach (var s in _map) if (s >= 1) set.Add(s);   // 历史兼容兜底（V2.12.1 起 _map 已退役）
-            // 候选一律字符串（同 BuildProgramGrid 的红线注释：int 候选会让编辑后的值判为无效并回退）
-            colStation.Items.Clear();
-            foreach (var s in set) colStation.Items.Add(NumText(s));
-            // 【V2.15.x 重建候选必须保号】Items 一清空，表格里"不在新候选里"的行会被 DataGridView
-            // 判无效并回退成候选第一项（点位列第一项=最小点位号）——切型号时用户配好的点位会被悄悄
-            // 改成别的号、点确定还会写进配置。这里把表格现有值补回候选，保证任何值都能原样显示。
-            EnsureGridValuesInCandidates();
+            return FindProgramNo(cam.StationPrograms, stationNo);
         }
 
-        /// <summary>int → 下拉候选文本（固定用不变文化，避免某些数字格式被加千分位/本地化）。</summary>
-        private static string NumText(int n)
+        /// <summary>在"点位→程序号"表里查点位：命中且 0~127 返回，否则 -1（不切换）。</summary>
+        private static int FindProgramNo(List<StationProgramItem> table, int stationNo)
         {
-            return n.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            if (table == null) return -1;
+            foreach (var item in table)
+            {
+                if (item != null && item.StationNo == stationNo
+                    && item.ProgramNo >= 0 && item.ProgramNo <= 127)
+                    return item.ProgramNo;
+            }
+            return -1;
         }
 
         /// <summary>
-        /// 把表格里现有的单元格值补进对应列的下拉候选（V2.15.x）。
-        /// 【为什么需要】DataGridViewComboBoxCell 规定"单元格值必须能在候选里找到"，找不到就判
-        /// "值无效"并把单元格回退成候选第一项（详见 BuildProgramGrid 里的红线注释）。而本窗体有两个
-        /// 地方会整表重建候选：RefillStationColumn（切型号/建窗体）与列候选补值。重建后表格里那些
-        /// "新候选没有"的历史值（老配置留下来的点位、手改 appconfig 的越界程序号）就会被悄悄改掉。
-        /// 补一项候选没有任何副作用（下拉多一个可选项而已），却能保住用户配的值不被篡改。
+        /// 把"某相机 + 当前型号 + 某点位"的程序号写进编辑副本。
+        /// <para>programNo = -1 → 从型号表删掉该行（等价旧表格【删除选中行】），运行时查不到就不发 PW。</para>
+        /// <para>只写型号表：界面按 _matrixModel 查，改动必须落在同一张表才读得回；
+        /// 默认表 StationPrograms 仅作运行时回退，界面不编辑。</para>
         /// </summary>
-        private void EnsureGridValuesInCandidates()
+        private void SetProgramNo(int cameraId, int stationNo, int programNo)
         {
-            foreach (DataGridViewRow row in dgvPrograms.Rows)
-            {
-                if (row == null || row.IsNewRow) continue;
-                if (row.Cells.Count > 0) EnsureCandidate(colStation, row.Cells[0].Value);
-                if (row.Cells.Count > 1) EnsureCandidate(colProgram, row.Cells[1].Value);
-            }
-        }
+            var cam = FindCameraById(cameraId);
+            if (cam == null || stationNo < 1) return;
+            int camIdx = _cameras.IndexOf(cam);
+            if (camIdx < 0 || camIdx >= _programEdits.Count) return;
 
-        /// <summary>把某个值补进 col 的候选（已存在则不动；按字符串比较，兼容候选里残留的非字符串项）。</summary>
-        private static void EnsureCandidate(DataGridViewComboBoxColumn col, object value)
-        {
-            if (col == null || value == null) return;
-            string text = Convert.ToString(value);
-            if (text.Length == 0) return;
-            foreach (object item in col.Items)
-            {
-                if (string.Equals(Convert.ToString(item), text, StringComparison.OrdinalIgnoreCase))
-                    return;                       // 候选里已有（只比较文本，避免同文本不同类型重复添加）
-            }
-            col.Items.Add(text);
-        }
-
-        /// <summary>当前"相机+型号"组合的编辑槽位表；型号槽不存在时自动建空表（首次切过去即可编辑）。</summary>
-        private List<StationProgramItem> _slot()
-        {
-            var dict = _programEdits[_programCamIdx];
-            if (!dict.TryGetValue(_programModel, out var list))
+            // 取（或建）该相机在当前型号下的编辑副本表。_slot 已删，这里直接按 camIdx 取。
+            var dict = _programEdits[camIdx];
+            if (!dict.TryGetValue(_matrixModel, out var list) || list == null)
             {
                 list = new List<StationProgramItem>();
-                dict[_programModel] = list;   // 记住：点确定时要把这个型号的表写回配置
+                dict[_matrixModel] = list;   // 记住：点确定时要把这个型号的表写回配置
             }
-            return list;
-        }
 
-        /// <summary>复制一张"点位→程序号"表（编辑副本用，避免直接改到配置对象）。</summary>
-        private static List<StationProgramItem> CloneTable(List<StationProgramItem> src)
-        {
-            var copy = new List<StationProgramItem>();
-            if (src != null)
-            {
-                foreach (var x in src)
-                    if (x != null)
-                        copy.Add(new StationProgramItem { StationNo = x.StationNo, ProgramNo = x.ProgramNo });
-            }
-            return copy;
-        }
-
-        /// <summary>
-        /// 深拷贝一份"窗口↔(相机,点位)映射"表（V2.14.x 新增，编辑副本用）。
-        /// 【为什么必须深拷贝】DisplayConfig.WindowPointMaps（目标配置）里的 Points 是持久化引用，
-        /// 交换/编辑/恢复默认直接改它会让【取消】也生效（见构造函数注释）；克隆出一份独立列表后，
-        /// 所有编辑只落在这份副本上，点【确定】（OnOk 把副本整体赋回目标）才生效。
-        /// 【空窗口（V2.14.18）】null 条目（空窗口）必须【原样保留】——不能丢弃，否则副本长度
-        /// 变短、与窗口总数不一致，点确定写回后 ResolveWindowPointMap 因长度不匹配回退默认铺排。
-        /// </summary>
-        private static List<WindowPointItem> ClonePoints(List<WindowPointItem> src)
-        {
-            var copy = new List<WindowPointItem>();
-            if (src != null)
-            {
-                foreach (var p in src)
-                    copy.Add(p == null ? null
-                        : new WindowPointItem { CameraId = p.CameraId, StationNo = p.StationNo });
-            }
-            return copy;
-        }
-
-        /// <summary>重新把当前"相机+型号"组合的编辑副本灌入表格（切换相机/型号/增删行后调用）。
-        /// 下拉列填值：点位/程序号都放【文本】（NumText），程序号 -1 或超界用"不切换"文案。
-        /// 【DataError 防控】DataGridViewComboBoxCell 的单元格值【必须在下拉候选里】，否则渲染时抛
-        /// "值无效"的 ArgumentException（现场实测报错）。防三件事：
-        ///   ① 程序号 >127（非法，配置越界）统一按"不切换"显示（V2.15.x：同时补进候选，
-        ///      保证这个值显示得出来，用户下次能重新选回合法值）；
-        ///   ② 点位列值可能来自"该相机某型号编辑副本"，而候选按矩阵型号（_matrixModel）生成——
-        ///      打开时 _matrixModel 与程序映射区型号 _programModel 可能不一致（主界面当前型号不在
-        ///      第一台相机候选时），点位超出候选。这里逐行把实际点位/程序号**动态补进下拉候选**，
-        ///      保证任何值都能显示（下拉多一项无副作用，重选仍可编辑）；
-        ///   ③ 仍有漏网的（用户手改配置/边界值）由 dgvPrograms.DataError 兜底吞掉（见构造）。
-        /// 【V2.15.x 单元格值一律字符串】与下拉候选保持同类型（见 BuildProgramGrid 红线注释）：
-        /// 值类型与候选类型不一致 = DataGridView 判"值无效" → 单元格回退成候选第一项。所以点位/程序号
-        /// 都放 NumText 字符串（程序号"不切换"本来就是字符串），读取侧 FlushProgramGrid 用 Convert
-        /// .ToString + TryParse 反解，字符串/数字两种值都能吃。</summary>
-        private void ReloadProgramGrid()
-        {
-            if (_programCamIdx < 0 || _programCamIdx >= _programEdits.Count) return;
-            dgvPrograms.Rows.Clear();
-            foreach (var item in _slot())
-            {
-                // 程序号：<0（不切换）或 >127（越界）→ "不切换"；其余 0~127 合法放数字文本。
-                string prog = (item.ProgramNo < 0 || item.ProgramNo > 127) ? NoSwitch : NumText(item.ProgramNo);
-                string station = NumText(item.StationNo);
-
-                // 候选补齐：复制表里有点位/程序号、但当前候选没有 → 动态加入，保证值恒在候选里
-                // （见方法注释②③；EnsureCandidate 内部按文本比较，重复项不会加两遍）。
-                if (item.StationNo >= 1) EnsureCandidate(colStation, station);
-                EnsureCandidate(colProgram, prog);
-
-                dgvPrograms.Rows.Add(station, prog);
-            }
-        }
-
-        /// <summary>取下拉单元格的文本（null → 空串）：V2.15.x 起值是字符串，老配置残留的 int 也能吃。</summary>
-        private static string CellText(DataGridViewCell cell)
-        {
-            return cell.Value == null ? "" : Convert.ToString(cell.Value).Trim();
-        }
-
-        /// <summary>把表格当前内容回存到正在编辑的"相机+型号"编辑副本（切换相机/型号/确定前调用）。
-        /// 下拉列取值：V2.15.x 起点位/程序号都是文本（"3"/"5"/"不切换"），反解统一用 TryParse。
-        /// 点位非法→跳过该行（该相机不拍这个点位）；程序号选"不切换"/空/非法→-1（不切换）。</summary>
-        private void FlushProgramGrid()
-        {
-            if (_programCamIdx < 0 || _programCamIdx >= _programEdits.Count) return;
-            var list = _slot();
-            list.Clear();
-            foreach (DataGridViewRow row in dgvPrograms.Rows)
-            {
-                // 点位列：V2.15.x 起值是数字文本（老配置残留 int 也能吃）；未选（null/空）/非法
-                // → 跳过该行（该相机不拍这个点位）
-                int station;
-                string stText = CellText(row.Cells[0]);
-                if (!int.TryParse(stText, out station) || station < 1 || station > 9999)
-                    continue;
-                // 程序号列：只有 0~127 才是合法程序号，"不切换"/空/非法/越界一律算 -1（不切换）。
-                // ⚠️ 不能写成 `else if (int.TryParse(text, out program) && (越界)) program = -1;`——
-                // TryParse 失败时会把 out 参数置 0，等于把"非法值"悄悄变成程序号 0（相机 P000），
-                // 与"不切换"（保持相机当前程序）语义完全不同，现场会表现为乱切程序。
-                int program = -1;
-                string progText = CellText(row.Cells[1]);
-                if (progText.Length > 0 && !NoSwitch.Equals(progText, StringComparison.OrdinalIgnoreCase))
-                {
-                    int parsed;
-                    if (int.TryParse(progText, out parsed) && parsed >= 0 && parsed <= 127) program = parsed;
-                }
-                list.Add(new StationProgramItem { StationNo = station, ProgramNo = program });
-            }
-            // 去重：同一台相机不允许同点位重复（后者覆盖前者，避免映射表里乱）
-            var dedup = new Dictionary<int, int>();
-            foreach (var item in list) dedup[item.StationNo] = item.ProgramNo;
-            list.Clear();
-            foreach (var kv in dedup) list.Add(new StationProgramItem { StationNo = kv.Key, ProgramNo = kv.Value });
+            // 先移除该点位的既有行（配没配过都移除），再按新值决定是否加回去——
+            // 这样"改成别的程序号"和"改成不切换"走同一条路径，不会留下重复行。
+            list.RemoveAll(x => x == null || x.StationNo == stationNo);
+            if (programNo >= 0 && programNo <= 127)
+                list.Add(new StationProgramItem { StationNo = stationNo, ProgramNo = programNo });
             list.Sort((a, b) => a.StationNo.CompareTo(b.StationNo));
         }
 
         /// <summary>
-        /// 挂底部按钮 + 相机映射区事件。窗口↔点位区：
-        /// 编辑点位 / 恢复默认 / 确定（换位改为直接拖拽，不再有"交换位置"按钮，V2.18.21）；
-        /// 相机映射区：切换相机、新增/删除映射行。
+        /// 弹"选程序号"框（双击第 2 行程序号·点位号触发）。
+        /// <para>候选 = 【不切换】（-1）+ 0~127（相机程序库全集，编号可不连续，与窗口数无关）。</para>
+        /// <para>为什么用弹窗：格子仅约 94px 宽，塞不下 129 项下拉；弹窗还能显示
+        /// "窗口 N / 相机 / 点位 / 型号"，避免改错对象（旧表格最易犯的错）。</para>
+        /// </summary>
+        private void EditProgramForWindow(int idx)
+        {
+            var map = _windowEditMap();
+            if (idx < 0 || idx >= map.Count) return;
+            var item = map[idx];
+            if (item == null) return;                 // 空窗口没有点位 → 自然没有程序号
+
+            var cam = FindCameraById(item.CameraId);
+            string camName = (cam == null || string.IsNullOrWhiteSpace(cam.Name))
+                ? I18n.T($"相机{item.CameraId}", $"Cam{item.CameraId}")
+                : cam.Name.Trim();
+            int cur = ResolveProgramNo(item.CameraId, item.StationNo);
+
+            int sel = -1;
+            using (var f = new Form
+            {
+                Text = I18n.T("相机程序号 - 窗口" + (idx + 1), "Camera Program - Window " + (idx + 1)),
+                FormBorderStyle = FormBorderStyle.FixedDialog,
+                MaximizeBox = false,
+                MinimizeBox = false,
+                StartPosition = FormStartPosition.CenterParent,
+                ClientSize = new Size(360, 132)
+            })
+            {
+                var lbl = new Label
+                {
+                    // 把"改的是谁"写清楚：窗口号 + 相机 + 点位 + 型号，四要素缺一都可能改错。
+                    Text = I18n.T(
+                        $"窗口 {idx + 1}：{camName}·点位{item.StationNo}（型号 {_matrixModel}）\r\n请选择该点位要切到的相机程序号：",
+                        $"Window {idx + 1}: {camName}·Point {item.StationNo} (model {_matrixModel})\r\nPick the camera program this point switches to:"),
+                    Location = new Point(12, 10),
+                    Size = new Size(336, 44),
+                    AutoSize = false
+                };
+                // V2.18.16：临时弹窗也不留直角——下拉走库内自绘圆角框、按钮走自绘圆角按钮。
+                var cmb = new Kaleidoscope.UI.WinForms.KxPillComboBox
+                {
+                    DropDownStyle = ComboBoxStyle.DropDownList,
+                    Location = new Point(12, 58),
+                    Width = 336,
+                    Height = 30   // 同前：只给 Width 会让圆角变成扁椭圆
+                };
+                cmb.Items.Add(NoSwitch);
+                for (int p = 0; p <= 127; p++)
+                    cmb.Items.Add(p.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                // 默认选中当前值：cur<0（未配置）落到"不切换"（索引 0）；否则程序号 N 在索引 N+1。
+                cmb.SelectedIndex = cur < 0 ? 0 : cur + 1;
+
+                var ok = new Kaleidoscope.UI.WinForms.KxPillButton
+                {
+                    Text = I18n.T("确定", "OK"),
+                    DialogResult = DialogResult.OK,
+                    Location = new Point(266, 94),
+                    Width = 82,
+                    Height = 26,
+                    Accent = AppTheme.PrimaryBlue,
+                    ForeColor = Color.White
+                };
+                var cancel = new Kaleidoscope.UI.WinForms.KxPillButton
+                {
+                    Text = I18n.T("取消", "Cancel"),
+                    DialogResult = DialogResult.Cancel,
+                    Location = new Point(178, 94),
+                    Width = 82,
+                    Height = 26,
+                    Accent = AppTheme.SecondaryButtonBackground,
+                    ForeColor = AppTheme.TextPrimary,
+                    BorderColor = AppTheme.Border,
+                    BorderWidth = 1
+                };
+                f.Controls.Add(lbl); f.Controls.Add(cmb); f.Controls.Add(ok); f.Controls.Add(cancel);
+                f.AcceptButton = ok; f.CancelButton = cancel;
+                if (f.ShowDialog(this) == DialogResult.OK && cmb.SelectedIndex >= 0)
+                    sel = cmb.SelectedIndex;
+            }
+            if (sel < 0) return;                      // 用户取消
+
+            int chosen = sel == 0 ? -1 : sel - 1;     // 索引 0="不切换"(-1)，索引 N+1=程序号 N
+            if (chosen == cur) return;                // 没改动，不记日志也不重绘
+            SetProgramNo(item.CameraId, item.StationNo, chosen);
+            LogHelper.Info(chosen < 0
+                ? $"窗口 {idx + 1}（{camName}·点位{item.StationNo}，型号 {_matrixModel}）程序号改为【不切换】（点确定后生效）"
+                : $"窗口 {idx + 1}（{camName}·点位{item.StationNo}，型号 {_matrixModel}）程序号改为 P{chosen:D3}（点确定后生效）");
+            RefreshCells();
+        }
+
+
+
+        /// <summary>
+        /// 挂按钮/格子/型号下拉的事件（V2.18.25 简化：原相机程序映射区的相机下拉、
+        /// 新增映射/删除选中行两按钮已随表格删除，这里只留型号下拉 + 底部按钮）。
+        /// V2.18.28：底部【禁用/启用】按钮删除（禁用入口移到每格右上角圆钮 + 右键），
+        /// 故这里不再挂 btnDisable。
         /// （取消按钮的 DialogResult 已在设计器里设好，无需挂线。）
         /// </summary>
         private void WireEvents()
         {
-            // V2.13 恢复窗口↔点位手动编辑（自适应/非自适应均可用）：编辑点位/恢复默认；
-            // V2.18.21 换位改为拖拽（见 OnCellMouseDown/Move/Up），删除"交换位置"按钮。
-            btnEditPoint.Click += (s, e) => EditSelectedPoint();
+            // V2.13 恢复窗口↔点位手动编辑（自适应/非自适应均可用）：恢复默认；
+            // V2.18.21 换位改为拖拽（见 OnCellMouseDown/Move/Up），删除"交换位置"按钮；
+            // V2.18.25 删除【编辑点位】——候选点位必然已被某窗口占用，选中即互换 = 拖到那格松手，
+            //           属于同一个操作的两套入口，只保留拖拽。
             btnReset.Click += (s, e) => ResetAll();
-            btnDisable.Click += (s, e) => ToggleSelectedDisabled();
             btnOk.Click += (s, e) => OnOk();
             // V2.15.6：lblHint 提示文案一变化就按语言重算高度（V2.18.21 起中英文统一按实测高度、下限 42px）；
             // 挂这里确保任何文案切换（默认提示/拖拽中/互换完成）都自动生效、不会截断。
             lblHint.TextChanged += (s, e) => ApplyHintHeightForLanguage();
             lblHint.Text = HintDefaultText();
 
-            cmbCamera.SelectedIndexChanged += (s, e) =>
-            {
-                // 重建下拉期间（_syncing）触发的 SelectedIndex 变化一律忽略，由 ApplySelections
-                // 统一刷新表格，避免重建时事件连环触发。
-                if (_syncing) return;
-                // 切换相机：先把"旧相机+当前型号"的表格内容留存在副本里，再切到新相机的映射。
-                // 相机下拉恒列全量相机，位置 = 相机下标（仍经 _cameraPositions 换算，见 PopulateCameraItems）。
-                FlushProgramGrid();
-                _programCamIdx = (cmbCamera.SelectedIndex >= 0 && cmbCamera.SelectedIndex < _cameraPositions.Count)
-                    ? _cameraPositions[cmbCamera.SelectedIndex] : -1;
-                // 单向联动：只按所选相机收敛"型号"候选（该相机没点位的型号不出现）；型号不再反过来
-                // 过滤相机下拉。切到一台新相机时，若原型号不在它的候选里会自动落到第一个有效型号。
-                string oldModel = _programModel;
-                string newModel = SyncModelForCamera(_programCamIdx, oldModel);
-                ApplySelections(_programCamIdx, newModel);
-                ReloadProgramGrid();
-                // 型号因切相机被自动换成该相机的第一个有效型号时，矩阵必须跟随新型号重建、并通知上层
-                // 同步型号（与 cmbModel.SelectedIndexChanged 里的矩阵重建/上层通知语义一致）。
-                if (newModel != oldModel)
-                {
-                    string matrixModel = string.IsNullOrEmpty(newModel) ? _productModel : newModel;
-                    if (matrixModel != _matrixModel)
-                        ApplyMatrixForModel(matrixModel);
-                    if (!string.IsNullOrWhiteSpace(newModel))
-                        _onModelChanged?.Invoke(newModel);
-                }
-            };
+            // 型号下拉（V2.18.25）：切型号 = 换一整张窗口矩阵（行列/点位归属/程序号全按新型号点位表），
+            // 并通知上层同步设置页型号（延迟生效，不实时切主界面运营型号，见 _onModelChanged 注释）。
             cmbModel.SelectedIndexChanged += (s, e) =>
             {
                 if (_syncing) return;
-                // 切换型号：先把"当前相机+旧型号"的表格内容留存在副本里，再切到新型号映射。
-                // 候选已按当前相机过滤（只列该相机有点位的型号），SelectedItem 即型号名，无需位置映射。
-                // 单向联动：切型号只影响型号自身（矩阵/上层同步），相机下拉不再跟随改变。
-                FlushProgramGrid();
                 string model = cmbModel.SelectedItem?.ToString() ?? "";
-                ApplySelections(_programCamIdx, model);
-                ReloadProgramGrid();
-                // V2.12.1：型号决定窗口矩阵（总数/行列/相机标注点位都按型号点位表），程序映射区
-                // 切型号时矩阵必须跟随重建——否则矩阵还停留在旧型号布局（用户实测 bug）。
-                string matrixModel = string.IsNullOrEmpty(model) ? _productModel : model;
-                if (matrixModel != _matrixModel)
-                    ApplyMatrixForModel(matrixModel);
-                // V2.12.x：型号最终落定后通知上层（SettingsForm/MainForm）同步主界面标题栏 cmbModel
-                // ——配置对话框里选什么型号，主界面就切过去运营，两个 cmbModel 始终对齐。
-                if (!string.IsNullOrWhiteSpace(model))
-                    _onModelChanged?.Invoke(model);
-            };
-            btnAddProg.Click += (s, e) =>
-            {
-                FlushProgramGrid();                       // 确保已有行先落副本（否则立刻被清）
-                int idx = dgvPrograms.Rows.Add(null, null); // 新增一行空映射，两列都是下拉，等用户选点位/程序号
-                dgvPrograms.CurrentCell = dgvPrograms.Rows[idx].Cells[0];
-                dgvPrograms.BeginEdit(true);
-            };
-            btnDelProg.Click += (s, e) =>
-            {
-                if (dgvPrograms.CurrentRow == null)
-                {
-                    MessageBox.Show(I18n.T("请先单击选中要删除的映射行。", "Click to select the mapping row to delete first."),
-                        I18n.T("提示", "Notice"),
-                        MessageBoxButtons.OK, MessageBoxIcon.Information);
-                    return;
-                }
-                dgvPrograms.Rows.Remove(dgvPrograms.CurrentRow);
+                if (string.IsNullOrWhiteSpace(model)) return;
+                // 型号决定窗口矩阵：必须重建，否则矩阵还停留在旧型号布局（V2.12.1 用户实测 bug）。
+                if (model != _matrixModel) ApplyMatrixForModel(model);
+                // 通知上层（SettingsForm）同步"设置页型号"，点保存后主界面才真正切过去运营。
+                _onModelChanged?.Invoke(model);
             };
         }
 
+
         /// <summary>
-        /// 格子单击：选中/取消选中（供"禁用/启用""编辑点位"按钮定位高亮）。
-        /// <para><b>V2.18.21 起不再有"交换模式"</b>：换位改为直接按住点位胶囊拖拽
-        /// （见 OnCellMouseDown/Move/Up 与 SwapCells）。单击只负责选中，右键仍走禁用/启用。</para>
+        /// 格子单击：选中/取消选中（V2.18.28 起底部【禁用/启用】按钮已删，选中只剩"高亮提示"语义）。
+        /// <para><b>V2.18.21 起不再有"交换模式"</b>：换位改为直接按住点位方块拖拽
+        /// （见 OnCellMouseDown/Move/Up 与 SwapCells）。单击只负责选中，右键/右上角圆钮切换禁用。</para>
         /// </summary>
         private void OnCellClick(int idx)
         {
@@ -1024,26 +739,24 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
         /// <summary>
         /// V2.15.6：按语言调整 lblHint 高度与下方控件布局（中文保持设计器原样）。
         /// 背景：lblHint 设计器固定 42px（约 2 行），中文提示两行恰好放下；但英文提示文本很长
-        /// （默认提示含 10 段、720px 宽下渲染约 14 行、实测需约 230px），42px 下只显示 2 行多被截断。
-        /// 做法：英文时用 TextRenderer.MeasureText 按当前文案实测完整高度（WordBreak 自动换行）设给
-        /// lblHint.Height，并让 pnlMatrix / grpProgram / 底部按钮行全部下移相同偏移、窗体加高，保证
-        /// 各部分互不重叠、文本完整可见。切换语言或提示文案变化时经 lblHint.TextChanged 自动调用
-        /// （见 WireEvents）。
+        /// （720px 宽下渲染约 10 行），42px 下只显示 2 行多被截断。
+        /// 做法：按当前文案实测完整高度（WordBreak 自动换行）设给 lblHint.Height，
+        /// 并让型号行 / 矩阵 / 底部按钮行全部下移相同偏移、窗体加高，保证各部分互不重叠。
+        /// 切换语言或提示文案变化时经 lblHint.TextChanged 自动调用（见 WireEvents）。
         /// 注意：lblHint 是 AutoSize=false 的固定高度 Label，文本变化不会自动撑高，必须显式设 Height。
         /// 【V2.18.21】中英文统一走"实测高度"：不再假定中文恒两行——高 DPI / 长文案下中文同样会溢出，
         /// 统一按实际渲染高度布局（下限 42px），彻底消灭"文字被截断/压到矩阵底下"这一类问题。
+        /// 【V2.18.25】布局基准全部重算（删掉程序映射分组框后窗体变矮）：
+        /// 设计器新值 = lblHint 14 / 型号行 64 / 矩阵 100 / 按钮 406~408 / 客户区高 454，
+        /// MakeRoomForAutoHeader 已统一 +32，故基准 = 上述值 + 32。
         /// </summary>
         private void ApplyHintHeightForLanguage()
         {
-            // 设计器原布局常量（中文默认值）：
-            // V2.18.21：MakeRoomForAutoHeader 已把全部 Dock=None 控件 +32、客户区 +32
-            // （给自动标题栏腾位），故这里的基准 = 设计器值 + 32。
             const int zhHintH = 42;       // lblHint 高度下限（设计器原值）
-            const int zhMatrixTop = 96;   // pnlMatrix 顶部（设计器 64 + 32）
-            const int zhGrpTop = 400;     // grpProgram 顶部（设计器 368 + 32）
-            const int zhBtnTop = 646;     // 底部按钮行 y（设计器 614 + 32）
-            const int zhClientH = 696;    // 窗体客户区高度（设计器 664 + 32）
-            const int zhDisableW = 100;   // btnDisable 宽度（中文设计器原值）
+            const int zhModelTop = 96;    // 型号行顶部（设计器 64 + 32）
+            const int zhMatrixTop = 132;  // pnlMatrix 顶部（设计器 100 + 32）
+            const int zhBtnTop = 438;     // 底部按钮行 y（设计器 406 + 32）
+            const int zhClientH = 486;    // 窗体客户区高度（设计器 454 + 32）
 
             // 实测当前文案完整高度（WordBreak 按标签宽度自动换行，与 Label 实际渲染同口径）。
             var size = TextRenderer.MeasureText(lblHint.Text, lblHint.Font,
@@ -1052,29 +765,13 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
             int hintH = Math.Max(zhHintH, size.Height + 4);
             int shift = hintH - zhHintH;   // 全部下方控件统一下移偏移
             lblHint.Height = hintH;
+            lblModel.Top = zhModelTop + shift;
+            cmbModel.Top = zhModelTop + shift;
             pnlMatrix.Top = zhMatrixTop + shift;
-            grpProgram.Top = zhGrpTop + shift;
-            btnEditPoint.Top = zhBtnTop + shift;
             btnReset.Top = zhBtnTop + shift;
-            btnDisable.Top = zhBtnTop + shift;
             btnOk.Top = zhBtnTop + shift;
             btnCancel.Top = zhBtnTop + shift;
             ClientSize = new Size(ClientSize.Width, zhClientH + shift);
-
-            if (I18n.Language == "en-US")
-            {
-                // V2.15.9：btnDisable 英文文本 "Disable/Enable" 比中文"禁用/启用"宽，原 100px
-                // 放不下会截断/换行——英文界面按文本实测宽度 + 左右 padding 撑开按钮宽度（上限 185，
-                // 右缘 535 不越过右侧 btnOk 左缘 540，150% DPI 下文本实测 ≈178px 也能完整放下）；
-                // 中文界面保持原 100px。注意必须在 ApplyLanguage 设置完英文文本后调用
-                // （见 ApplyLanguage 末尾），否则测到的还是中文"禁用/启用"宽度。
-                var dw = TextRenderer.MeasureText(btnDisable.Text, btnDisable.Font).Width + 24;
-                btnDisable.Width = Math.Max(zhDisableW, Math.Min(dw, 185));
-            }
-            else
-            {
-                btnDisable.Width = zhDisableW;
-            }
 
             // 常驻标签只显示两行核心操作；完整规则挂悬停 ToolTip（V2.18.21）。
             // 语言切换会改 HintDefaultText/HintDetailText，这里统一刷新，避免 ToolTip 停在旧语言。
@@ -1084,63 +781,55 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
         private string HintDefaultText()
         {
             return I18n.T(
-            "每格 = 一个显示窗口：左上角【窗口编号】固定不动，中央胶囊是【归属相机·点位号】。\r\n" +
-            "【按住胶囊拖到另一格松手】即交换（可跨相机、可拖进空窗口）；单击选中、右键禁用、下方配程序映射。",
-            "Each cell = one display window: the top-left badge is the fixed window number; the pill shows camera·point.\r\n" +
-            "Hold the pill and drop it on another cell to swap (cross-camera / empty windows OK). Click = select, right-click = disable.");
+            "每格 = 一个窗口：左上角编号固定、右上角圆钮切换禁用；方块第 1 行相机名、第 2 行程序号·点位号。\r\n" +
+            "按住方块拖到另一格即交换；单击选中、双击第 2 行改程序号；右键也可禁用。",
+            "Each cell = one window: the top-left number is fixed, the top-right round button toggles disable; the block shows camera on row 1 and program · point on row 2.\r\n" +
+            "Drag the block onto another cell to swap; click to select, double-click row 2 to change the program; right-click also toggles disable.");
         }
 
         /// <summary>
-        /// 详细操作说明（V2.18.21）：常驻标签只放两行核心操作（简洁易学），
-        /// 完整规则（空窗口 / 编辑点位自动互换 / 恢复默认 / 程序映射）放 lblHint 的悬停 ToolTip。
+        /// 详细操作说明（V2.18.21 引入；V2.18.25 随"方块两行 + 双击编辑"重写；
+        /// V2.18.27 去掉第 1 行改点位与悬停动效；V2.18.28 补右上角禁用圆钮、删底部按钮）：
+        /// 常驻标签只放两行核心操作（简洁易学），完整规则放 lblHint 的悬停 ToolTip。
         /// 后续改交互只改这里，标签保持精简。
         /// </summary>
         private string HintDetailText()
         {
             return I18n.T(
-            "每个格子 = 主界面一个显示窗口。左上角是【窗口编号】（固定槽位，永不交换）；中央胶囊是【归属相机·相机点位号】。\r\n" +
-            "【按住点位胶囊拖到另一个窗口上松手】即可交换点位：拖到哪一格、哪一格就亮蓝并呼吸，松手即互换（可跨相机）。\r\n" +
-            "【空窗口（无点位）】= 非自适下点位不够、行列乘积多出的占位格：把任意点位拖进去即可占用；\r\n" +
-            "空窗口不支持【编辑点位】【禁用/启用】（选中时按钮自动置灰）。\r\n" +
-            "单击格子 = 选中（供【编辑点位】【禁用/启用】定位）；【编辑点位】从相机点位表候选里换点，\r\n" +
-            "选中被其他窗口占用的点位会自动互换；【恢复默认】重置该型号出厂铺排并全部启用；右键格子切换禁用。\r\n" +
-            "下方\"相机程序映射\"区照常可配：先选相机，型号下拉跟随该相机可选型号 → 点位 → 相机程序号。",
-            "Each cell = one display window. Top-left badge = window number (fixed slot, never swapped); center pill = camera·point.\r\n" +
-            "Hold the point pill and drag it onto another window, then release: the target glows blue and the points swap (cross-camera OK).\r\n" +
-            "Empty (no point): drag any point into it. Edit Point / Disable-Enable are unavailable for empty windows (buttons grey out).\r\n" +
-            "Click a cell to select it; Edit Point picks from the camera point table (auto-swaps if the point belongs to another window);\r\n" +
-            "Reset Default restores the factory layout and enables all; right-click a cell to toggle disable.\r\n" +
-            "Below: camera → model → point → camera program mapping.");
+            "每个格子 = 主界面一个显示窗口。左上角【窗口编号】是固定槽位，永不交换；右上角是【禁用/启用圆钮】。\r\n" +
+            "下方是一个方块，分两行：第 1 行\"上相机\"= 相机名（点位归属），第 2 行\"P001 · 点位1\"= 程序号 + 点位号。\r\n" +
+            "【按住方块拖到另一个窗口上松手】= 交换点位：拖到哪一格、哪一格就亮蓝并呼吸，松手即互换（可跨相机）；\r\n" +
+            "程序号跟着点位一起走（它是点位的属性，不是窗口的）；拖拽时方块保持原样移动。\r\n" +
+            "【双击第 2 行程序号·点位】= 改程序号（不切换 / 0~127；灰字\"未配\"表示该点位运行时不切程序）。\r\n" +
+            "第 1 行相机名只作显示（双击不弹窗）：换点位请直接把方块拖到目标窗口。\r\n" +
+            "【点右上角小圆钮】= 禁用/启用该窗口：红圈禁止符=当前可用（点它禁用）、绿圈对勾=已禁用（点它恢复）；右键格子同效。\r\n" +
+            "【空窗口（无点位）】= 非自适下点位不够、行列乘积多出的占位格：把任意点位拖进去即可占用，不支持禁用/启用（不显示圆钮）。\r\n" +
+            "单击格子 = 选中并高亮（仅提示）；【恢复默认】重置该型号出厂铺排并全部启用。\r\n" +
+            "上方【型号】下拉 = 切换下面这张矩阵按哪个产品型号铺排（只在本窗预览/预配，点设置页【保存】才影响主界面运营）。",
+            "Each cell = one display window. The top-left window number is a fixed slot and never swaps; the top-right is the disable/enable button.\r\n" +
+            "The block below has two rows: row 1 \"Upper\" = camera name, row 2 \"P001 · Point 1\" = program + point number.\r\n" +
+            "Hold the block and drag it onto another window to swap points; the target glows blue (cross-camera OK).\r\n" +
+            "The program number travels with the point (it belongs to the point, not to the window); the block keeps its look while dragging.\r\n" +
+            "Double-click row 2 (program · point) to change the program (No switch / 0-127; grey \"None\" means no switch at runtime).\r\n" +
+            "Row 1 (camera name) is display-only (double-click does nothing): drag the block onto another window to change the point.\r\n" +
+            "Click the small round button at the top-right to disable/enable the window: a red no-entry ring means active (click to disable), a green check means disabled (click to restore); right-clicking the cell does the same.\r\n" +
+            "Empty (no point): drag any point into it; disable/enable is unavailable and no button is shown.\r\n" +
+            "Click a cell to select and highlight it; Reset Default restores the factory layout and enables all.\r\n" +
+            "The Model dropdown above changes which product model this matrix is laid out for (preview only; save in Settings to affect production).");
         }
 
-        /// <summary>
-        /// 切换"选中的格子"的启用状态（V1.12.28，"禁用/启用"按钮）。
-        /// 无选中时提示用户先选中一个格子。
-        /// </summary>
-        private void ToggleSelectedDisabled()
-        {
-            if (_selectedIdx < 0)
-            {
-                MessageBox.Show(I18n.T("请先单击选中要禁用/启用的窗口格子（格子会高亮）。\r\n也可直接【右键点击】格子切换。",
-                    "Click to select the window cell to disable/enable first (the cell will highlight).\r\nYou can also right-click a cell to toggle it."),
-                    I18n.T("提示", "Notice"), MessageBoxButtons.OK, MessageBoxIcon.Information);
-                return;
-            }
-            ToggleWindowDisabled(_selectedIdx);
-        }
-
-        /// <summary>翻转某个窗口的启用状态（右键点击格子 / 禁用按钮共用），并刷新显示。
+        /// <summary>翻转某个窗口的启用状态（右键点击格子 / 右上角小圆钮共用，V2.18.28），并刷新显示。
         /// 【空窗口（V2.14.18）】不支持禁用/启用：空窗口没有点位，"点位坏了停用"对它无意义
-        /// （按钮已置灰，这里拦右键入口，提示用户把点位拖进这个窗口）。</summary>
+        /// （右上角不画圆钮，这里同时拦右键入口，提示用户把点位拖进这个窗口）。</summary>
         private void ToggleWindowDisabled(int idx)
         {
             if (idx < 0 || idx >= _enabled.Count) return;
             if (IsEmptyWindow(idx + 1))
             {
                 MessageBox.Show(I18n.T("该窗口是【空窗口】（未配置点位），不支持禁用/启用。\r\n" +
-                    "如需配置该窗口，请按住某个点位的胶囊，把它拖进这个窗口即可。",
+                    "如需配置该窗口，请按住某个点位方块，把它拖进这个窗口即可。",
                     "This window is empty (no point configured); it cannot be disabled/enabled.\r\n" +
-                    "To configure it, drag a point pill into this window."),
+                    "To configure it, drag a point block into this window."),
                     I18n.T("提示", "Notice"), MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
@@ -1160,184 +849,47 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
             return map;
         }
 
-        /// <summary>
-        /// 编辑点位（V2.13 恢复；V2.14.x 修复候选恒 1；V2.14.18 支持空窗口）：把当前选中窗口的
-        /// (相机,点位) 换成另一个点位。候选 = 当前型号下各相机点位表里【全部】已有点位（数量=点位数，
-        /// 不引入相机表外的点）。
-        /// 【V2.14.x 修复】旧实现把"已被其他窗口占用的组合"排除出候选——但窗口总数 = 相机点位表
-        /// 条目和、默认铺排恰是一一对应，排除后候选恒只剩当前窗口自己的点位，"编辑点位"实际
-        /// 换不了点位（现场点按钮弹窗只有一个选项、等于没反应）。改为：候选 = 全部点位；
-        /// 若选中的点位恰好被另一窗口占用，自动与该窗口【互换点位】（窗口↔点位映射本就是用
-        /// "归属相机+点位号"二元组区分，交换不改变值集合、运行时反查仍唯一），实现"给窗口
-        /// 换点位"的真实诉求；选到未占用（理论不发生）或自己当前点位则直接赋值。
-        /// 【空窗口（V2.14.18）】非自适下多出的空窗口条目为 null。空窗口**不支持编辑点位**
-        /// （无点位可换；用户在 WindowPointForm 里选中空窗口时"编辑点位"按钮置灰），本方法对
-        /// 空窗口做防御直接返回。把点位搬进空窗口请直接【拖拽点位胶囊】。
-        /// </summary>
-        private void EditSelectedPoint()
+        /// <summary>复制一张"点位→程序号"表（编辑副本用，避免直接改到配置对象）。</summary>
+        private static List<StationProgramItem> CloneTable(List<StationProgramItem> src)
         {
-            if (_selectedIdx < 0)
+            var copy = new List<StationProgramItem>();
+            if (src != null)
             {
-                MessageBox.Show(I18n.T("请先单击选中要编辑点位的窗口格子（格子会高亮）。",
-                    "Click to select the window cell to edit first (the cell will highlight)."),
-                    I18n.T("提示", "Notice"), MessageBoxButtons.OK, MessageBoxIcon.Information);
-                return;
+                foreach (var x in src)
+                    if (x != null)
+                        copy.Add(new StationProgramItem { StationNo = x.StationNo, ProgramNo = x.ProgramNo });
             }
-            var map = _windowEditMap();
-            if (_selectedIdx >= map.Count) return;
-            var cur = map[_selectedIdx];
-            if (cur == null)
-            {
-                // 空窗口：没有点位可编辑（界面已把按钮置灰，这里仅防御）
-                MessageBox.Show(I18n.T("该窗口是【空窗口】（未配置点位），不能直接编辑点位。\r\n" +
-                    "如需把某个点位放到这个窗口，请按住该点位的胶囊，把它拖进这个窗口。",
-                    "This window is empty (no point configured); it cannot be edited directly.\r\n" +
-                    "To place a point here, drag that point's pill into this window."),
-                    I18n.T("提示", "Notice"), MessageBoxButtons.OK, MessageBoxIcon.Information);
-                return;
-            }
+            return copy;
+        }
 
-            // 收集候选：全部"相机·点位"（当前型号相机点位表）+ 占用该组合的窗口号（用于自动互换）。
-            var options = new List<Tuple<WindowPointItem, string>>();   // 值 + 显示文案
-            var owner = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);   // "相机ID:点位" → 占用窗口号(1起)
-            for (int j = 0; j < map.Count; j++)
+        /// <summary>
+        /// 深拷贝一份"窗口↔(相机,点位)映射"表（V2.14.x 新增，编辑副本用）。
+        /// 【为什么必须深拷贝】DisplayConfig.WindowPointMaps（目标配置）里的 Points 是持久化引用，
+        /// 交换/恢复默认直接改它会让【取消】也生效（见构造函数注释）；克隆出一份独立列表后，
+        /// 所有编辑只落在这份副本上，点【确定】（OnOk 把副本整体赋回目标）才生效。
+        /// 【空窗口（V2.14.18）】null 条目（空窗口）必须【原样保留】——不能丢弃，否则副本长度
+        /// 变短、与窗口总数不一致，点确定写回后 ResolveWindowPointMap 因长度不匹配回退默认铺排。
+        /// </summary>
+        private static List<WindowPointItem> ClonePoints(List<WindowPointItem> src)
+        {
+            var copy = new List<WindowPointItem>();
+            if (src != null)
             {
-                if (map[j] == null) continue;
-                var it = map[j];
-                // 正常情况"相机+点位"只属于一个窗口；异常重复时记最后一个，不影响候选（见下）
-                owner[$"{it.CameraId}:{it.StationNo}"] = j + 1;
+                foreach (var p in src)
+                    copy.Add(p == null ? null
+                        : new WindowPointItem { CameraId = p.CameraId, StationNo = p.StationNo });
             }
-            int defIdx = 0;   // 弹窗默认选中项 = 当前窗口自己的点位（找不到则第一个）
-            for (int ci = 0; ci < _cameras.Count; ci++)
-            {
-                var cam = _cameras[ci];
-                if (cam == null) continue;                 // 空安全
-                var table = cam.ProgramsFor(_matrixModel);
-                if (table == null) continue;
-                string camName = string.IsNullOrWhiteSpace(cam.Name)
-                    ? (cam.CameraId > 0 ? I18n.T($"相机{cam.CameraId}", $"Cam{cam.CameraId}") : I18n.T($"相机{ci + 1}", $"Cam{ci + 1}"))
-                    : cam.Name;
-                // V2.13.4：关联键 = 相机ID（CameraId>0 用真编号，0 回退行序，与 ProductionCoordinator
-                // 的 CameraIdFor 兜底规则一致，保证"编辑候选"与"运行时反查"用同一把钥匙）
-                int camId = cam.CameraId > 0 ? cam.CameraId : ci + 1;
-                foreach (var it in table)
-                {
-                    if (it == null) continue;
-                    if (cur != null && camId == cur.CameraId && it.StationNo == cur.StationNo)
-                        defIdx = options.Count;            // 记住"当前窗口自己点位"的位置，弹窗默认选中它
-                    string note = "";
-                    if (owner.TryGetValue($"{camId}:{it.StationNo}", out int occ) && occ != _selectedIdx + 1)
-                        note = I18n.T($"（当前窗口{occ}，选中即互换）", $" (now in window {occ}; picking it auto-swaps)");   // 被别的窗口占着 → 明示会自动交换
-                    options.Add(Tuple.Create(
-                        new WindowPointItem { CameraId = camId, StationNo = it.StationNo },
-                        $"{camName}·{I18n.T($"点位{it.StationNo}", $"Point {it.StationNo}")}{note}"));
-                }
-            }
-            if (options.Count == 0)
-            {
-                MessageBox.Show(I18n.T("当前型号相机点位表里没有可选的候选点位。",
-                    "No candidate points available in this model's camera point table."),
-                    I18n.T("提示", "Notice"), MessageBoxButtons.OK, MessageBoxIcon.Information);
-                return;
-            }
-
-            // 弹选择框：用 ComboBox 列候选（默认选中当前项），确定后交换或写入编辑副本
-            int sel = -1;
-            using (var f = new Form
-            {
-                Text = I18n.T("编辑点位 - 窗口" + (_selectedIdx + 1), "Edit Point - Window " + (_selectedIdx + 1)),
-                FormBorderStyle = FormBorderStyle.FixedDialog,
-                MaximizeBox = false, MinimizeBox = false,
-                StartPosition = FormStartPosition.CenterParent,
-                ClientSize = new Size(330, 110)
-            })
-            {
-                var lbl = new Label { Text = I18n.T("请为该窗口选择一个相机点位：", "Select a camera point for this window:"), Location = new Point(12, 12), AutoSize = true };
-                // V2.18.16：临时弹窗也不留直角——下拉走库内自绘圆角框、按钮走自绘圆角按钮。
-                var cmb = new Kaleidoscope.UI.WinForms.KxPillComboBox
-                {
-                    DropDownStyle = ComboBoxStyle.DropDownList,
-                    Location = new Point(12, 36),
-                    Width = 306
-                };
-                foreach (var o in options) cmb.Items.Add(o.Item2);
-                cmb.SelectedIndex = defIdx < options.Count ? defIdx : 0;   // 默认当前点位；不在候选则选第一个
-                var ok = new Kaleidoscope.UI.WinForms.KxPillButton
-                {
-                    Text = I18n.T("确定", "OK"),
-                    DialogResult = DialogResult.OK,
-                    Location = new Point(236, 70),
-                    Width = 82,
-                    Height = 26,
-                    Accent = AppTheme.PrimaryBlue,
-                    ForeColor = Color.White
-                };
-                var cancel = new Kaleidoscope.UI.WinForms.KxPillButton
-                {
-                    Text = I18n.T("取消", "Cancel"),
-                    DialogResult = DialogResult.Cancel,
-                    Location = new Point(148, 70),
-                    Width = 82,
-                    Height = 26,
-                    Accent = AppTheme.SecondaryButtonBackground,
-                    ForeColor = AppTheme.TextPrimary,
-                    BorderColor = AppTheme.Border,
-                    BorderWidth = 1
-                };
-                f.Controls.Add(lbl); f.Controls.Add(cmb); f.Controls.Add(ok); f.Controls.Add(cancel);
-                f.AcceptButton = ok; f.CancelButton = cancel;
-                if (f.ShowDialog(this) == DialogResult.OK && cmb.SelectedIndex >= 0)
-                    sel = cmb.SelectedIndex;
-            }
-            if (sel < 0) return;   // 用户取消
-
-            var chosen = options[sel].Item1;
-            // 目标组合已被另一窗口占用 → 与该窗口互换点位（值集合不变 → 运行时反查仍唯一）。
-            // 判定直接用上面统计的 owner（与弹窗标注"当前窗口N"同源，行为一致）
-            int conflict = -1;
-            if (owner.TryGetValue($"{chosen.CameraId}:{chosen.StationNo}", out int ownerOcc) && ownerOcc != _selectedIdx + 1)
-                conflict = ownerOcc - 1;
-            if (conflict >= 0)
-            {
-                // 互换两个槽位的条目引用（当前窗口非空才会走到这里，但被选点位可能被别的窗口占用，
-                // 直接交换引用即可；与 SwapCells 语义一致——交换"窗口↔点位"对应，值集合不变、反查唯一）。
-                // 【V2.14.20】与 SwapCells 同步：禁用状态跟随点位迁移，两窗口启用标志一并互换。
-                var tmp = map[_selectedIdx];
-                map[_selectedIdx] = map[conflict];
-                map[conflict] = tmp;
-                // 与 SwapCells 同步的防御：_enabled 与 map 同长对齐，这里再兜底防不同步越界。
-                if (_selectedIdx < _enabled.Count && conflict < _enabled.Count)
-                {
-                    bool tmpEn = _enabled[_selectedIdx];
-                    _enabled[_selectedIdx] = _enabled[conflict];
-                    _enabled[conflict] = tmpEn;
-                }
-                LogHelper.Info($"窗口 {_selectedIdx + 1} 点位改为「{options[sel].Item2}」，原占用窗口 {conflict + 1} 与本窗口互换（禁用状态随点位迁移，点确定后生效）");
-                // V2.14.21：自动互换后同样闪烁提示（与 SwapCells 共用 FlashSwap 高亮"交换完成绿"），
-                // 告知用户"窗口 X ↔ 窗口 Y 已互换、换完后的位置是这两扇"。
-                FlashSwap(_selectedIdx, conflict, I18n.T("编辑点位完成：窗口 " + (_selectedIdx + 1) + " ↔ 窗口 " +
-                    (conflict + 1) + " 已自动互换（绿色=新位置，点【确定】保存生效）。",
-                    "Edit point done: window " + (_selectedIdx + 1) + " ↔ window " +
-                    (conflict + 1) + " auto-swapped (green = new positions; press OK to save)."));
-            }
-            else
-            {
-                map[_selectedIdx] = chosen;
-                LogHelper.Info($"窗口 {_selectedIdx + 1} 点位改为「{options[sel].Item2}」（点确定后生效）");
-            }
-            _selectedIdx = -1;
-            RefillStationColumn();   // 点位列候选随点位变化刷新（点位集合可能不变，保证一致性）
-            RefreshCells();
+            return copy;
         }
 
         // ────────────────────────────────────────────────────────────────────
         // 拖拽换位状态机（V2.18.21）
         //
         // 【为什么手工做、不用原生 DragDrop】
-        //   ① 原生 DragDrop 的拖影是系统生成的图标/位图，做不出"点位胶囊幽灵"的质感；
+        //   ② 原用 DragDrop 会盖系统生成的图标/位图、做不出"点位方块幽灵"的质感，
         //   ② 本场景只是窗口矩阵内换位，不涉及跨进程/跨应用数据交换，原生拖放是杀鸡用牛刀；
         //   ③ 手工 MouseDown/Move/Up + Capture 完全可控，且能精确决定"超过阈值才算拖"，
-        //      保住单击选中语义（编辑点位/禁用启用仍需要选中定位）。
+        //      保住单击选中语义（单击只高亮提示，V2.18.28 起底部禁用按钮已删）。
         //
         // 【状态机】
         //   按下有点位的格子 → _dragArmed=true（还没拖）
@@ -1351,7 +903,15 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
         //   源格，不会出现"拖到一半事件丢了、ghost 卡在屏幕上"。
         // ────────────────────────────────────────────────────────────────────
 
-        /// <summary>左键按下：有点位的格子进入"待拖"（空窗口不拖出、只作接收方）；右键翻转禁用。</summary>
+        /// <summary>
+        /// 左键按下：有点位的格子进入"待拖"（空窗口不拖出、只作接收方）；右键翻转禁用。
+        /// <para><b>V2.18.25：单击只选中、双击才编辑</b>（用户明确要求）——本方法不弹任何对话框，
+        /// 一律进拖拽状态机；编辑入口在 <see cref="OnCellMouseDoubleClick"/>
+        /// （V2.18.27 起只剩第 2 行 <see cref="WindowSlotCell.ProgramBadgeBounds"/> → 改程序号；
+        /// 第 1 行相机名只作显示、双击不弹窗）。</para>
+        /// <para>为什么双击另开方法：拖拽状态机要求 MouseDown 就决定 Capture，单击若也弹模态框，
+        /// 用户每次点格子都会被对话框打断（单击选中只是高亮提示，V2.18.28 起底部禁用按钮已删）。</para>
+        /// </summary>
         private void OnCellMouseDown(int idx, WindowSlotCell cell, MouseEventArgs e)
         {
             if (e.Button == MouseButtons.Right)
@@ -1360,6 +920,22 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
                 return;
             }
             if (e.Button != MouseButtons.Left || cell == null) return;
+
+            // V2.18.28：**右上角禁用/启用小圆钮优先命中**——点它只切换启停，不进拖拽状态机，
+            // 也不进入"单击选中"（松手时 OnCellMouseUp 同样按按钮区拦一次）。
+            // 必须先于下面的拖拽复位/arm：按钮不是"方块"，按住它不应当作拖拽源。
+            if (cell.HitDisableButton(e.Location))
+            {
+                if (_dragging) EndDrag(false);   // 防御：上一次 MouseUp 丢失留下的残影
+                _dragArmed = false;
+                _dragFrom = -1;
+                _dropTarget = -1;
+                ToggleWindowDisabled(idx);
+                return;
+            }
+
+            // V2.18.25：**单击只选中、双击才编辑**（用户明确要求）。
+            // 编辑入口在 OnCellMouseDoubleClick，这里不再按命中区直接弹窗。
 
             // 每次按下先复位上一次可能残留的拖拽状态（防御：极端情况下 MouseUp 丢失）
             if (_dragging) EndDrag(false);
@@ -1375,6 +951,22 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
             {
                 cell.Capture = true;   // 捕获后 Move/Up 恒回本格（移出窗体也不丢）
             }
+        }
+
+        /// <summary>
+        /// 格子双击 = 改程序号（V2.18.25 用户要求：单击只选中、双击才弹窗；V2.18.27 收敛）。
+        /// <para>V2.18.27 用户明确要求：第 1 行相机名的双击改点位入口去掉（换点位只能拖拽，
+        /// 双击弹窗候选恒剩自己、本来也换不动），悬停动效一并删除。现在只有
+        /// 第 2 行（程序号 · 点位号）双击弹"选程序号"框；方块外/空窗口不弹。</para>
+        /// </summary>
+        private void OnCellMouseDoubleClick(int idx, WindowSlotCell cell, MouseEventArgs e)
+        {
+            if (e.Button != MouseButtons.Left || cell == null) return;
+            if (IsEmptyWindow(idx + 1)) return;   // 空窗口无点位可编辑
+
+            // 只剩第 2 行 = 程序号区（第 1 行相机名仅显示，双击不做任何事）
+            if (cell.ProgramBadgeBounds.Width > 0 && cell.ProgramBadgeBounds.Contains(e.Location))
+                EditProgramForWindow(idx);
         }
 
         /// <summary>鼠标移动：超过系统拖拽阈值才真正开始拖（防手抖把单击误判成拖拽）。</summary>
@@ -1399,6 +991,17 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
         private void OnCellMouseUp(int idx, WindowSlotCell cell, MouseEventArgs e)
         {
             if (e.Button != MouseButtons.Left) return;
+
+            // V2.18.28：在右上角禁用/启用圆钮上松手不算单击选中（按下时已经切换过状态，
+            // 若继续走 OnCellClick 会给格子套一圈黄框，看起来像"点按钮还顺手选中了"）。
+            if (cell != null && cell.HitDisableButton(e.Location))
+            {
+                if (cell.Capture) cell.Capture = false;
+                _dragArmed = false;
+                _dragFrom = -1;
+                _dropTarget = -1;
+                return;
+            }
 
             // Esc 取消拖动后仍会收到一次 MouseUp（Capture 还在），这里吞掉，避免误触发选中。
             if (_suppressNextClick)
@@ -1428,7 +1031,7 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
             OnCellClick(idx);
         }
 
-        /// <summary>进入拖动：源格画虚线"移动中"、创建跟随鼠标的胶囊幽灵、启动呼吸动画。</summary>
+        /// <summary>进入拖动：创建跟随鼠标的方块幽灵、启动呼吸动画（源格保持原样，V2.18.25）。</summary>
         private void BeginDrag()
         {
             _dragging = true;
@@ -1438,16 +1041,29 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
             _flashTicks = 0;
             _pulsePhase = 0;
             lblHint.Text = I18n.T(
-                "正在拖动点位：把胶囊移到目标窗口上松手即可交换（可跨相机，空窗口可放入）。\r\n" +
+                "正在拖动：把方块移到目标窗口上松手即可交换（可跨相机，空窗口可放入）。\r\n" +
                 "按 Esc 或松手在空白处取消。",
-                "Dragging point: release over a target window to swap (cross-camera OK; empty windows accept it).\r\n" +
+                "Dragging: release over a target window to swap (cross-camera OK; empty windows accept it).\r\n" +
                 "Press Esc or release on blank space to cancel.");
 
-            _dragGhost = new DragGhostPanel
+            // V2.18.25：幽灵按"源格方块的原样"绘制（相机名 + 程序号·点位号两行），
+            // 拖拽时源格方块本身也不改变样式——视觉上就是"把这一块原样拿起来挪走"。
+            int from = _dragFrom;
+            var srcItem = GetWindowPoint(from + 1);
+            _dragGhost = new DragGhostPanel { Font = _cellFont };
+            if (srcItem != null)
             {
-                Font = _cellFont,
-                Caption = ResolveWindowSource(_dragFrom + 1)
-            };
+                var cam = FindCameraById(srcItem.CameraId);
+                string camName = cam == null ? "" : cam.Name?.Trim() ?? "";
+                if (camName.Length == 0)
+                    camName = I18n.T($"相机{srcItem.CameraId}", $"Cam{srcItem.CameraId}");
+                int prog = ResolveProgramNo(srcItem.CameraId, srcItem.StationNo);
+                _dragGhost.CameraLine = camName;
+                _dragGhost.ProgramLine =
+                    (prog >= 0 ? "P" + prog.ToString("D3") : I18n.T("未配", "None"))
+                    + " · " + I18n.T($"点位{srcItem.StationNo}", $"Point {srcItem.StationNo}");
+            }
+            _dragGhost.FitToContent(_cellFont);
             Controls.Add(_dragGhost);
             _dragGhost.BringToFront();
             // 【V2.18.23 跟手】幽灵先在"源点位胶囊"原位浮起，并记下鼠标抓取偏移；
@@ -1457,7 +1073,6 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
             EnsurePulseTimer();
             RefreshCells();
         }
-
         /// <summary>结束拖动：销毁 ghost、清拖拽状态、恢复提示文案（refresh=true 时重绘全部格子）。</summary>
         private void EndDrag(bool refresh)
         {
@@ -1492,7 +1107,7 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
         /// 幽灵跟随鼠标（V2.18.23 跟手口径）：保持进入拖动时记录的"抓取偏移"不变，
         /// 鼠标屏幕坐标减去该偏移就是幽灵应到的窗体客户区位置——鼠标移多少、幽灵移多少。
         /// <para>V2.18.21 的旧实现把幽灵固定钉在鼠标右下 (14,10)，按住一拖就"瞬移"到
-        /// 鼠标旁边，手感像点位被甩出去；现在按"捏住胶囊"处理，见 <see cref="_dragGrabOffset"/>。</para>
+        /// 鼠标旁边，手感像点位被甩出去；现在按"捏住方块"处理，见 <see cref="_dragGrabOffset"/>。</para>
         /// </summary>
         private void MoveGhost(Point screen)
         {
@@ -1503,25 +1118,24 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
         }
 
         /// <summary>
-        /// 进入拖动时把幽灵锚定到源格的点位胶囊上，并记录鼠标抓取偏移（V2.18.23）。
-        /// <para>【锚定口径】幽灵左上角 = 以源胶囊中心为基准、按幽灵自身尺寸居中。这样
-        /// 幽灵正好"盖"在用户按下的那颗胶囊上（略有尺寸差异也同心），视觉上就是
-        /// "点位胶囊原地浮起、被鼠标带走"，而不是从别处凭空冒出来。</para>
+        /// 进入拖动时把幽灵锚定到源格的点位方块上，并记录鼠标抓取偏移（V2.18.23）。
+        /// <para>【锚定口径】幽灵左上角 = 以源方块中心为基准、按幽灵自身尺寸居中。这样
+        /// 幽灵正好"盖"在用户按下的那颗方块上（略有尺寸差异也同心），视觉上就是
+        /// "点位方块原地浮起、被鼠标带走"，而不是从别处凭空冒出来。</para>
         /// <para>【兜底】格子尚未绘制过（PointPillBounds 为空）时退到整格中心，
         /// 再退到鼠标位置，确保幽灵一定出现在源格附近，绝不回到"鼠标右下"旧行为。</para>
         /// </summary>
         private void AnchorGhostToSource(int idx)
         {
-            if (_dragGhost == null || _dragGhost.IsDisposed) return;
+            Point mouse = PointToClient(Cursor.Position);
 
-            // ① 优先对齐点位胶囊（用户实际按住的东西）
+            // ① 优先对齐点位方块（用户实际按住的东西）
             Rectangle anchor = GetPillBoundsOnForm(idx);
             if (anchor.Width <= 0 || anchor.Height <= 0)
                 anchor = GetCellBoundsOnForm(idx);            // ② 兜底：整格
             if (anchor.Width <= 0 || anchor.Height <= 0)
             {
                 // ③ 最后兜底：控件尚未布局（理论上只在探针/极端时序下出现）
-                Point mouse = PointToClient(Cursor.Position);
                 anchor = new Rectangle(mouse, Size.Empty);
             }
 
@@ -1535,7 +1149,7 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
             _dragGrabOffset = new Size(cursor.X - ghostScreen.X, cursor.Y - ghostScreen.Y);
         }
 
-        /// <summary>取某格点位胶囊在本窗体客户区里的矩形（格子还没绘制过时返回空矩形）。</summary>
+        /// <summary>取某格点位方块在本窗体客户区里的矩形（格子还没绘制过时返回空矩形）。</summary>
         private Rectangle GetPillBoundsOnForm(int idx)
         {
             WindowSlotCell cell = GetCellAt(idx);
@@ -1610,9 +1224,9 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
         /// 两窗口互换只是互换映射值、值集合不变且每个值仍只占一个窗口，所以"相机+点位→窗口"反查
         /// 保持唯一、不会混乱——V2.13 曾误判"跨相机交换会让反查语义混乱"而禁止，经复核该担心不成立。
         /// 拖拽换位【不改变相机和点位的对应关系】（各相机点位表 / 程序映射 ModelStationPrograms 不动），
-        /// 只改变【窗口和点位的对应关系】（写回 WindowPointMaps），与"编辑点位"同语义、只是快速互换。
+        /// 只改变【窗口和点位的对应关系】（写回 WindowPointMaps），与拖拽换位同语义。
         /// 【空窗口（V2.14.18）】空窗口条目为 null，**可以参与交换**：跟有点位的窗口互换后，
-        /// 点位搬进空窗口、原窗口变成空窗口——这是"把点位放到空窗口"的入口（编辑点位不支持空窗口）。
+        /// 点位搬进空窗口、原窗口变成空窗口——这是"把点位放到空窗口"的唯一入口。
         /// 被禁用的窗口照常参与交换。
         /// 【V2.14.20 禁用跟随点位】：**禁用状态跟着相机点位走、不跟着窗口走**——交换的同时把两窗口的
         /// 禁用标志（_enabled，存储层是"窗口序号→布尔"）也一并互换。语义：禁用=该窗口对应的点位停了
@@ -1629,7 +1243,7 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
             // 日志要记录"换之前"的内容（点击确定前的预览口径），必须在互换前取文本。
             string beforeA = ResolveWindowSource(a + 1);
             string beforeB = ResolveWindowSource(b + 1);
-            // 直接互换两个槽位的条目引用（条目可为 null=空窗口；与 EditSelectedPoint 的互换同语义）。
+            // 直接互换两个槽位的条目引用（条目可为 null=空窗口）。
             var tmp = map[a];
             map[a] = map[b];
             map[b] = tmp;
@@ -1643,7 +1257,6 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
             }
             LogHelper.Info($"交换窗口 {a + 1} ↔ {b + 1} 的点位（{beforeA} / {beforeB}），禁用状态随点位迁移（点确定后生效）");
             _selectedIdx = -1;
-            RefillStationColumn();
             // V2.14.21：交换完成后把参与互换的两扇窗加进 _swapFlash 绿色闪烁高亮 + 更新提示文案，
             // 明确告知用户"换完后的位置就是这两扇窗"；计时结束自动熄灭（见 _flashTimer.Tick）。
             FlashSwap(a, b, I18n.T("交换完成：窗口 " + (a + 1) + " ↔ 窗口 " + (b + 1) +
@@ -1656,8 +1269,7 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
         /// <summary>
         /// 交换完成后的"呼吸高亮"提示（V2.14.21 引入，V2.18.21 改为呼吸脉冲）：把参与互换的两扇窗
         /// （a、b，0 起序号）加进 _swapFlash 集合，用"交换完成绿"高亮并做 1.6s 呼吸脉冲，同时更新提示文案。
-        /// 拖拽换位（SwapCells）与 EditSelectedPoint（【编辑点位】选中被另一窗口占用的点位时自动互换）
-        /// 共用——不管走哪条路换了点，用户都能一眼看到刚换完的是哪两扇窗。
+        /// 拖拽换位（SwapCells）成功后调用——不管走哪条路换了点，用户都能一眼看到刚换完的是哪两扇窗。
         /// </summary>
         private void FlashSwap(int a, int b, string hint)
         {
@@ -1747,17 +1359,19 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
             _flashTicks = 0;
             _pulsePhase = 0;
             _flashTimer?.Stop();
-            RefillStationColumn();
             RefreshCells();
         }
 
         /// <summary>
-        /// 刷新所有格子的显示（V2.18.21 双层视觉）：固定序号徽标 + 可拖点位胶囊 / 虚线空槽。
+        /// 刷新所有格子的显示（V2.18.21 双层视觉 → V2.18.25 三层）：固定序号徽标 +
+        /// 相机程序号徽标 + 可拖点位胶囊 / 虚线空槽。
         /// 【窗口编号语言（V2.15.14）】徽标随 I18n.Language 切换：中文"窗口 N"、英文 "Windows N"。
+        /// 【程序号（V2.18.25）】按"该点位的相机 + 当前型号 + 点位号"查表（ResolveProgramNo），
+        /// 查不到画灰虚线"未配"——一眼看出哪个点位运行时不会切程序。
         /// 【高亮优先级】交换完成呼吸绿（_swapFlash）> 拖拽目标浅蓝（_dropTarget）>
         /// 普通选中浅黄（_selectedIdx）> 无；具体色值与绘制由 WindowSlotCell 统一负责
         /// （禁用格保持灰底 + 同色粗边框，不换底色，见控件 ResolveCardBack/ResolveBorder）。
-        /// 【空窗口（V2.14.18）】虚线槽 + "空窗口（无点位）"，可直接把点位胶囊拖进来。
+        /// 左上角序号徽标 + 下方的点位方块 / 空窗占位。
         /// </summary>
         private void RefreshCells()
         {
@@ -1775,6 +1389,39 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
                 string badge = I18n.T($"窗口 {i + 1}", $"Windows {i + 1}");
                 string full = empty ? "" : ResolveWindowSource(i + 1);
                 string shortText = empty ? "" : ResolveWindowSourceShort(i + 1);
+                // V2.18.25 方块两行定稿：第 1 行相机名、第 2 行"程序号 · 点位号"。
+                // 空窗口没有点位，四样都传空（控件走 Empty 分支画虚线槽）。
+                string progText = null;
+                bool progConfigured = false;
+                string camText = "", camShort = "", pointNo = "", pointNoShort = "";
+                if (!empty)
+                {
+                    var item = GetWindowPoint(i + 1);
+                    if (item != null)
+                    {
+                        var cam = FindCameraById(item.CameraId);
+                        int camIdx = _cameras.IndexOf(cam);
+                        camText = cam == null ? "" : cam.Name?.Trim() ?? "";
+                        if (camText.Length == 0)
+                            camText = cam == null ? "" : I18n.T($"相机{item.CameraId}", $"Cam{item.CameraId}");
+                        // 短名：中文取首字（"上相机"→"上"），英文取 "C{ID}"
+                        camShort = I18n.Language == "en-US"
+                            ? "C" + item.CameraId
+                            : (camText.Length > 0 ? camText.Substring(0, 1) : "");
+
+                        pointNo = I18n.T($"点位{item.StationNo}", $"Point {item.StationNo}");
+                        pointNoShort = I18n.Language == "en-US"
+                            ? "P" + item.StationNo
+                            : "点" + item.StationNo;
+
+                        int prog = ResolveProgramNo(item.CameraId, item.StationNo);
+                        progConfigured = prog >= 0;
+                        // "P001" 三位对齐（与相机侧 P000~P127 称呼一致，列也不会左右跳）。
+                        progText = progConfigured
+                            ? "P" + prog.ToString("D3", System.Globalization.CultureInfo.InvariantCulture)
+                            : I18n.T("未配", "None");
+                    }
+                }
                 cell.ApplyState(
                     mode,
                     badge,
@@ -1782,17 +1429,22 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
                     shortText,
                     I18n.T("空窗口（无点位）", "Empty (no point)"),
                     EmphasisFor(i),
-                    _dragging && _dragFrom == i);
+                    _dragging && _dragFrom == i,
+                    progText,
+                    progConfigured,
+                    camText,
+                    camShort,
+                    pointNo,
+                    pointNoShort);
                 cell.SetPulse(pulse);
             }
-            UpdateActionButtons();
         }
 
         /// <summary>
         /// 格子强调状态判定（V2.18.21）：交换完成呼吸绿 &gt; 拖拽目标浅蓝 &gt; 普通选中浅黄 &gt; 无。
-        /// <para>为什么这样分层：普通选中是"禁用/启用""编辑点位"按钮的定位高亮；拖拽目标用浅蓝、
-        /// 与浅黄明显区分，告诉用户"松手就放到这里"；交换完成后两扇窗用绿色（现场 OK=绿 的成功语义）
-        /// 呼吸 1.6s，明确告知"换完后的位置就在这两扇"。</para>
+        /// <para>为什么这样分层：普通选中是单击选中的提示高亮（V2.18.28 起底部禁用按钮已删，
+        /// 不再承担"定位按钮操作对象"）；拖拽目标用浅蓝、与浅黄明显区分，告诉用户"松手就放到这里"；
+        /// 交换完成后两扇窗用绿色（现场 OK=绿 的成功语义）呼吸 1.6s，明确告知"换完后的位置就在这两扇"。</para>
         /// </summary>
         private WindowSlotEmphasis EmphasisFor(int i)
         {
@@ -1802,20 +1454,13 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
             return WindowSlotEmphasis.None;
         }
 
-        /// <summary>
-        /// 按当前选中格子类型刷新底部操作按钮可用状态（V2.14.18 空窗口支持）：
-        ///   - 空窗口（未配置点位）：没有点位可编辑、也没有"点位坏了停用"的语义，
-        ///     【编辑点位】【禁用/启用】置灰不可用；
-        ///   - 【恢复默认】始终可用。
-        /// 【V2.18.21】换位不再有按钮——直接拖拽，所以这里不再有 btnSwap。
-        /// 无选中（_selectedIdx&lt;0）时视为"没有选中空窗口"，按钮全部恢复可用（点了再提示先选中）。
-        /// </summary>
-        private void UpdateActionButtons()
+        /// <summary>取某号窗口（1 起）在当前型号映射里的点位条目；空窗口/越界返回 null。</summary>
+        private WindowPointItem GetWindowPoint(int w)
         {
-            bool selEmpty = _selectedIdx >= 0 && IsEmptyWindow(_selectedIdx + 1);
-            btnEditPoint.Enabled = !selEmpty;
-            btnDisable.Enabled = !selEmpty;
-            btnReset.Enabled = true;
+            if (_windowPointEdits.TryGetValue(_matrixModel, out var map)
+                && map != null && w >= 1 && w <= map.Count)
+                return map[w - 1];
+            return null;
         }
 
         /// <summary>某号窗口（1 起）在当前铺排型号映射里是否"空窗口"（null 条目=未配置点位，
@@ -1944,7 +1589,6 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
         /// </summary>
         private void OnOk()
         {
-            FlushProgramGrid();                                   // 先把当前表格内容落回编辑副本
             // V1.12.28：把"窗口是否启用"编辑副本整体写回（同实例引用，设置窗体保存时自动落盘）
             _enabledTarget.Clear();
             _enabledTarget.AddRange(_enabled);
@@ -2025,32 +1669,22 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
         /// <summary>
         /// V2.15.0 国际化：按当前语言刷新全部静态控件文本（Designer 里的中文只是默认值，
         /// 运行时由这里覆盖）。本窗体是模态对话框、打开期间语言不会变，只在构造末尾调用一次。
-        /// 程序号下拉的"不切换"文案由 NoSwitch 常量统一（显示/判断三处共用），格子文本由
+        /// 程序号下拉的"不切换"文案由 NoSwitch 常量统一（显示/判断共用），格子文本由
         /// RefreshCells / ResolveWindowSource 按语言实时渲染，不在这里处理。
+        /// 【V2.18.25】删掉程序映射分组框/相机下拉/表格列头后，这里只保留型号标签与底部按钮。
+        /// 【V2.18.28】底部【禁用/启用】按钮删除（禁用入口=每格右上角圆钮 + 右键）。
         /// </summary>
         private void ApplyLanguage()
         {
             Text = I18n.T("窗口/点位与相机程序配置", "Window/Point & Camera Program Config");
-            grpProgram.Text = I18n.T("相机程序映射（点位 → 相机程序号，每台相机各自一张表）",
-                "Camera Program Mapping (point → camera program number, one table per camera)");
-            lblCamera.Text = I18n.T("相机：", "Camera:");
             lblModel.Text = I18n.T("型号：", "Model:");
-            lblProgHint.Text = I18n.T("按“相机+型号”查表切程序；\r\n型号没配表时回退该相机的旧映射表。",
-                "Programs are switched by camera+model lookup;\r\nfalls back to the camera's legacy table when the model has no table.");
-            btnAddProg.Text = I18n.T("新增映射", "Add Mapping");
-            btnDelProg.Text = I18n.T("删除选中行", "Delete Selected Row");
-            btnEditPoint.Text = I18n.T("编辑点位", "Edit Point");
             btnReset.Text = I18n.T("恢复默认", "Reset Default");
-            btnDisable.Text = I18n.T("禁用/启用", "Disable/Enable");
             btnOk.Text = I18n.T("确定", "OK");
             btnCancel.Text = I18n.T("取消", "Cancel");
-            colStation.HeaderText = I18n.T("点位（选择）", "Point (select)");
-            colProgram.HeaderText = I18n.T("相机程序号（选择）", "Camera Program No. (select)");
             lblHint.Text = HintDefaultText();
-            // V2.15.9：按钮/提示文本设置完后再按语言重算布局与 btnDisable 宽度。不能只依赖
-            // lblHint.TextChanged（WireEvents 里首次触发时 btnDisable.Text 还是中文设计值"禁用/启用"，
-            // 英文"Disable/Enable"宽度根本没被测量；且 ApplyLanguage 里 lblHint.Text 设为与当前相同
-            // 的文本不触发事件）——这里显式调用一次，确保英文按钮宽度按英文文本实测撑开。
+            // V2.15.9：提示文本设置完后再按语言重算高度与下方布局。不能只依赖
+            // lblHint.TextChanged（ApplyLanguage 里 lblHint.Text 设为与当前相同的文本不触发事件）
+            // ——这里显式调用一次。V2.18.28 删掉 btnDisable 后不再需要按语言测按钮宽度。
             ApplyHintHeightForLanguage();
         }
 
@@ -2069,70 +1703,102 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
         }
 
         /// <summary>
-        /// 拖动时跟随鼠标的"点位胶囊幽灵"（V2.18.21）。
-        /// <para>为什么不直接复用 WindowSlotCell：幽灵要半透明感、不响应鼠标、尺寸随文字自适应，
-        /// 用一个极薄的 Panel 自绘即可（约 40 行），比拼一个通用控件简单。</para>
-        /// <para><b>Enabled=false 是红线</b>：幽灵会盖住鼠标下方的目标格（V2.18.23 起幽灵严格跟手、
-        /// 中心基本就在指针处）；若它参与命中测试，拖到格子边缘时命中会打到幽灵上，导致目标格闪断。
-        /// 禁用后它只画不接收鼠标。</para>
+        /// 拖拽时跟随鼠标的方块幽灵（V2.18.21 胶囊 → V2.18.25 方块两行）。
+        /// <para>【为什么独立画而不复用 WindowSlotCell】幽灵要半透明感、不响应鼠标、尺寸随内容自适应，
+        /// 用一个极薄的 Panel 自绘更简单。</para>
+        /// <para><b>【V2.18.25 用户要求：原样移动】</b>拖拽时源格方块**不变样式**（不再变虚线"移动中"），
+        /// 幽灵也**按方块的正常外观绘制**（浅蓝底 + 相机名 / 程序号·点位两行），
+        /// 视觉上就是"把这一块原样拿起来挪走"。</para>
+        /// <para><b>Enabled=false 是红线</b>：幽灵会盖住鼠标下方的目标格，若参与命中测试，
+        /// 拖到格子边缘时命中会打到幽灵上导致目标格闪断。</para>
         /// </summary>
         private sealed class DragGhostPanel : Panel
         {
-            private string _caption = "";
+            /// <summary>第 1 行：相机名（"上相机"）。</summary>
+            public string CameraLine { get; set; } = "";
 
-            /// <summary>胶囊文字（"上相机·点位3"）。赋值时按文字宽度自适应胶囊宽度。</summary>
-            public string Caption
-            {
-                get { return _caption; }
-                set
-                {
-                    _caption = value ?? "";
-                    Font f = Font;
-                    if (f == null) return;
-                    Size sz = TextRenderer.MeasureText(_caption, f, new Size(int.MaxValue, 60),
-                        TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
-                    // 240px 上限：格子约 94px 宽，拖影太宽会盖住两个格子、影响判断目标。
-                    Width = Math.Max(84, Math.Min(240, sz.Width + 26));
-                    Invalidate();
-                }
-            }
+            /// <summary>第 2 行：程序号 · 点位号（"P001 · 点位1"）。</summary>
+            public string ProgramLine { get; set; } = "";
 
             public DragGhostPanel()
             {
                 SetStyle(ControlStyles.AllPaintingInWmPaint
                          | ControlStyles.OptimizedDoubleBuffer
                          | ControlStyles.UserPaint, true);
-                Size = new Size(150, 28);
+                Size = new Size(96, 44);
                 Cursor = Cursors.SizeAll;
                 Enabled = false;   // 不参与命中（见类注释红线）
             }
 
+            /// <summary>按两行文本自适应幽灵尺寸（与源格方块同宽同高，保证"原样"）。</summary>
+            public void FitToContent(Font font)
+            {
+                if (font == null) return;
+                int w1 = Measure(CameraLine, font);
+                int w2 = Measure(ProgramLine, font);
+                int lineH = font.Height + 1;
+                // 左右各 6px 内边距、上下各 4px；上限 200px 防超长文字盖住两格
+                Width = Math.Max(80, Math.Min(200, Math.Max(w1, w2) + 12));
+                Height = lineH * 2 + 8;
+            }
+
+            private static int Measure(string text, Font font)
+            {
+                if (string.IsNullOrEmpty(text) || font == null) return 0;
+                return TextRenderer.MeasureText(text, font, new Size(int.MaxValue, 60),
+                    TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width;
+            }
+
             protected override void OnPaint(PaintEventArgs e)
             {
+                if (Width <= 4 || Height <= 4) return;
                 Graphics g = e.Graphics;
                 g.SmoothingMode = SmoothingMode.AntiAlias;
-                Rectangle rect = new Rectangle(1, 1, Width - 3, Height - 4);
+                g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
 
-                // 阴影 + 品牌蓝胶囊 + 白字：一眼看出"手里拿着一个点位"
+                // 方块矩形（留 1px 给描边，与 WindowSlotCell 的内缩口径一致）
+                Rectangle block = new Rectangle(1, 1, Width - 2, Height - 2);
+                bool dark = AppTheme.IsDark;
+
+                // 投影：抬起来的层次感
                 using (GraphicsPath shadow = UiRound.RoundPath(
-                    new Rectangle(rect.X, rect.Y + 2, rect.Width, rect.Height), true))
-                using (SolidBrush shadowBrush = new SolidBrush(Color.FromArgb(60, 10, 30, 60)))
+                    new Rectangle(block.X + 1, block.Y + 3, block.Width, block.Height), false, 6))
+                using (SolidBrush shadowBrush = new SolidBrush(Color.FromArgb(55, 10, 30, 60)))
                 {
                     g.FillPath(shadowBrush, shadow);
                 }
-                using (GraphicsPath path = UiRound.RoundPath(rect, true))
-                using (SolidBrush brush = new SolidBrush(AppTheme.PrimaryBlue))
-                using (Pen pen = new Pen(Color.FromArgb(235, 255, 255, 255), 1.4f))
+
+                // 底 + 描边：**与源格方块同样的浅蓝配色**（原样移动，不换成品牌蓝胶囊）
+                Color back = dark ? Color.FromArgb(51, 71, 92) : Color.FromArgb(234, 244, 255);
+                Color border = AppTheme.PrimaryBlue;   // 拖拽中边框用品牌蓝，明确"正被拖动"
+                Color fore = dark ? Color.FromArgb(217, 236, 255) : Color.FromArgb(30, 78, 121);
+                Color subFore = dark ? Color.FromArgb(150, 205, 245) : Color.FromArgb(18, 76, 128);
+
+                using (GraphicsPath path = UiRound.RoundPath(block, false, 6))
+                using (SolidBrush brush = new SolidBrush(back))
                 {
                     g.FillPath(brush, path);
-                    g.DrawPath(pen, path);
+                }
+                using (GraphicsPath stroke = UiRound.RoundPath(block, false, 6))
+                using (Pen pen = new Pen(border, 1.6f))
+                {
+                    g.DrawPath(pen, stroke);
                 }
 
-                TextRenderer.DrawText(g, Caption ?? "", Font, rect, Color.White,
+                Font font = Font;
+                if (font == null) return;
+                int lineH = font.Height + 1;
+                Rectangle line1 = new Rectangle(block.X + 3, block.Y + 3, block.Width - 6, lineH);
+                Rectangle line2 = new Rectangle(block.X + 3, line1.Bottom, block.Width - 6,
+                    block.Bottom - line1.Bottom - 3);
+                TextRenderer.DrawText(g, CameraLine ?? "", font, line1, fore,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter
-                    | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis
-                    | TextFormatFlags.NoPadding);
+                    | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+                TextRenderer.DrawText(g, ProgramLine ?? "", font, line2, subFore,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter
+                    | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
             }
         }
+
     }
 }

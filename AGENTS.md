@@ -69,6 +69,9 @@
      目检必须用真实屏幕截图（`Graphics.CopyFromScreen`）或像素取角对比底层色。
   ⑤ **只剩一个选项的 DataGridView 下拉列直接删列**（如相机表"取图方式"），配置字段保留、
      不悄悄改存量值——方形下拉按钮挂在表格里纯属视觉噪音。
+  ⑥ **代码里 new `KxPillComboBox` 必须同时给 `Width` 和 `Height`**（V2.18.25 实拍）：
+     它是 Panel 外壳，只给 Width 时外壳高度沿用默认值，圆角按错误长宽比算 → 弹窗里被画成
+     **扁椭圆**（用户反馈"编辑弹窗显示异常"的根因）。宿主手建的下拉统一写 `Height = 30`。
   **【V2.18.18 标题栏/绝对定位弹窗口径（改弹窗布局前必读）】**：
   ① **自带完整自绘标题栏的窗体，必须给该面板打 `Tag = UiRound.HeaderTag`**（如 `ReportForm._titleBar`）。
      `UiRound.FindDialogHeader` 对没标记的窗体只能按"顶部 Dock + 高度 24~80"猜，而对话框里常有多条
@@ -151,40 +154,38 @@
   （行列按上述规则自动铺排）；不勾时手填行×列**即窗口总数**（填满显示区、所见即所得），两模式区别只在
   "行列怎么来"。**空窗口约定（V2.14.18）**：默认铺排 = `ResolveWindowPointMap(cameras, windowCount, model, maps)`
   前 N（=点位数）张按"前上相机后下相机"填 `WindowPointItem`、**尾部 null=空窗口**；空窗口可**拖入点位**
-  （把点位搬进空窗口的唯一入口，V2.18.21 起由【交换位置】两击模式改为鼠标拖拽，含空↔空无效果），**不支持【编辑点位】【禁用/启用】**（WindowPointForm 选中
-  空窗口时按钮自动置灰 + 方法内防御提示），WindowEnabled/WindowStationMap/WindowPointMaps 全部按行列乘积
+  （把点位搬进空窗口的唯一入口，V2.18.21 起由【交换位置】两击模式改为鼠标拖拽，含空↔空无效果），**空窗口不能禁用**（不显示右上角圆钮、右键也被拦下），WindowEnabled/WindowStationMap/WindowPointMaps 全部按行列乘积
   占位对齐；空窗口不参与协调器 PLC 轮询/点位匹配（null 条目天然跳过）。**存图点位统一 = 相机点位号（StationNo）**（上下相机各自从 1 起会重复，靠
   ImageStore 归档子目录 **`{相机}` 层隔开**——`SubDirs` 默认含 `{相机}`，旧配置加载自动补，绝不拿
-   WindowStationMap/windowIndex 当存图点位）；手动点位编辑（编辑点位/拖拽换位/恢复默认）在 WindowPointForm
+   WindowStationMap/windowIndex 当存图点位）；手动点位编辑（拖拽换位/恢复默认）在 WindowPointForm
   里两种模式**都可编辑（V2.13 恢复）**：结果按型号分表存 `DisplayConfig.WindowPointMaps`
    （`WindowPointItem{CameraId,StationNo}`（V2.13.5 起，此前 V2.13 为 `CameraIndex` 列表下标），
    默认=前上相机后下相机铺排、不编辑行为与旧版零差异；
   `ResolveWindowPointMap` 按型号查表、长度≠窗口总数时回退默认；`ConfigStore.EnsureWindowPointMaps`
-  加载/保存自动对齐）。**编辑规则（V2.14.2 修订）**：编辑点位候选=当前型号各相机点位表**全部**点位
-  （被其他窗口占用的项标"当前窗口N，选中即互换"、选中自动与该窗口【互换点位】保持唯一性；
-  V2.14.2 前实现是"排除已被占用组合"，但窗口总数=点位表条目和、一一对应下候选恒剩自己一个、
-  换不了点位——已修；同"相机+点位"仍只对应一个窗口，`ProductionCoordinator.TryResolveActiveWindow`
-  据此反查唯一窗口）；**拖拽换位任意两窗口可互换（含跨相机，V2.13.1 放开；V2.18.21 起入口=按住点位胶囊拖到目标格松手）**——窗口↔点位映射本来就是
+  加载/保存自动对齐）。**换点位规则（V2.18.27 定稿）**：**只有拖拽一条路**——把方块拖到目标窗口松手即交换
+  （V2.18.25 删除【编辑点位】按钮、V2.18.27 删除"双击第 1 行改点位"入口）；历史 V2.14.2 的"候选恒剩自己、
+  换不了点位"问题已随入口删除而消失，**别再把双击弹窗加回来**（窗口总数=点位表条目和、一一对应下切不动）；
+  同"相机+点位"仍只对应一个窗口，`ProductionCoordinator.TryResolveActiveWindow`
+  据此反查唯一窗口）；**拖拽换位任意两窗口可互换（含跨相机，V2.13.1 放开；V2.18.21 起入口=按住点位方块拖到目标格松手）**——窗口↔点位映射本来就是
    "归属相机+点位号"二元组（`WindowPointItem{CameraId,StationNo}`），上相机·点位3 与下相机·点位3
   是不同点位，反查键=(相机,点位) 在两窗口互换后仍唯一（值集合不变），故跨相机交换不会让反查混乱；
   交换只改"窗口↔点位"对应（写回 WindowPointMaps），**不改各相机点位表/程序映射 ModelStationPrograms**；
   恢复默认=重置该型号出厂铺排+全部窗口重新启用。
-  **禁用状态跟随点位迁移（V2.14.20）**：拖拽换位（SwapCells）与编辑点位触发自动互换（EditSelectedPoint）
-  时，**禁用标志 `_enabled[a]/_enabled[b]` 必须随点位条目一起互换**——禁用语义="该窗口对应的点位停了"，
+  **禁用状态跟随点位迁移（V2.14.20）**：拖拽换位（SwapCells）时，**禁用标志 `_enabled[a]/_enabled[b]` 必须随点位条目一起互换**——禁用语义="该窗口对应的点位停了"，
   点位搬到哪扇窗、禁用就跟到哪扇窗，绝不能互换后禁用还留在旧窗口（否则旧窗口换来的点位照常拍、
   新窗口搬入的被禁点位却还在跑）。存储层 WindowEnabled 仍是"窗口序号→布尔"、与 WindowPointMaps 同长
-  对齐，交换时成对搬移即等效"禁用跟点位走"；两处交换都带下标越界防御。
+  对齐，交换时成对搬移即等效"禁用跟点位走"；交换带下标越界防御。
   **格子高亮四态配色（V2.14.21 三态 → V2.18.21 四态，UI 视觉约定）**：WindowPointForm 的格子（`Controls/WindowSlotCell.cs`）有四种高亮状态、互不混淆——
-  普通选中=浅黄（`SelectedColor`，禁用/编辑按钮定位）、拖拽中悬停的目标格=天蓝（`DropTargetColor`）、
-  交换完成（SwapCells / EditSelectedPoint 自动互换）后参与互换的两扇窗=绿色（`SwapDoneColor`，现场 OK=绿
+  普通选中=浅黄（`SelectedColor`，单击选中的提示高亮；V2.18.28 起底部禁用按钮已删、不再用于按钮定位）、拖拽中悬停的目标格=天蓝（`DropTargetColor`）、
+  交换完成（拖拽换位 SwapCells）后参与互换的两扇窗=绿色（`SwapDoneColor`，现场 OK=绿
   成功语义）以 80ms 呼吸脉冲显示约 1.6s 后熄灭（`_swapFlash` + `_flashTimer`，FormClosed 手动 Dispose 防句柄泄漏）、
-  拖拽源格=虚化占位（点位胶囊变"移动中…"）。
+  拖拽源格=方块留空（V2.18.26：方块已被拿起来、原位不画）。
   高亮判定统一走 `EmphasisFor`（优先级：交换完成绿 > 拖拽目标天蓝 > 普通选中浅黄），渲染统一走
   `RefreshCells` + `WindowSlotCell.ApplyState`；**被禁用的格子高亮时保持灰底、只加同色粗边框，绝不能换底色**（否则丢失
   "已禁用"视觉语义）。改高亮渲染先读这两处，禁止各分支各写一套。
   **拖拽换位实现红线（V2.18.21，改拖拽先读）**：不用原生 DragDrop，用手工状态机
   （`MouseDown/MouseMove/MouseUp` + `Capture` + 顶层 ghost `Panel`）：① 超 4px 阈值才进入拖拽，
-  未超阈值松手 = 单击选中（保留【编辑点位】【禁用/启用】定位语义）；② `EndDrag` **必须先把
+  未超阈值松手 = 单击选中（V2.18.28 起禁用入口是右上角圆钮/右键，单击不再承担按钮定位）；② `EndDrag` **必须先把
   `_dragging=false` 再释放 `Capture`**——`Capture=false` 会同步触发 `MouseCaptureChanged`，
   顺序反了会重复收尾（ghost 二次 Dispose/状态错乱），`MouseUp` 里也是先 `EndDrag` 再释放；
   ③ ghost 是窗体顶层 `Panel`（不参与命中测试），位置用 `PointToClient` 换算、**从源胶囊原位浮起并保持
@@ -192,8 +193,9 @@
   否则一按下就瞬移、手感像点位被甩出去；初始位置对齐源胶囊、中心同心，`AnchorGhostToSource` 统一入口）；
   ④ Esc / 松手在空白处 = 取消（不调用 SwapCells，点位零改动），并置 `_suppressNextClick` 吞掉随后的单击；
   ⑤ 落点必须是不同格且该格不是空↔空（空↔空无效果），交换一律走 `SwapCells`（禁用状态跟随点位迁移的唯一实现）。
-  **提示文案两层（V2.18.21）**：`lblHint` 常驻只显示两行核心操作（"按住胶囊拖到目标窗口松手"+ "Esc/空白处取消"），
-  完整规则（窗口序号不交换、拖入空窗口、右键禁用、单击选中、编辑按钮定位…）放 `HintDetailText()` 作
+  **提示文案两层（V2.18.21；V2.18.27/V2.18.28 随之更新）**：`lblHint` 常驻只显示两行核心操作（"按住方块拖到目标窗口松手"
+  +"双击第 2 行改程序号"），
+  完整规则（窗口序号不交换、拖入空窗口、点右上角圆钮或右键禁用、单击选中、第 1 行仅显示…）放 `HintDetailText()` 作
   悬停 ToolTip——**别把 7 行规则塞回标签**（42px 高只放得下两行，多出的会被矩阵盖住，实拍坐实）。
 - **DataGridView ComboBox 列选中行高亮（V2.15.22 血泪）**：`DataGridViewComboBoxColumn` 的单元格使用
   ComboBox 渲染引擎画背景，会**忽略** `DefaultCellStyle.SelectionBackColor`——设置再醒目的蓝色，
@@ -566,9 +568,10 @@ OK/NG 才回退标准格式逐位判定。改动相机读应答/判定逻辑必�
 | `IrisVision/Views/ScannerFailForm.cs` | 扫码枪异常提醒对话框（V2.14.32）：扫码枪读码失败（推 ERROR 等错误文本）时弹窗，提醒检查扫码枪或【人工补录】接手本件；外观对齐 LoginForm（蓝横幅+白面板+【人工补录】蓝主按钮/【稍后处理】白次按钮），回 OK 由 MainForm 调 PromptManualSerial 接手；【稍后处理】**不是放行本件**（V2.14.33：PLC 死等 2，需稍后补录覆盖成 1）；**☐ 今日不再提醒 复选框（V2.14.32 增强）**：勾选后 MainForm 记 `_scannerFailMuteDate=Today`，当日后续失败不再弹窗（次日自动恢复，业务照常）；**打开期间读到真码自动关闭（V2.14.48）**：构造新增可选 `scanners` 参数，订阅每台枪 `SerialNumberScanned`，读到真码自动以"稍后处理"语义关闭（免人工补录） |
 | `IrisVision/Views/ModelIndexEditForm.cs` | 产品型号配置对话框（V2.14.14，按钮入口在设置窗体 PLC 区"产品型号配置…"）：表格维护型号↔PLC序号(40007)映射（V2.14.25 起三列=选中勾选列/序号/型号名称，全居中；右上角【新增】/【删除选中】按钮，勾选多行批量删；**V2.14.29 起新增行必须点【新增】按钮（禁用 DataGridView 自带"* 新行"，防"无法删除未提交的新行"异常）；Delete 键与删除按钮共用同一 DeleteRows 逻辑（优先勾选行、无勾选退选中行），编辑单元格中按 Delete 仅删字符不删行**），前几行预载已有映射、确定才写回 `plc.modelIndexes`（编辑副本深拷贝、取消不影响原配置），由设置窗体【保存】统一写盘；外观对齐 LoginForm 横幅+白面板+蓝主按钮 |
 | `IrisVision/Controls/CameraDisplayControl.cs` | 相机显示窗 + 右下角自绘 OK/NG 徽标（主界面不显示点位标识，点位只走设置界面查询）；左上角窗口编号显隐由配置 `DisplayConfig.WindowIndexVisible` 控制（V2.10.6）。**窗口徽标显隐只随开关走（V2.14.26 还原 V2.14.24 前逻辑）**：`DisplayConfig.WindowOkNgVisible`（默认 true）开着就显示（未判定时默认绿 OK、拿到判定按结果变色），不再受"该窗口是否已拿到相机结果"限制——现场反馈空窗口/未接图时徽标也应在，图异步没取到不能把徽标整个藏掉 |
-| `IrisVision/Controls/WindowSlotCell.cs` | **窗口点位双层格子自绘控件（V2.18.21）**：底层槽位=窗口序号固定标签，上层点位胶囊（"相机·点位N" + ≡ 抓手）可拖动换格；三种模式 `Point/Empty/Disabled`、四种高亮 `None/Selected/DropTarget/SwapDone`（`ApplyState` 唯一入口）、悬停上浮+阴影、80ms 呼吸脉冲 `SetPulse`；**Region 与绘制路径同尺寸（`UiRound.RoundPath`/`RoundStrokePath(Rectangle,…)`）、只 Dispose 自建字体副本** |
+| `IrisVision/Controls/WindowSlotCell.cs` | **窗口点位格子自绘控件（V2.18.21 双层 → V2.18.25 定稿"序号 + 方块两行" → V2.18.27 去掉方块悬停动效 → V2.18.28 加右上角禁用圆钮）**：左上角是窗口序号固定标签（永不交换）、**右上角是 16×16 自绘禁用/启用圆钮**（`DisableButtonBounds` 纯计算命中区、`HitDisableButton` 唯一命中入口、`DrawDisableButton`：未禁用=红圈禁止符〔点它=禁用〕、已禁用=绿圈对勾〔点它=启用〕，符号全用线画、不用 ⊘/✓ 字符防雅黑缺字形；空窗口或格子过小返回 `Rectangle.Empty`；`DrawBadge` 最大宽度已扣按钮区防压字），下方是一个**方块，内部两行**——第 1 行相机名（`PointLabelBounds`，**仅显示、双击不弹窗**，V2.18.27）、第 2 行"P001 · 点位1"即程序号+点位号（`ProgramBadgeBounds`，双击改程序号；未配置显示灰字"未配"）。**程序号必须画在方块内部**（用户明确要求）：程序号是点位的属性、拖拽时整体一起走，分成两个框会暗示"程序号属于窗口"。三种模式 `Point/Empty/Disabled`、四种高亮 `None/Selected/DropTarget/SwapDone`（`ApplyState` 唯一入口，**旧签名保留、新重载加程序号**）、80ms 呼吸脉冲 `SetPulse`；**V2.18.27 删除方块全部悬停动效**——无上浮/不变底色/不亮蓝边，两行不再各自提亮，`Hovered`/`ProgramHovered`/`PointLabelHovered` 三属性与 `OnMouseEnter/Leave/Move` 重写均已删除（**别加回来**，用户明确要求红框方块静默）；**拖拽源格必须留空（V2.18.26）**——`OnPaint` 在 `IsDragSource` 时**跳过方块绘制**（只留空槽位底 + 序号徽标）并把三个命中区清空，因为方块已被"拿起来"跟手移动、原位再画一份等于"一个点位同时出现在两处"（圆钮仍保留，它属于槽位不属于方块）；**宽度三级择优**（`P001 · 点位1` → `P1 · 点1` → `P1·1` → 极端窄格只留点位），**绝不整体丢弃程序号**；**Region 与绘制路径同尺寸（`UiRound.RoundPath`/`RoundStrokePath(Rectangle,…)`）、只 Dispose 自建字体副本** |
+| `IrisVision/Controls/DropdownMenu.cs` | **标题栏下拉菜单（V2.18.24，取代旧"一列蓝色胶囊按钮"）**：`DropdownMenuItem.Action/Separator` 组装菜单项 → `DropdownMenu.Show(host, items)` 弹出**无边框圆角卡片**（10px 圆角 + 1px 描边 + 系统投影，越界翻上/左收）；菜单项是**透明底左对齐文字行**，悬停/键盘选中铺浅蓝圆角高亮 + 左侧 3px 蓝条 + 文字转蓝，禁用项灰字，分组画 1px 分隔线；键盘走 **`ProcessCmdKey`**（不是 KeyDown——子控件上方向键会被对话框键机制吃掉）+ 弹出后显式 `Activate()`（否则 ↑↓/点外面收起全不成立）；尺寸纯函数 `ComputeCardSize`（宽=`max(148, 按钮宽, 文本+32)`、高=`12+行×34+线×9`）供回归用例直测。**【设置 ▾】与【登录】两个菜单共用本控件**。**【V2.18.26 可读性红线】**：① 行控件**必须自己铺 `AppTheme.Surface` 底色**（`OnPaint` 先 `FillRectangle`），**不要用 `Color.Transparent`**——透明绘制依赖父窗体 `OnPaintBackground` 配合，无边框 Form + Region 裁剪时不总生效，失效就露系统浅灰白，而文字按主题取色 → **白底浅灰字**（现场实拍）；② 文字色一律走 **`ContrastFore(BackColor, muted)` 按实际底色亮度选**（亮底深字 38,50,62 / 暗底亮字 242,244,247），**不要按 `AppTheme.IsDark` 直接取 `TextPrimary`**——那假设了"底色与文字同源"，主题/时序一错位就低对比度 |
 | `IrisVision/Views/DirTreeEditForm.cs` | 图片存储目录结构可视化配置（逐级目录 + 文件名规则 + 实时预览 + 时间戳后缀开关 + 存图保留天数，V2.14.12） |
-| `IrisVision/Views/WindowPointForm.cs` | 窗口↔存图点位 + 点位↔相机程序号 可视化配置（格子矩阵编辑点位/**拖拽换位**/恢复默认，V2.13 恢复编辑并按型号存 WindowPointMaps + 相机下拉点位程序表，V1.12.25 同页混排、V1.12.26 两列改下拉选择、V2.12.0 自适应下按相机表铺排矩阵/格子标"相机名·点位号"；**拖拽换位（V2.18.21，取代【交换位置】按钮）**：格子=双层自绘 `Controls/WindowSlotCell`（固定"窗口 N"槽位 + 可拖点位胶囊），手工状态机 MouseDown/Move/Up + Capture + ghost，Esc/空白处取消，单击仍选中；`EmphasisFor` 四态高亮、`MakeRoomForAutoHeader` 给自动标题栏腾位；**相机↔型号单向联动（V2.14.5）**：cmbCamera 恒列所有相机、选定后 cmbModel 只列该相机有点位的型号、切型号不再反过滤相机——见 `ModelCandidatesFor`/`SyncModelForCamera`/`ApplySelections`；**选中行高亮（V2.15.22）**：DataGridViewComboBoxColumn 的 ComboBox 渲染引擎忽略 SelectionBackColor，用 CellPainting 事件强制铺蓝色背景） |
+| `IrisVision/Views/WindowPointForm.cs` | **窗口↔存图点位 + 点位↔相机程序号 配置（V2.18.25 融合改造后；V2.18.27 去掉第 1 行双击与方块悬停动效；V2.18.28 禁用入口搬进格子右上角）**：格子矩阵同时承载三件事——拖点位换位（V2.18.21 拖拽）/ **双击第 2 行改程序号**（V2.18.25）/ **点格子右上角圆钮或右键禁用/启用**（V2.18.28；**底部 `btnDisable`、`ToggleSelectedDisabled`、`UpdateActionButtons` 已全部删除，别再往回加**）；`OnCellMouseDown` **左键第一件事判 `HitDisableButton`**，命中即清拖拽状态→`ToggleWindowDisabled`→返回（不进拖拽状态机、不选中格子），`OnCellMouseUp` 在圆钮区松手直接返回；右键 `ToggleWindowDisabled` 原样保留（空窗口拦下）。结果按型号存 `WindowPointMaps` + 各相机 `ModelStationPrograms`。**格子=「固定窗口号 + 方块两行」**（`Controls/WindowSlotCell`，V2.18.25 定稿）：方块第 1 行相机名（**仅显示**）、第 2 行程序号·点位号（双击改程序号）；**单击只选中、双击才编辑**（用户明确要求）；手工状态机 MouseDown/Move/Up + Capture + ghost（拖拽时方块原样移动），Esc/空白处取消；`EmphasisFor` 四态高亮、`MakeRoomForAutoHeader` 给自动标题栏腾位。**V2.18.25 删掉的旧实现（别再往回加）**：`grpProgram` 相机程序映射分组框（`cmbCamera` 相机下拉 + `dgvPrograms` 点位/程序号表格 + `btnAddProg`/`btnDelProg`）、`btnEditPoint`【编辑点位】按钮，以及 `BuildProgramGrid`/`PopulateCameraItems`/`ModelCandidatesFor`/`SyncModelForCamera`/`ApplySelections`/`RefillStationColumn`/`NumText`/`EnsureGridValuesInCandidates`/`EnsureCandidate`/`_slot`/`ReloadProgramGrid`/`CellText`/`FlushProgramGrid`/`EditSelectedPoint` 与全部 DataGridView 事件。**替代实现四条红线**：① `InitModelSelector` 只保留**型号下拉**并上移到矩阵上方（矩阵按型号铺排，必须能预配别的型号）；② `ResolveProgramNo` 查表口径逐字对齐 `ProductionCoordinator.ResolveProgramForStation`（型号表命中即定论、点位不在表里也不回退默认表），且**必须先读编辑副本 `_programEdits` 再读原配置**（否则刚改完的值显示不出来）；③ `SetProgramNo(-1)` = 从型号表删行（等价旧表格"删除选中行"）；④ 编辑入口在 **`OnCellMouseDoubleClick`**（**只剩** `ProgramBadgeBounds` → `EditProgramForWindow`；`EditPointForWindow` 与 `CameraDisplayName` 已随 V2.18.27 删除，**换点位一律拖拽**），`OnCellMouseDown` 只进拖拽状态机。**编辑弹窗里的 `KxPillComboBox` 必须显式设 `Height = 30`**（只给 Width 时圆角按错误长宽比算 → 被画成扁椭圆，实拍坐实）。客户区 454（原 664） |
 | `docs/IrisVision.md` | **项目文档（V2.10 合并版）**：① 用户使用说明（操作手册）② 系统总览与设备清单 ③ 扫码枪对接 ④ 相机对接 ⑤ PLC 通讯对接与对外协议定义（§5.5）⑥ 计数与结果流转 ⑦ IP/参数速查 ⑧ 版本演进 |
 | `docs/上位机通讯封装范式.md` | 通讯架构技术总结（连接/心跳/重连/UI 解耦范式，跨项目可复用，独立保留） |
 | `IrisVision/tools/Obfuscar/Obfuscar.Console.exe` | 代码混淆器本体（V2.14.31，离线单体 exe，发布时由 build-obfuscated.ps1 调用） |
@@ -600,13 +603,13 @@ OK/NG 才回退标准格式逐位判定。改动相机读应答/判定逻辑必�
 powershell -ExecutionPolicy Bypass -File ".opencode\skills\irisvision-test\scripts\run-all.ps1"
 ```
 
-- **三层验证一条命令跑完**：① 构建（MSBuild Debug 零 error）→ ② 回归用例集（**1027 条**，
+- **三层验证一条命令跑完**：① 构建（MSBuild Debug 零 error）→ ② 回归用例集（**1026 条**，
   `TestRunner.cs` 经 Roslyn csc 编译到 `bin\Debug` 运行，覆盖 SN/型号 ASCII 打包、PLC 从站读写往返、
   配置默认值与旧 json 兼容、扫码错误文本过滤、窗口布局统一模型、点位→程序号映射、密码哈希/DPAPI、
   **S7-300 中转（配置/偏移/Boolean 写法/条码截断/新件清零状态机）**、**本地数据报表（建库/件级汇总/
   点位明细/异步写入/未启用 no-op/显示上限 maxRows）**、**报表导出 Excel（XLSX zip 结构/转义/多表名）**、
   **软件授权 ECDsa（产品身份/设备码/payload/临时密钥签发验签/门禁隔离）**、**用户系统（角色归一/账号名合法性/会话时效/播种/校验/改密/增删/坏行容错）**、I18n；
-  离线可跑不需要现场设备）→ ③ UI 交互回归（**175 条**，真实窗体探针）→ ④ 进程冒烟
+  离线可跑不需要现场设备）→ ③ UI 交互回归（**231 条**，真实窗体探针）→ ④ 进程冒烟
   （启动真实 exe 两轮：存活 + 建站/上电初始化日志关键字）。
 - 任一层失败即非零退出并打印 FAIL 明细（含"期望=…实际=…"）；先甄别是"产品 bug（修代码）"还是
   "既有行为锚点变更（确认约定后同步文档再改断言）"，**禁止为了让测试变绿而盲改断言**。

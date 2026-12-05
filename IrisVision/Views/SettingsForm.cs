@@ -196,38 +196,36 @@ namespace IrisVision.Views
             "· 显示窗口 行/列（勾选自适应时由系统自动计算；不勾时手填【行×列】即窗口总数，\r\n" +
             "   点位不够多出的格子是\"空窗口\"——主界面照常建窗占满显示区，可在\"窗口/点位配置\"里\r\n" +
             "   按住点位胶囊拖到空窗口，把点位分配过去）；\r\n" +
-            "· 窗口/点位配置里的【编辑点位】【恢复默认】两模式下都可用（结果存按型号的 WindowPointMaps），\r\n" +
-            "  换位直接按住点位胶囊拖到另一个窗口即可（可跨相机）；\r\n" +
-            "  空窗口不支持【编辑点位】【禁用/启用】（选中时按钮自动置灰），但可以把点位拖进去。\r\n" +
-            "仍可用：【禁用/启用】窗口、相机程序映射（点位→程序号）。",
+            "· 窗口/点位配置里的【恢复默认】两模式下都可用（结果存按型号的 WindowPointMaps），\r\n" +
+            "  换位直接按住点位方块拖到另一个窗口即可（可跨相机），双击方块第 2 行可改程序号；\r\n" +
+            "  空窗口不支持禁用/启用（不显示右上角圆钮、右键也被拦下），但可以把点位拖进去。\r\n" +
+            "仍可用：点格子右上角圆钮（或右键）禁用/启用窗口。",
             "Auto Fit enabled: the window matrix is laid out automatically by the current product model +\r\n" +
             "each camera's point table (rows/columns are auto-computed).\r\n" +
             "Auto Fit only affects the row/column shape, not point assignment:\r\n" +
             "· Display rows/columns (auto-computed when checked; otherwise manual rows×columns = total windows;\r\n" +
-            "   extra cells are \"empty windows\" — still shown to fill the display area; drag a point pill onto\r\n" +
+            "   extra cells are \"empty windows\" — still shown to fill the display area; drag a point block onto\r\n" +
             "   an empty window in Window/Point Config to assign it);\r\n" +
-            "· Edit Point / Reset Default work in both modes (stored per-model in WindowPointMaps);\r\n" +
-            "   swap points by dragging the point pill onto another window (cross-camera allowed);\r\n" +
-            "   Empty windows do NOT support Edit Point / Disable (buttons greyed out), but accept dropped points.\r\n" +
-            "Still available: Disable/Enable windows, camera program mapping (point → program).");
+            "· Reset Default works in both modes (stored per-model in WindowPointMaps);\r\n" +
+            "   swap points by dragging the point block onto another window (cross-camera allowed);\r\n" +
+            "   double-click row 2 of a block to change its program;\r\n" +
+            "   Empty windows do NOT support Disable (no top-right button; right-click is blocked), but accept dropped points.\r\n" +
+            "Still available: click a cell's top-right round button (or right-click) to disable/enable it.");
         }
 
-        /// <summary>"窗口/点位配置..."按钮 ToolTip（V2.12.1 统一模型；V2.13 起支持手动编辑；V2.13.1 交换放开跨相机；V2.14.2 编辑点位自动互换 + 取消不生效；V2.15.0 国际化改方法按语言返回；V2.18.21 换位改拖拽）。</summary>
+        /// <summary>"窗口/点位配置..."按钮 ToolTip（V2.12.1 统一模型；V2.13 起支持手动编辑；V2.13.1 交换放开跨相机；V2.14.2 编辑点位自动互换 + 取消不生效；V2.15.0 国际化改方法按语言返回；V2.18.21 换位改拖拽；V2.18.27 去掉编辑点位入口）。</summary>
         private string AutoFitPointsButtonTipText()
         {
             return I18n.T(
-            "窗口/点位配置：格子显示\"窗口编号 + 归属相机·点位号\"，矩阵跟随【型号】联动。\r\n" +
-            "默认按\"前上相机后下相机\"铺排；可【编辑点位】（从相机点位表全部点位里选，选到被占用点位\r\n" +
-            "自动与该窗口互换）、【按住点位胶囊拖到另一个窗口即交换位置】（可跨相机；交换的是\"窗口↔点位\"\r\n" +
-            "对应，不改相机点位/程序表）、【恢复默认】（重置该型号铺排并全部启用）、【禁用/启用】窗口、\r\n" +
-            "并配置【相机程序映射】（相机+型号 → 点位 → 相机程序号）。改动点【确定】才写回，点【取消】不生效。",
-            "Window/Point Config: each cell shows \"window number + camera·point number\"; the matrix follows the model.\r\n" +
-            "Default layout: up camera first, then down camera. You can Edit Point (pick from all points of the\r\n" +
-            "model's camera tables; picking an occupied point auto-swaps with that window), drag the point pill\r\n" +
-            "onto another window to swap (cross-camera OK; swaps the window↔point mapping, does NOT change\r\n" +
-            "camera point/program tables), Reset Default (reset this model's layout and enable all windows),\r\n" +
-            "Disable/Enable windows, and configure Camera Program Mapping (camera+model → point → program).\r\n" +
-            "Changes apply on OK; Cancel keeps the old values.");
+            "窗口/点位配置：格子显示\"窗口编号 + 相机名 + 程序号·点位号\"，矩阵跟随【型号】联动。\r\n" +
+            "默认按\"前上相机后下相机\"铺排；【按住点位方块拖到另一个窗口即交换位置】（可跨相机；交换的是\"窗口↔点位\"\r\n" +
+            "对应，不改相机点位/程序表）、【双击方块第 2 行改程序号】、【恢复默认】（重置该型号铺排并全部启用）、\r\n" +
+            "【点格子右上角圆钮或右键】禁用/启用窗口。第 1 行相机名只作显示（双击不弹窗）。改动点【确定】才写回，点【取消】不生效。",
+            "Window/Point Config: each cell shows \"window number + camera name + program·point number\"; the matrix follows the model.\r\n" +
+            "Default layout: up camera first, then down camera. Drag the point block onto another window to swap\r\n" +
+            "(cross-camera OK; swaps the window↔point mapping, does NOT change camera point/program tables),\r\n" +
+            "double-click row 2 to change the program, Reset Default (reset this model's layout and enable all windows),\r\n" +
+            "and disable/enable a window by clicking its top-right round button (or right-clicking). Row 1 (camera name) is display-only. Changes apply on OK; Cancel keeps the old values.");
         }
 
         /// <summary>
@@ -819,8 +817,8 @@ namespace IrisVision.Views
                 "鼠标放到主界面任一显示窗口内停留片刻，是否弹出【双击放大/还原】气泡提示。\r\n默认勾选（方便新手操作员发现双击功能）；现场嫌气泡挡画面可取消勾选，保存后即时生效。",
                 "Show the \"double-click to zoom\" bubble when hovering over a display window.\r\nOn by default; uncheck if the bubble blocks the view. Takes effect immediately after Save."));
             tip.SetToolTip(chkAutoFit, I18n.T(
-                "勾选【自适应】后主界面窗口矩阵【不再手动指定行列】，而是按当前产品型号 + 各相机\r\n\"点位→程序号\"表自动铺排（窗口总数=各相机点位和、前上相机后下相机）。\r\n\r\n【自适应只影响行/列形状，不影响点位配置】\r\n· 显示窗口 行/列 输入框（勾选时行列由系统自动算，不勾时可手填排列宽度）；\r\n· 窗口/点位配置里的【编辑点位】【恢复默认】两模式下都可编辑，换位直接拖拽点位胶囊；\r\n仍可用：【禁用/启用】窗口、相机程序映射（点位→程序号）。",
-                "Auto Fit: the window matrix is no longer sized manually — rows/columns are computed from\r\nthe current model + each camera's point→program table (total = sum of camera points,\r\nup camera first then down camera).\r\n\r\nAuto Fit only affects the row/column shape, not point assignment:\r\n· Rows/columns inputs are auto-computed while checked;\r\n· Edit Point / Reset Default stay available in both modes; swap points by dragging the pill;\r\nStill available: Disable/Enable windows, camera program mapping."));
+                "勾选【自适应】后主界面窗口矩阵【不再手动指定行列】，而是按当前产品型号 + 各相机\r\n\"点位→程序号\"表自动铺排（窗口总数=各相机点位和、前上相机后下相机）。\r\n\r\n【自适应只影响行/列形状，不影响点位配置】\r\n· 显示窗口 行/列 输入框（勾选时行列由系统自动算，不勾时可手填排列宽度）；\r\n· 窗口/点位配置里的【恢复默认】两模式下都可编辑，换位直接拖拽点位方块、双击第 2 行改程序号；\r\n仍可用：点格子右上角圆钮（或右键）禁用/启用窗口。",
+                "Auto Fit: the window matrix is no longer sized manually — rows/columns are computed from\r\nthe current model + each camera's point→program table (total = sum of camera points,\r\nup camera first then down camera).\r\n\r\nAuto Fit only affects the row/column shape, not point assignment:\r\n· Rows/columns inputs are auto-computed while checked;\r\n· Reset Default stays available in both modes; swap points by dragging the block; double-click row 2 to change the program;\r\nStill available: click a cell's top-right round button (or right-click) to disable/enable it."));
             tip.SetToolTip(btnDelCam, I18n.T(
                 "删除选中的相机行；未选中时先点选要删的行。",
                 "Delete the selected camera row; select a row first if none is selected."));
