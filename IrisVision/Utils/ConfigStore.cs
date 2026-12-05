@@ -447,9 +447,14 @@ namespace IrisVision.Utils
         {
             // V2.14.18：窗口总数 = 布局窗口数（自适应=点位数；非自适=行列乘积、含空窗口），
             // 与主窗体 BuildWindowGrid / WindowPointForm / 协调器走同一套 ResolveLayout。
+            // V2.18.32：额外窗口数按型号取（WindowPointForm【增加窗口】写入 ExtraWindows）；
+            // 旧配置没有该字段（0），非自适下由 ResolveLayout 的 max(行×列, 点位数+额外窗口)
+            // 原样保留旧的"行×列空窗口"，窗口数不会缩水。
+            int extraWindows = Models.DisplayConfig.ExtraWindowsFor(
+                cfg.Display.WindowPointMaps, cfg.ProductModel);
             var layout = Models.DisplayConfig.ResolveLayout(
                 cfg.Cameras, cfg.ProductModel,
-                cfg.Display.AutoFit, cfg.Display.Rows, cfg.Display.Columns);
+                cfg.Display.AutoFit, cfg.Display.Rows, cfg.Display.Columns, extraWindows);
             int windowCount = layout.windowCount;
 
             var map = cfg.Display.WindowStationMap ?? new List<int>();
@@ -506,18 +511,18 @@ namespace IrisVision.Utils
 
             foreach (var model in models)
             {
+                // 先按型号找已有表（无 Linq 手工查找）；额外窗口数取该表的 ExtraWindows
+                // （V2.18.32【增加窗口】写入，缺表/旧配置=0）。
+                Models.ModelWindowPointMap found = FindWindowPointMap(maps, model);
+                int extraWindows = found == null ? 0 : Math.Max(0, found.ExtraWindows);
+
                 // 每个型号一张默认铺排表。窗口总数 = 该型号 ResolveLayout.windowCount
-                // （自适应=点位和；非自适=行列乘积、含空窗口），见 EnsureStationMap 注释。
+                // （自适应=点位和+额外窗口；非自适=max(行×列, 点位和+额外窗口)、含空窗口），
+                // 见 EnsureStationMap 注释。
                 var layout = Models.DisplayConfig.ResolveLayout(
                     cfg.Cameras, model,
-                    cfg.Display.AutoFit, cfg.Display.Rows, cfg.Display.Columns);
+                    cfg.Display.AutoFit, cfg.Display.Rows, cfg.Display.Columns, extraWindows);
                 var def = Models.DisplayConfig.DefaultWindowPointMap(cfg.Cameras, model, layout.windowCount);
-                Models.ModelWindowPointMap found = null;          // 手工查找同名型号表（无 Linq）
-                for (int i = 0; i < maps.Count; i++)
-                {
-                    if (maps[i] != null && string.Equals(maps[i].ModelName, model, StringComparison.OrdinalIgnoreCase))
-                    { found = maps[i]; break; }
-                }
                 if (found == null)
                 {
                     // 型号没配表：新建默认铺排表（用户在该型号下未编辑过 → 默认=出厂铺排）
@@ -539,6 +544,22 @@ namespace IrisVision.Utils
                 }
                 // 长度恰好匹配且全为有效 ID（当前相机均存在）→ 保留用户手动编辑过的映射，不动
             }
+        }
+
+        /// <summary>
+        /// 按型号名在 WindowPointMaps 里找表（大小写不敏感）；找不到返回 null。
+        /// 【V2.18.32】EnsureStationMap / EnsureWindowPointMaps 共用，避免两处各写一遍遍历。
+        /// </summary>
+        private static Models.ModelWindowPointMap FindWindowPointMap(
+            List<Models.ModelWindowPointMap> maps, string model)
+        {
+            if (maps == null || string.IsNullOrWhiteSpace(model)) return null;
+            for (int i = 0; i < maps.Count; i++)
+            {
+                if (maps[i] != null && string.Equals(maps[i].ModelName, model, StringComparison.OrdinalIgnoreCase))
+                    return maps[i];
+            }
+            return null;
         }
 
         /// <summary>

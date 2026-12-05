@@ -41,7 +41,8 @@ namespace IrisVision.Services
         private readonly StringBuilder _line = new StringBuilder();
         private DateTime _lastFailLogAt = DateTime.MinValue;   // 上次记录"连接失败/超时"日志的时间（30s 节流，防刷屏）
         private volatile bool _disposed;
-        private bool _connected;        // 当前连接状态缓存，用于 ConnectionChanged 边沿检测（状态没变不发事件）
+        private volatile bool _connected;   // 当前连接状态缓存，用于 ConnectionChanged 边沿检测（状态没变不发事件）；
+                                            // V2.18.31 起 IsOpen 直接读它，不再进锁（原因见 IsOpen 注释）
 
         /// <summary>重连节流间隔（毫秒）</summary>
         private const int ReconnectMs = 3000;
@@ -75,18 +76,16 @@ namespace IrisVision.Services
 
         public ScannerTcpService(ScanConfig cfg) => _cfg = cfg;
 
-        /// <summary>是否已连接（供界面/日志判断，非主要状态来源）</summary>
-        public bool IsOpen
-        {
-            get
-            {
-                lock (_lock)
-                {
-                    try { return _tcp != null && _tcp.Connected; }
-                    catch { return false; }
-                }
-            }
-        }
+        /// <summary>是否已连接（供界面/日志判断，非主要状态来源）。
+        /// <para><b>V2.18.31 性能红线——禁止在这里 lock(_lock)</b>：Worker 线程是<b>持着
+        /// _lock 做 TryConnect 的</b>（后台自动重连，见 Worker），对不可达的现场 IP 最长会
+        /// 阻塞 ConnectTimeoutMs=2s。旧实现这里 lock 后读 _tcp.Connected，导致<b>任意 UI 线程
+        /// 读一次连接状态都要等后台重连</b>（实测开发者模式窗体打开 913ms，其中 867ms 卡在
+        /// 本 getter 等锁）——界面"打开很慢"的根因。现在直接返回无锁缓存字段 _connected
+        /// （连接成功/断流由 SetConnected 在两边沿维护，语义与"是否已连接"一致，
+        /// 且比 TcpClient.Connected 更可靠），UI 读状态恒为微秒级。</para>
+        /// <para>改这里前先想清楚：任何可能阻塞 >1ms 的调用都不许放进来。</para></summary>
+        public bool IsOpen => _connected;
 
         /// <summary>启动后台连接与读取线程。幂等：重复调用不叠加线程。
         /// 立即返回 true（实际连接在后台线程异步进行，失败自动重连，不阻塞调用方）。

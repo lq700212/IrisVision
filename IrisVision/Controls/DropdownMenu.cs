@@ -4,7 +4,7 @@
 // 【干什么】给【设置 ▾】/【登录】这类标题栏按钮弹一个**现代菜单卡片**：
 //   · 白/深灰卡片 + 1px 描边 + 10px 圆角 + 系统投影；
 //   · 每个菜单项是"透明底的一行文字"，左对齐；悬停时该行铺浅蓝圆角高亮、
-//     左侧出现 3px 蓝色指示条、文字转蓝（深色主题转亮蓝）；
+//     文字转蓝（深色主题转亮蓝）。
 //   · 分组之间画 1px 分隔线（左右缩进 16px）；
 //   · 支持禁用项（灰字、不响应鼠标）；
 //   · 支持 ↑/↓ 移动选中、Enter/Space 执行、Esc 关闭；失焦自动关闭。
@@ -23,7 +23,7 @@
 //
 // 【界面布局】
 //   ┌─────────────────────────┐  ← 卡片：圆角 10 + 1px 描边 + 投影
-//   │ ▏系统配置               │  ← 悬停行：浅蓝圆角高亮 + 左侧蓝条 + 蓝字
+//   │   系统配置               │  ← 悬停行：浅蓝圆角高亮 + 蓝字
 //   │   软件调试               │  ← 常态行：透明底 + 主文字色
 //   │  ──────────────────     │  ← 分隔线（左右缩进 16px）
 //   │   English                │
@@ -140,13 +140,16 @@ namespace IrisVision.Controls
         /// <summary>文字右边距（px）。</summary>
         public const int TextRightPadding = 16;
 
+        /// <summary>
+        /// 菜单文字最小字号（pt，V2.18.30）。
+        /// <para>标题栏按钮字体是 9pt（96 DPI 下仅 12px），菜单直接继承会"小一号、笔画发细"
+        /// （用户实拍反馈"字体看不清"）。菜单是"先看清再点"的文字，字号下限提到 10pt
+        /// ——与主窗体默认字体同档，比按钮更醒目。</para>
+        /// </summary>
+        private const float MinMenuFontPointSize = 10f;
+
         /// <summary>行内高亮圆角半径（px）。比卡片小，看起来像"卡片里的一块高亮"。</summary>
         private const int RowHighlightRadius = 6;
-
-        /// <summary>悬停行左侧指示条：宽 3px、高 16px、距行左 6px。</summary>
-        private const int IndicatorWidth = 3;
-        private const int IndicatorHeight = 16;
-        private const int IndicatorLeft = 6;
 
         /// <summary>
         /// 卡片尺寸纯函数（V2.18.24，供回归用例直测；不创建任何控件）。
@@ -185,6 +188,12 @@ namespace IrisVision.Controls
         {
             if (host == null || items == null) return;
 
+            // ===== 0. 菜单字体（V2.18.30）：宿主按钮 9pt 偏小，菜单文字统一≥10pt =====
+            // 【所有权】字号已达标时直接借用 host.Font（绝不 Dispose 宿主引用）；
+            // 只有需要放大时才 new 同族同字重副本，卡片关闭时释放（见下方 FormClosed）。
+            Font menuFont = ResolveMenuFont(host.Font);
+            bool ownsMenuFont = !ReferenceEquals(menuFont, host.Font);
+
             // ===== 1. 统计有效项并测量文本宽度 =====
             // 空项（null）直接忽略；只有分隔线没有可点项时不弹（空白菜单没意义）。
             int itemCount = 0;
@@ -199,7 +208,9 @@ namespace IrisVision.Controls
                     continue;
                 }
                 itemCount++;
-                Size need = TextRenderer.MeasureText(it.Text ?? string.Empty, host.Font,
+                // 必须用菜单实际显示字体测量（V2.18.30：改字号后测量与显示同步，
+                // 否则文字会被 EndEllipsis 截断或多留一段空白）。
+                Size need = TextRenderer.MeasureText(it.Text ?? string.Empty, menuFont,
                     new Size(int.MaxValue, int.MaxValue),
                     TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
                 if (need.Width > maxTextW) maxTextW = need.Width;
@@ -227,7 +238,8 @@ namespace IrisVision.Controls
                 // 但仍显式设一次，防以后把 MinCardWidth 调小踩坑。
                 MinimumSize = new Size(1, 1),
                 BackColor = AppTheme.Surface,
-                Font = host.Font,                  // 引用主按钮字体（不 new 副本）
+                // V2.18.30：菜单文字 ≥10pt（见 ResolveMenuFont），测量/显示/行继承同一字体。
+                Font = menuFont,
             };
             form.ClientSize = card;
             // 卡片圆角：窗口 Region 负责"形状"，Paint 负责"描边"，两者半径/尺寸同源。
@@ -320,8 +332,14 @@ namespace IrisVision.Controls
             };
 
             // ===== 5. 失焦关闭 + 关闭释放 =====
+            // 【字体所有权】行控件继承窗体字体（借用引用），窗体 Dispose 不会释放 Font；
+            // 只有 ownsMenuFont=true（本菜单自建副本）时才在这里手动释放，绝不碰宿主引用。
             form.Deactivate += (s, e) => { try { form.Close(); } catch { } };
-            form.FormClosed += (s, e) => { try { form.Dispose(); } catch { } };
+            form.FormClosed += (s, e) =>
+            {
+                try { form.Dispose(); } catch { }
+                if (ownsMenuFont) { try { menuFont.Dispose(); } catch { } }
+            };
 
             // ===== 6. 弹出位置：按钮下方 4px 左对齐；越界翻到上方/向左收 =====
             Point topLeft = host.PointToScreen(new Point(0, host.Height + 4));
@@ -372,10 +390,29 @@ namespace IrisVision.Controls
             return Blend(AppTheme.Surface, AppTheme.PrimaryBlue, AppTheme.IsDark ? 0.30f : 0.10f);
         }
 
-        /// <summary>悬停行文字/指示条色：浅色=品牌蓝；深色=亮蓝（深底上纯蓝对比度不够）。</summary>
+        /// <summary>悬停行文字色：浅色=品牌蓝；深色=亮蓝（深底上纯蓝对比度不够）。</summary>
         private static Color ResolveHotText()
         {
             return AppTheme.IsDark ? Color.FromArgb(120, 190, 245) : AppTheme.PrimaryBlue;
+        }
+
+        /// <summary>
+        /// 解析菜单实际使用的字体（V2.18.30）：宿主按钮字体 ≥10pt 就直接沿用，
+        /// 否则派生"同字体族 + 同字重 + 10pt"的副本。
+        /// <para>【为什么要放大】标题栏按钮是 9pt，96 DPI 下只有 12px；菜单行高 34px，
+        /// 12px 字放在中间四周留白很多，视觉上"小一号 + 笔画细"。菜单是用户要先看清
+        /// 再点的文字，10pt（约 13px，与主窗体默认字体同档）明显更实。</para>
+        /// <para>【所有权】返回宿主引用时调用方不能 Dispose；返回副本时由调用方负责释放
+        /// （<see cref="Show"/> 用 ReferenceEquals 记录 ownsMenuFont）。</para>
+        /// </summary>
+        private static Font ResolveMenuFont(Font hostFont)
+        {
+            if (hostFont == null)
+                return new Font("Microsoft YaHei", MinMenuFontPointSize);
+            if (hostFont.SizeInPoints >= MinMenuFontPointSize)
+                return hostFont;   // 借用引用：调用方不释放
+            return new Font(hostFont.FontFamily, MinMenuFontPointSize,
+                hostFont.Style, GraphicsUnit.Point);
         }
 
         /// <summary>
@@ -385,6 +422,8 @@ namespace IrisVision.Controls
         /// 一对低对比度组合。改成只看**这一行实际铺的底色**，亮底给深字、暗底给亮字，
         /// 任何主题/时序组合下都不会再出现"看不清"。</para>
         /// <para>阈值 0.5 是感知亮度（0.299R+0.587G+0.114B 归一化），中灰附近偏保守。</para>
+        /// <para>V2.18.30 文字色加深一档（38,50,62 → 28,37,48）：配合 10pt 字号，
+        /// 白底上笔画更实、不再发灰。</para>
         /// </summary>
         /// <param name="background">该行实际铺的底色</param>
         /// <param name="muted">true=次要文字（禁用项），对比度略降但仍可读</param>
@@ -393,7 +432,7 @@ namespace IrisVision.Controls
             double lum = (0.299 * background.R + 0.587 * background.G + 0.114 * background.B) / 255.0;
             bool light = lum >= 0.5;
             if (light)
-                return muted ? Color.FromArgb(110, 110, 110) : Color.FromArgb(38, 50, 62);
+                return muted ? Color.FromArgb(110, 110, 110) : Color.FromArgb(28, 37, 48);
             return muted ? Color.FromArgb(160, 165, 172) : Color.FromArgb(242, 244, 247);
         }
 
@@ -490,7 +529,7 @@ namespace IrisVision.Controls
 
         /// <summary>
         /// 菜单中的一行（普通项或分隔线）。自绘：透明底（露出卡片底色）+
-        /// 悬停/选中的浅蓝圆角高亮 + 左侧蓝色指示条 + 左对齐文字。
+        /// 悬停/选中的浅蓝圆角高亮 + 左对齐文字。
         /// </summary>
         private sealed class DropdownRow : Control
         {
@@ -581,8 +620,11 @@ namespace IrisVision.Controls
             {
                 Graphics g = e.Graphics;
                 g.SmoothingMode = SmoothingMode.AntiAlias;
-                // 自绘底色上用灰度抗锯齿渲染：ClearType 子像素在自绘区域会出现彩色毛边。
-                g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+                // 【V2.18.30 改回 ClearType】旧注释"自绘区域用灰度抗锯齿防彩色毛边"的前提
+                // 已经不存在：V2.18.26 起行控件先铺**不透明**底色，ClearType 子像素渲染
+                // 不会与透明像素混合出彩色毛边。ClearTypeGridFit 让系统按 ClearType 渲染
+                // （TextRenderer 走 GDI，最终取系统字体平滑设置），小字号笔画更实。
+                g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
 
                 // 【V2.18.26】先自己铺卡片底色（不依赖透明透传，见构造函数注释）。
                 // 用 BackColor 而非 AppTheme.Surface：构造函数已按打开时主题赋值，
@@ -613,16 +655,6 @@ namespace IrisVision.Controls
                     using (var brush = new SolidBrush(ResolveHotBack()))
                     {
                         g.FillPath(brush, path);
-                    }
-                    // 左侧 3px 指示条（垂直居中），强化"当前指向哪一项"。
-                    Color accent = ResolveHotText();
-                    int barX = 2 + IndicatorLeft;
-                    int barY = (Height - IndicatorHeight) / 2;
-                    using (GraphicsPath bar = UiRound.RoundPath(
-                        new Rectangle(barX, barY, IndicatorWidth, IndicatorHeight), false, 2))
-                    using (var brush = new SolidBrush(accent))
-                    {
-                        g.FillPath(brush, bar);
                     }
                 }
 

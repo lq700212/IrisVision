@@ -47,15 +47,28 @@ namespace IrisVision.Controls
 
         public OkNgBadge()
         {
-            // 徽标不参与字体缩放，保持固定逻辑尺寸；值为继承自父窗体的状态即可
+            // 【V2.18.31 修"四角残留直角脏边"】Control 默认不支持透明背景：
+            // OnPaint 里虽然只画圆角路径，但 WinForms 在 OnPaint 之前会先用 BackColor
+            // 铺满**整个客户端矩形**，四角就是四块实色。此前徽标挂在 CameraDisplayControl
+            // 上，露出的是卡片底色（淡蓝/深灰），叠在照片上看起来像"圆角外还有直角边框"。
+            // 开启 SupportsTransparentBackColor + BackColor=Transparent 后，圆角外区域
+            // 交给父控件重绘（现父级为显示照片的 PictureBox，会把照片原样画出来），
+            // 白底+彩框之外与照片无缝相接。
+            SetStyle(ControlStyles.UserPaint
+                      | ControlStyles.AllPaintingInWmPaint
+                      | ControlStyles.OptimizedDoubleBuffer
+                      | ControlStyles.SupportsTransparentBackColor
+                      | ControlStyles.ResizeRedraw, true);
+            // 徽标不参与字体缩放，保持固定逻辑尺寸
             Font = new Font("Microsoft YaHei", 10F, FontStyle.Bold);
-            DoubleBuffered = true;
+            BackColor = Color.Transparent;
         }
 
         /// <summary>
         /// 自绘：先画白底圆角 + 彩色圆角框，再居中画彩色文字。
         /// <para>V2.18.16：徽标由直角改为**圆角**，与标题栏 OK/NG 胶囊、各按钮同一视觉口径。
-        /// 只画圆角路径、不设 Region——四角外不填充，露出父容器深灰底，天然是圆角；
+        /// 只画圆角路径、不设 Region——四角外不填充；配合构造函数的透明背景，
+        /// 四角透出父级照片（V2.18.31 修正：此前父级是卡片容器，四角会露卡片底色）。
         /// 描边走 KxRoundPath.StrokePath（内缩 1px），2px 边不会被控件边界裁掉半截。</para>
         /// </summary>
         protected override void OnPaint(PaintEventArgs e)

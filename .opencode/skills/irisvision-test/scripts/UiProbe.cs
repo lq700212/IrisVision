@@ -160,6 +160,40 @@ internal static class UiProbe
                     Eq("卡片无边框（Region 裁不出系统边框）",
                         FormBorderStyle.None, popup.FormBorderStyle);
 
+                    // 【V2.18.31】去掉悬停行左侧 3px 蓝色指示条（用户反馈"不好看"）。
+                    // 防回归：若常量/绘制被加回来，本断言先失败。
+                    Check("V2.18.31 菜单行无左侧指示条常量（已删除）",
+                        typeof(DropdownMenu).GetField("IndicatorWidth",
+                            BindingFlags.Static | BindingFlags.NonPublic) == null);
+
+                    // 【V2.18.30 菜单字体下限 10pt】ResolveMenuFont 是私有静态纯函数，反射直测：
+                    // ① 宿主 9pt → 派生 10pt 自建副本（沿用字体族/字重，供 FormClosed 释放）；
+                    // ② 宿主已 ≥10pt → 借用原引用，绝不新建（字体所有权红线）。
+                    MethodInfo rmf = typeof(DropdownMenu).GetMethod("ResolveMenuFont",
+                        BindingFlags.Static | BindingFlags.NonPublic);
+                    Check("V2.18.30 ResolveMenuFont 存在（菜单字体可直测）", rmf != null);
+                    if (rmf != null)
+                    {
+                        using (var small = new Font("Microsoft YaHei", 9F))
+                        {
+                            var bigger = (Font)rmf.Invoke(null, new object[] { small });
+                            Check("V2.18.30 宿主 9pt → 菜单字体 ≥10pt",
+                                bigger != null && bigger.SizeInPoints >= 10f);
+                            Check("V2.18.30 派生字体沿用宿主字体族/字重",
+                                bigger != null && bigger.FontFamily.Name == small.FontFamily.Name
+                                && bigger.Style == small.Style);
+                            Check("V2.18.30 派生字体是自建副本（非宿主引用）",
+                                bigger != null && !ReferenceEquals(bigger, small));
+                            if (bigger != null) bigger.Dispose();
+                        }
+                        using (var already = new Font("Microsoft YaHei", 10.5F))
+                        {
+                            var borrowed = (Font)rmf.Invoke(null, new object[] { already });
+                            Check("V2.18.30 宿主已 ≥10pt 时借用原引用（不新建）",
+                                ReferenceEquals(borrowed, already));
+                        }
+                    }
+
                     // 键盘接线：KeyHandler 必须已装配（只挂 KeyDown 会完全失灵，V2.18.24 实测）
                     FieldInfo kh = popup.GetType().GetField("KeyHandler",
                         BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
@@ -498,9 +532,10 @@ internal static class UiProbe
             Check("窗3 未配置 → 文字不是 P0（是'未配'）",
                 c10.ProgramText != "P0" && c10.ProgramText.Length > 0);
 
-            // ── ⑤ 单击/双击分工（V2.18.25 用户要求：单击只选中、双击才编辑；V2.18.27 双击只剩程序号）──
-            // 直接调 EditProgramForWindow 会弹模态框卡住探针，
-            // 所以只验证"命中分支的方向对不对"：用反射读 _dragArmed 是否被留在 false。
+            // ── ⑤ 单击/双击分工（V2.18.25：单击只选中、双击才编辑；V2.18.32：双击整格弹【窗口N】）──
+            // 直接调 EditWindowPoint 会弹模态框卡住探针，所以只验证：
+            //   ① 两段命中区方向正确；② 新方法存在、旧的两个编辑入口已合并删除；
+            //   ③ 双击右上角禁用圆钮必须直接返回（安全调用，不弹框）。
             Check("程序号段包含其中心点",
                 c00.ProgramBadgeBounds.Contains(
                     c00.ProgramBadgeBounds.X + c00.ProgramBadgeBounds.Width / 2,
@@ -537,18 +572,30 @@ internal static class UiProbe
                 typeof(WindowPointForm).GetMethod("OnCellMouseDoubleClick",
                     BindingFlags.NonPublic | BindingFlags.Instance) != null);
 
-            // 【V2.18.27 用户要求】第 1 行相机名的双击改点位入口删除：
-            //   ① EditPointForWindow 方法必须不存在（删干净，防止又被加回来）；
-            //   ② 双击落在点位段上必须"什么都不做"——新实现只认 ProgramBadgeBounds 分支，
-            //      这里直接调用是安全的（不会弹模态框卡住探针），调用后拖拽状态不变即通过。
-            Check("V2.18.27 旧 EditPointForWindow 已删除",
+            // 【V2.18.32 用户需求】双击整格 = 弹【窗口 N】编辑框（左边程序号、右边点位号），
+            // 空窗口也能双击设置点位。V2.18.27 的两个旧入口（只改程序号/只改点位）已合并删除。
+            Check("V2.18.32 新编辑入口 EditWindowPoint 已实现",
+                typeof(WindowPointForm).GetMethod("EditWindowPoint",
+                    BindingFlags.NonPublic | BindingFlags.Instance) != null);
+            Check("V2.18.32 旧 EditProgramForWindow 已合并删除",
+                typeof(WindowPointForm).GetMethod("EditProgramForWindow",
+                    BindingFlags.NonPublic | BindingFlags.Instance) == null);
+            Check("V2.18.32 旧 EditPointForWindow 已删除",
                 typeof(WindowPointForm).GetMethod("EditPointForWindow",
                     BindingFlags.NonPublic | BindingFlags.Instance) == null);
-            bool dragArmedBak = (bool)GetField(form, "_dragArmed");
-            Call(form, "OnCellMouseDoubleClick", 0, c00, onPointSeg);
-            Application.DoEvents();
-            Check("V2.18.27 双击点位段不弹窗、不改变拖拽状态",
-                (bool)GetField(form, "_dragArmed") == dragArmedBak);
+            // 双击右上角禁用圆钮必须直接返回（命中即 return，不会弹模态框）——这是探针唯一能安全
+            // 真调 OnCellMouseDoubleClick 的路径；顺带锁住"圆钮区域优先于编辑"的分支顺序。
+            Rectangle db = c00.DisableButtonBounds;
+            Check("V2.18.32 禁用圆钮命中区已登记", db.Width > 0 && db.Height > 0);
+            if (db.Width > 0)
+            {
+                bool dragArmedBak = (bool)GetField(form, "_dragArmed");
+                Call(form, "OnCellMouseDoubleClick", 0, c00,
+                    new MouseEventArgs(MouseButtons.Left, 2, db.X + 2, db.Y + 2, 0));
+                Application.DoEvents();
+                Check("V2.18.32 双击禁用圆钮不弹编辑框、不改变拖拽状态",
+                    (bool)GetField(form, "_dragArmed") == dragArmedBak);
+            }
 
             // 【V2.18.27 悬停动效全删】控件上的悬停状态属性不得再存在——用户明确要求
             // 红框方块不要悬停动效（上浮/变底色/蓝边/行内提亮都去掉）。
@@ -577,6 +624,116 @@ internal static class UiProbe
                 saved.Append("[").Append(p.StationNo).Append("→").Append(p.ProgramNo).Append("]");
             Console.WriteLine("    写回上相机U171表: " + saved);
             Eq("点确定写回 U171 表（点位1→0 / 2→7）", "[1→0][2→7]", saved.ToString());
+
+            // ── ⑦-b V2.18.32【增加窗口】+ ExtraWindows 写回（用户需求）──
+            // 按钮/数量框必须真实存在；点一次给当前型号追加 N 个空窗口（Points 尾部 null），
+            // 点确定才写回 ModelWindowPointMap.ExtraWindows（未点过的型号不得被折算值污染）。
+            Check("V2.18.32 增加窗口按钮存在", form.Controls.Find("btnAddWindow", true).Length == 1);
+            var nudAdd = form.Controls.Find("nudAddCount", true);
+            Check("V2.18.32 数量输入框存在（1~100）",
+                nudAdd.Length == 1 && nudAdd[0] is NumericUpDown
+                && ((NumericUpDown)nudAdd[0]).Minimum == 1
+                && ((NumericUpDown)nudAdd[0]).Maximum >= 100);
+            int winBefore = (int)GetField(form, "_windowCount");
+            Call(form, "AddWindows", 2);
+            int winAfter = (int)GetField(form, "_windowCount");
+            Eq("V2.18.32 增加 2 窗（4→6）", winBefore + 2, winAfter);
+            var mapAdd = (List<WindowPointItem>)Call(form, "_windowEditMap");
+            Eq("V2.18.32 映射长度=新窗口数", winAfter, mapAdd.Count);
+            Check("V2.18.32 新增窗口=空窗口(null)",
+                mapAdd[winAfter - 1] == null && mapAdd[winAfter - 2] == null);
+
+            typeof(WindowPointForm).GetMethod("OnOk", BindingFlags.NonPublic | BindingFlags.Instance)
+                .Invoke(form, null);
+            var mapsTarget = (List<ModelWindowPointMap>)GetField(form, "_windowPointMapsTarget");
+            var u171map = mapsTarget.First(x => string.Equals(x.ModelName, "U171", StringComparison.OrdinalIgnoreCase));
+            Eq("V2.18.32 ExtraWindows 写回 2", 2, u171map.ExtraWindows);
+            Eq("V2.18.32 Points 长度同步", winAfter, u171map.Points.Count);
+
+            // ── ⑦-c V2.18.33 方块几何统一 + V2.18.34 矩阵铺满/滚动（用户实拍："增加窗口后小方块压缩尺寸不协调"）──
+            // V2.18.33 旧问题：点位方块高约 38、空窗口虚线框固定 22 高，同一行里大小差近一倍；
+            //   修法=ResolvePillLayout 统一几何：空窗口与点位方块同宽同高、方块不撑满格子（左右各留 8px）。
+            // V2.18.34 旧问题：窗口一多（如 21 点位 + 30 额外 = 51 窗 → 7×8）格子只剩约 114×37，
+            //   方块被百分比压成一条细线；修法=格子保底 112×74，放不下就让 pnlMatrix 出滚动条，
+            //   22 窗（6×4）这类放得下的仍走铺满（与旧版视觉一致）。
+            // 用独立"自适应"窗体测：主窗体是非自适 2 列（22 窗会被排成 11×2，格子太矮），
+            // 复现不了现场 6×4 的布局。
+            using (var geoForm = new WindowPointForm(
+                new List<int> { 1, 2, 3, 4 }, 1, 1, cams,
+                new List<bool> { true, true, true, true },
+                new List<string> { "U171", "Z121" }, true, "U171", new List<ModelWindowPointMap>()))
+            {
+                geoForm.StartPosition = FormStartPosition.Manual;
+                geoForm.Location = new Point(-3000, -3000);
+                geoForm.Show();
+                Application.DoEvents();
+                Call(geoForm, "AddWindows", 18);       // 4 点位 → 22 窗（自适应 6×4）
+                Application.DoEvents();
+                using (var bmpGeo = new Bitmap(Math.Max(1, geoForm.Width), Math.Max(1, geoForm.Height)))
+                    geoForm.DrawToBitmap(bmpGeo, new Rectangle(0, 0, bmpGeo.Width, bmpGeo.Height));
+                Application.DoEvents();
+
+                Eq("V2.18.33 自适应 22 窗=6 列", 6, (int)GetField(geoForm, "_cols"));
+                var cellsGeo = (Array)GetField(geoForm, "_cells");
+                var geoPoint = (IrisVision.Controls.WindowSlotCell)cellsGeo.GetValue(0, 0);
+                // _cells 是 [row, col] 且只填实际窗口数：22 窗 6 列 → 最后一格 r=3,c=3（窗口22=空）。
+                int geoLastR = (22 - 1) / 6, geoLastC = (22 - 1) % 6;
+                var geoEmpty = (IrisVision.Controls.WindowSlotCell)cellsGeo.GetValue(geoLastR, geoLastC);
+                Eq("V2.18.33 22 窗总数", 22, (int)GetField(geoForm, "_windowCount"));
+                Check("V2.18.33 空窗口与点位方块同高（差≤1px）",
+                    Math.Abs(geoEmpty.PointPillBounds.Height - geoPoint.PointPillBounds.Height) <= 1);
+                Check("V2.18.33 方块不撑满格子（左右留白≥8px）",
+                    geoPoint.PointPillBounds.Width <= geoPoint.Width - 16);
+                Check("V2.18.33 方块宽高比在 2.2~3.0（不再被拉成扁条）",
+                    geoPoint.PointPillBounds.Height > 0
+                    && geoPoint.PointPillBounds.Width / (double)geoPoint.PointPillBounds.Height >= 2.2
+                    && geoPoint.PointPillBounds.Width / (double)geoPoint.PointPillBounds.Height <= 3.0);
+                Check("V2.18.33 方块在格子内部（不越界）",
+                    new Rectangle(Point.Empty, geoPoint.Size).Contains(geoPoint.PointPillBounds));
+
+                // V2.18.34：22 窗（6×4，4 行×74=296 ≤ 客户区 298）仍铺满，不无谓出滚动条
+                var tblGeo = (TableLayoutPanel)GetField(geoForm, "tblMatrix");
+                var pnlGeo = (Panel)GetField(geoForm, "pnlMatrix");
+                Check("V2.18.34 矩阵容器开启 AutoScroll", pnlGeo.AutoScroll);
+                Eq("V2.18.34 22 窗（6×4）仍铺满（Dock=Fill）", DockStyle.Fill, tblGeo.Dock);
+                Check("V2.18.34 22 窗不出纵向滚动条", !pnlGeo.VerticalScroll.Visible);
+
+                // 30 窗（6×5，5 行×74=370 > 298）：格子保底 74 高 + 滚动，绝不降级成单行细条
+                Call(geoForm, "AddWindows", 8);
+                Application.DoEvents();
+                using (var bmpCompact = new Bitmap(Math.Max(1, geoForm.Width), Math.Max(1, geoForm.Height)))
+                    geoForm.DrawToBitmap(bmpCompact, new Rectangle(0, 0, bmpCompact.Width, bmpCompact.Height));
+                Application.DoEvents();
+                var cellsCompact = (Array)GetField(geoForm, "_cells");
+                var geoCompact = (IrisVision.Controls.WindowSlotCell)cellsCompact.GetValue(0, 0);
+                Check("V2.18.34 30 窗（6×5）进入滚动模式（Dock=None）", tblGeo.Dock == DockStyle.None);
+                Check("V2.18.34 滚动模式矩阵高于可视区（可滚动）",
+                    tblGeo.Height > pnlGeo.ClientSize.Height);
+                Check("V2.18.34 滚动模式格子保底高 ≥74（控件高=格高−Margin8，判 ≥66）",
+                    geoCompact.Height >= 74 - 8
+                    && tblGeo.Height >= (int)GetField(geoForm, "_rows") * 74);
+                Check("V2.18.34 滚动模式方块仍两行（不降级单行）",
+                    geoCompact.PointPillBounds.Height >= 30
+                    && geoCompact.ProgramBadgeBounds.Top > geoCompact.PointLabelBounds.Top);
+
+                // 51 窗（7×8，现场"21 点位 + 30 额外"）：滚动 + 每格两行可读
+                Call(geoForm, "AddWindows", 21);
+                Application.DoEvents();
+                using (var bmpWide = new Bitmap(Math.Max(1, geoForm.Width), Math.Max(1, geoForm.Height)))
+                    geoForm.DrawToBitmap(bmpWide, new Rectangle(0, 0, bmpWide.Width, bmpWide.Height));
+                Application.DoEvents();
+                Eq("V2.18.34 51 窗=7 列", 7, (int)GetField(geoForm, "_cols"));
+                Eq("V2.18.34 51 窗=8 行", 8, (int)GetField(geoForm, "_rows"));
+                var cellsWide = (Array)GetField(geoForm, "_cells");
+                var geoWide = (IrisVision.Controls.WindowSlotCell)cellsWide.GetValue(0, 0);
+                Check("V2.18.34 51 窗滚动且格子高 ≥74（控件高判 ≥66）",
+                    tblGeo.Dock == DockStyle.None && geoWide.Height >= 74 - 8);
+                Check("V2.18.34 51 窗方块两行可读（高≥30、两行不重叠）",
+                    geoWide.PointPillBounds.Height >= 30
+                    && geoWide.ProgramBadgeBounds.Top > geoWide.PointLabelBounds.Top);
+
+                geoForm.Close();
+            }
 
             // ── ⑧ 型号下拉切 Z121 → 矩阵按 Z121 点位表重建、程序号跟着换表 ──
             var cmbM = (Kaleidoscope.UI.WinForms.KxPillComboBox)form.Controls.Find("cmbModel", true)[0];
@@ -683,6 +840,14 @@ internal static class UiProbe
         var form = NewProbeForm(cams);
         try
         {
+            // 【V2.18.30 提示时长】刚构造完、还没做任何操作时，打开引导应按 4.2s 启动；
+            // 后面 SwapCells/禁用等操作会用普通提示（默认 3.2s）覆盖 Interval，所以必须在这里读。
+            var guideTimer = (System.Windows.Forms.Timer)GetField(form, "_toastTimer");
+            Check("V2.18.30 打开引导时长 ≥4.2s", guideTimer != null && guideTimer.Interval >= 4200);
+            // 普通提示不传时长 → 默认 3.2s（V2.18.30 由 2.2s 延长，用户反馈"没注意到就消失了"）。
+            Call(form, "ShowHint", "时长探针", Type.Missing);
+            Check("V2.18.30 普通提示默认 3.2s", guideTimer != null && guideTimer.Interval == 3200);
+
             var t = typeof(WindowPointForm);
             string noSwitch = (string)t.GetProperty("NoSwitch",
                 BindingFlags.NonPublic | BindingFlags.Static).GetValue(null);
@@ -790,10 +955,19 @@ internal static class UiProbe
             Check("V2.18.29 确定按钮在矩阵下方", btnOkP.Top >= pnlM.Bottom);
             Check("V2.18.29 窗体无空白下沿（客户区高 ≤ 按钮底 + 60）",
                 form.ClientSize.Height <= btnOkP.Bottom + 60);
-            // 提示浮层（事件式）：构造末尾会浮出 2.5s 引导，所以这里不断言"默认隐藏"；
+            // 提示浮层（事件式）：构造末尾会浮出 4.2s 引导（V2.18.30），所以这里不断言"默认隐藏"；
             // 只锁控件已创建、尺寸有效，再用 ShowHint 验证"可见 + 落在按钮空档"。
             var toast = (Control)GetField(form, "_toast");
             Check("V2.18.29 提示浮层已创建", toast != null && toast.Width > 0 && toast.Height > 0);
+            // 【V2.18.30 醒目化】字体必须是 ≥9.5pt 加粗（白字蓝底上细体会发虚）；
+            // 时长断言放在构造刚完成处（前面的 SwapCells 会用普通提示覆盖 Interval）。
+            Font toastFont = (Font)GetField(toast, "_font");
+            Check("V2.18.30 提示浮层字体已创建", toastFont != null);
+            if (toastFont != null)
+            {
+                Check("V2.18.30 提示浮层字体 ≥9.5pt", toastFont.SizeInPoints >= 9.5f);
+                Check("V2.18.30 提示浮层字体加粗", toastFont.Bold);
+            }
             Call(form, "ShowHint", "布局探针提示", 1000);
             Check("V2.18.29 ShowHint 后浮层可见", toast.Visible);
             Check("V2.18.29 浮层落在按钮行空档（不压恢复默认/确定）",
@@ -810,6 +984,12 @@ internal static class UiProbe
             int d0 = mapD[0] == null ? -1 : mapD[0].StationNo;
             int d1 = mapD[1] == null ? -1 : mapD[1].StationNo;
             var leftDown = new MouseEventArgs(MouseButtons.Left, 1, 10, 10, 0);
+            // V2.18.33：拖拽幽灵必须"原样"= 源方块尺寸；先强制绘制源格让 PointPillBounds 有值
+            // （探针窗体此前没截过图，格子尚未 Paint），再在进入拖拽前量尺寸。
+            using (var bmpSrc = new Bitmap(Math.Max(1, c00.Width), Math.Max(1, c00.Height)))
+                c00.DrawToBitmap(bmpSrc, new Rectangle(0, 0, bmpSrc.Width, bmpSrc.Height));
+            Size srcPillSize = c00.PointPillBounds.Size;
+            Rectangle srcPillRect = c00.PointPillBounds;   // 拖拽开始后源格会清空三区，锚定断言用这份快照
             Call(form, "OnCellMouseDown", 0, c00, leftDown);
             Check("拖拽:按下后进入待拖", (bool)GetField(form, "_dragArmed"));
             // 把按下点挪到 300px 外（Cursor.Position 是真实光标，阈值比较用它）→ 必超拖拽阈值
@@ -823,6 +1003,10 @@ internal static class UiProbe
             // 只保留空槽位底 + 序号徽标。判据 = IsDragSource 为真且三个命中区都被清空
             // （清空同时意味着"点不到看不见的东西"，与 OnPaint 的 return 分支一致）。
             Check("拖拽:源格标记为 IsDragSource", c00.IsDragSource);
+            // 强制重绘源格：IsDragSource 分支会清空三区（之前格子没 Paint 过时三区本来就是空的，
+            // 断言会假通过；V2.18.33 起探针先画过源格，这里必须真跑一次 OnPaint 才有效）。
+            using (var bmpDragSrc = new Bitmap(Math.Max(1, c00.Width), Math.Max(1, c00.Height)))
+                c00.DrawToBitmap(bmpDragSrc, new Rectangle(0, 0, bmpDragSrc.Width, bmpDragSrc.Height));
             Check("拖拽:源格方块命中区已清空（原位留空、点不到）",
                 c00.PointPillBounds.Width == 0 && c00.PointLabelBounds.Width == 0
                 && c00.ProgramBadgeBounds.Width == 0);
@@ -831,8 +1015,13 @@ internal static class UiProbe
             // ① 初始位置必须与源格点位胶囊同心（说明是"从按住的胶囊上浮起"）；
             // ② 之后移动鼠标 (37,23)，幽灵必须同幅平移（抓取偏移恒定 = 跟手，不甩出去）。
             var ghostPanel = (Panel)GetField(form, "_dragGhost");
+            Check("V2.18.33 幽灵尺寸=源格方块尺寸（原样拿起，不被放大）",
+                srcPillSize.Width > 0 && ghostPanel.Width == srcPillSize.Width
+                && ghostPanel.Height == srcPillSize.Height);
+            if (ghostPanel.Width != srcPillSize.Width || ghostPanel.Height != srcPillSize.Height)
+                Console.WriteLine($"  [ghost] src={srcPillSize} ghost={ghostPanel.Size} cell={c00.Size}");
             Point ghost0 = ghostPanel.Location;
-            Rectangle pillD = c00.PointPillBounds;
+            Rectangle pillD = srcPillRect;
             if (pillD.Width <= 0 || pillD.Height <= 0) pillD = new Rectangle(0, 0, c00.Width, c00.Height);
             Point pillCenter = form.PointToClient(c00.PointToScreen(new Point(
                 pillD.X + pillD.Width / 2, pillD.Y + pillD.Height / 2)));

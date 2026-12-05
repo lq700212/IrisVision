@@ -28,6 +28,14 @@
 //   分行后能完整显示"上相机""P001 · 点位1"。程序号仍与点位同块——它是点位的属性，
 //   拖拽时一起走，分成两个框会暗示"程序号属于窗口"。
 //
+// 【V2.18.33 方块尺寸统一（用户实拍反馈"增加窗口后小方块压缩尺寸不协调"）】
+//   旧版两套几何各算各的：点位方块 = "格子宽-12、高两行(约38)"，空窗口虚线框 = "固定 104×22"。
+//   增加窗口后格子变矮变宽（22 窗 → 6×4，格子约 112×66），同一行里点位方块 38 高、
+//   空窗口虚线框只有 22 高，方块还几乎撑满格子宽（宽高比 3:1）——看起来就是"被压扁"。
+//   现在统一走 ResolvePillLayout：点位方块与空窗口虚线框**同宽同高同位**，宽度按 2.6 宽高比
+//   反推并居中（不再撑满格子），高度夹在"两行文本所需 ~ 52px"之间；格子太矮放不下两行时
+//   自动降级单行（"上相机 · P001 · 点位1"），绝不把两行文字硬压成一团。
+//
 // 【绘制红线】① 自绘控件必须自己套 Region；② Region 与绘制路径同尺寸同半径；
 //   ③ 描边画在内缩 1px 的路径上；④ 圆角卡片要抗锯齿；⑤ 只 Dispose 自己 new 的字体副本
 //   （释放父容器字体会让 GroupBox/Label 抛"参数无效"，V2.18.20 事故）。
@@ -113,8 +121,24 @@ namespace IrisVision.Controls
         /// <summary>卡片圆角半径（px）：格子约 94×66，8px 足够圆润又不"发鼓"。</summary>
         private const int CardRadius = 8;
 
-        /// <summary>点位方块的最小高度（px）。</summary>
-        private const int PillHeight = 22;
+        /// <summary>
+        /// 方块左右呼吸边距（px，V2.18.33）：方块不再撑满格子宽度——宽格子里居中留白，
+        /// 避免 6 列时被拉成"宽扁条"。
+        /// </summary>
+        private const int PillSidePad = 8;
+
+        /// <summary>方块底边与卡片底边的距离（px，V2.18.33）。</summary>
+        private const int PillBottomPad = 5;
+
+        /// <summary>
+        /// 方块目标宽高比（V2.18.33）：两行短文本不需要撑成扁条。按 2.6 反推宽度后，
+        /// 6 列（格子约 112 宽）方块约 101×39、3 列（格子约 240 宽）约 91×36——
+        /// 不同铺排下方块尺寸几乎一致，视觉不会"忽大忽小"。
+        /// </summary>
+        private const float PillAspect = 2.6f;
+
+        /// <summary>方块与徽标区之间的最小间距（px，V2.18.33）。</summary>
+        private const int PillBadgeGap = 2;
 
         /// <summary>方块左侧抓手区宽度（px，三条短横）。7 列时格子仅约 94px，
         /// 抓手每多 1px 就挤掉两行文字的可读空间。</summary>
@@ -623,9 +647,55 @@ namespace IrisVision.Controls
         }
 
         /// <summary>
-        /// 点位方块（V2.18.25，V2.18.27 去掉悬停动效）：两行——第 1 行相机名（仅显示）、
-        /// 第 2 行"P001 · 点位1"（双击改程序号）；点方块外/其余部分拖拽换位。
-        /// <para>命中区登记在 PointLabelBounds（仅布局）/ ProgramBadgeBounds（双击程序号区）。</para>
+        /// 方块统一几何（V2.18.33）：点位方块与空窗口虚线框共用同一个矩形，视觉才整齐。
+        /// <para>【规则】① 左右各留 8px，宽度按宽高比 2.6 反推并居中（宽格子不拉成扁条）；
+        /// ② 高度 = 徽标下方可用高度内、夹在"两行文本所需 ~ 52px"之间；
+        /// ③ 格子太矮放不下两行 → <paramref name="compact"/>=true，降级单行紧凑显示；
+        /// ④ 方块在可用区里垂直居中，底部只留 5px。</para>
+        /// </summary>
+        private void ResolvePillLayout(out Rectangle pill, out bool compact)
+        {
+            int maxW = Math.Max(24, Width - PillSidePad * 2);
+            Font font = _fontPoint ?? Font;
+            int lineH = (font != null ? font.Height : 14) + 1;
+            int needH = lineH * 2 + 4;                              // 两行 + 上下各 2px 内边距
+            int badgeBottom = ToggleButtonTop + ToggleButtonSize;   // 徽标区底部（6+16=22）
+            int availTop = badgeBottom + PillBadgeGap;
+            int availH = Height - availTop - PillBottomPad;
+
+            if (availH < needH)
+            {
+                // 格子太矮（窗口多、行数多）：两行会挤成一团 → 单行紧凑显示。
+                compact = true;
+                int h = Math.Min(lineH + 6, Math.Max(10, availH));
+                int hStep = h - h % 4;                  // 与两行分支同口径：4px 档位防跨行抖动
+                if (hStep >= 12) h = hStep;
+                pill = new Rectangle((Width - maxW) / 2, Height - h - PillBottomPad, maxW, h);
+                return;
+            }
+
+            compact = false;
+            // 先按"可用高度"和"宽高比"取小者，再夹在 [两行所需, 52] 之间：
+            //   - 6×4（格子约 112×66）→ 高约 39、宽约 101，不再撑满 112 宽；
+            //   - 3×7（格子约 107×93）→ 高 36、宽 91，与 6×4 视觉尺寸几乎一致；
+            //   - 4×3（格子约 202×100）→ 高 52、宽 135，更大但不至于像横幅。
+            int targetH = Math.Min(availH, (int)Math.Round(maxW / PillAspect));
+            int pillH = Math.Min(Math.Max(needH, Math.Min(targetH, 52)), availH);
+            // V2.18.33：高度按 4px 档位向下取整——TableLayoutPanel 按百分比分行，相邻行高会差 2px
+            // （实测 22 窗 6×4：格子 128×65 与 128×67，不取整时方块 36/38 忽高忽低）。
+            // 取整后同矩阵内所有方块同高；若取整会低于两行所需，则保 needH（格子已很矮，优先文字不被裁）。
+            int pillStep = pillH - pillH % 4;
+            if (pillStep >= needH) pillH = pillStep;
+            int pillW = Math.Min(maxW, (int)Math.Round(pillH * PillAspect));
+            int pillY = availTop + Math.Max(0, (availH - pillH) / 2);   // 可用区内垂直居中
+            pill = new Rectangle((Width - pillW) / 2, pillY, pillW, pillH);
+        }
+
+        /// <summary>
+        /// 点位方块（V2.18.25，V2.18.27 去掉悬停动效；V2.18.33 统一几何）：两行——第 1 行相机名
+        /// （仅显示）、第 2 行"P001 · 点位1"；点方块外/其余部分拖拽换位。
+        /// <para>命中区登记在 PointLabelBounds（仅布局）/ ProgramBadgeBounds（双击程序号区）；
+        /// 格子太矮时降级单行，两段都登记整行（双击整格仍可编辑）。</para>
         /// <para><b>V2.18.27</b>：不再有 Hovered 上浮/变色/蓝边，两行也不再各自提亮——
         /// 用户明确要求"红框方块鼠标悬停动效也不要有"（相机名那行双击换点位换不动、没意义）。</para>
         /// </summary>
@@ -633,17 +703,11 @@ namespace IrisVision.Controls
         {
             bool disabled = Mode == WindowSlotMode.Disabled;
 
-            int maxW = Math.Max(24, Width - 12);
             Font font = _fontPoint ?? Font;
             Font smallFont = _fontBadge ?? font;
             if (font == null) return;
 
-            // ── 方块高度：两行文本 + 内边距，最多占卡片下半部分（无悬停上浮）──
-            int lineH = font.Height + 1;
-            int blockH = Math.Min(Height - 26, lineH * 2 + 8);   // 26 = 序号徽标区(6+16+4)
-            if (blockH < lineH + 4) blockH = lineH + 4;          // 极矮格子兜底
-            int blockY = Height - blockH - 6;
-            Rectangle block = new Rectangle((Width - maxW) / 2, blockY, maxW, blockH);
+            ResolvePillLayout(out Rectangle block, out bool compact);
             PointPillBounds = block;
             PointLabelBounds = Rectangle.Empty;
             ProgramBadgeBounds = Rectangle.Empty;
@@ -676,23 +740,69 @@ namespace IrisVision.Controls
                 g.DrawPath(pen, stroke);
             }
 
-            // ── 第 1 行：相机名（仅显示，双击不改点位，见 V2.18.27 说明）──
-            Rectangle line1 = new Rectangle(block.X + 3, block.Y + 3, block.Width - 6, lineH);
+            if (compact)
+            {
+                // 单行紧凑（V2.18.33）：格子太矮时把"相机 · 程序号 · 点位号"并成一行，
+                // 逐级缩写；双击整格仍可编辑（两段命中区都登记整行）。
+                Rectangle line = new Rectangle(block.X + 3, block.Y + 1,
+                    Math.Max(1, block.Width - 6), Math.Max(1, block.Height - 2));
+                PointLabelBounds = line;
+                ProgramBadgeBounds = line;
+                string compactText = BuildCompactLine(line.Width, smallFont);
+                TextRenderer.DrawText(g, compactText, smallFont ?? font, line, subFore,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter
+                    | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+                return;
+            }
+
+            // ── 两行上下均分（V2.18.33）：不再让第 2 行贴底、第 1 行按字体高度硬排 ──
+            int innerTop = block.Y + 3;
+            int innerH = Math.Max(2, block.Height - 6);
+            int line1H = innerH / 2;
+            Rectangle line1 = new Rectangle(block.X + 3, innerTop, block.Width - 6, line1H);
+            Rectangle line2 = new Rectangle(block.X + 3, innerTop + line1H,
+                block.Width - 6, innerH - line1H);
             PointLabelBounds = line1;
+            ProgramBadgeBounds = line2;
+
+            // ── 第 1 行：相机名（仅显示，双击不改点位，见 V2.18.27 说明）──
             string camLine = PickCameraLine(line1.Width, font);
             TextRenderer.DrawText(g, camLine, font, line1, fore,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter
                 | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
 
-            // ── 第 2 行：程序号 · 点位（双击 = 改程序号）──
-            Rectangle line2 = new Rectangle(block.X + 3, line1.Bottom, block.Width - 6,
-                block.Bottom - line1.Bottom - 3);
-            if (line2.Height < 8) line2 = new Rectangle(line2.X, line2.Y, line2.Width, lineH);
-            ProgramBadgeBounds = line2;
+            // ── 第 2 行：程序号 · 点位（双击整格 = 编辑）──
             string progLine = BuildProgramLine(line2.Width, smallFont);
             TextRenderer.DrawText(g, progLine, smallFont ?? font, line2, subFore,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter
                 | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+        }
+
+        /// <summary>
+        /// 紧凑单行文案（V2.18.33）：格子太矮时的降级显示"上相机 · P001 · 点位1"。
+        /// <para>逐级缩写：完整 → 短相机名 + 短点位 → 程序号+点位 → 只留点位。
+        /// 程序号优先保留（现场靠它核对相机程序），实在放不下才只显示点位。</para>
+        /// </summary>
+        private string BuildCompactLine(int maxW, Font font)
+        {
+            if (font == null) return "";
+            string camFull = CameraText ?? "";
+            string camShort = string.IsNullOrEmpty(CameraShortText) ? camFull : CameraShortText;
+            string prog = ProgramText ?? "";
+            string pointFull = PointNumberText ?? "";
+            string pointShort = string.IsNullOrEmpty(ShortPointNumberText) ? pointFull : ShortPointNumberText;
+            string sep = " · ";
+
+            string[] candidates =
+            {
+                camFull + sep + prog + sep + pointFull,
+                camShort + sep + prog + sep + pointShort,
+                NarrowProgramLabel(prog) + sep + pointShort,
+                pointShort,
+            };
+            foreach (var c in candidates)
+                if (!string.IsNullOrEmpty(c) && Measure(c, font).Width <= maxW) return c;
+            return candidates[0];
         }
 
         /// <summary>第 1 行文案：完整相机名放不下时退短名（"上相机"→"上"）。</summary>
@@ -732,16 +842,15 @@ namespace IrisVision.Controls
 
 
         /// <summary>
-        /// 空窗口槽位：虚线圆角框 + "拖入点位"。
+        /// 空窗口槽位：虚线圆角框 + "空窗口（无点位）"。
+        /// <para><b>V2.18.33</b>：与点位方块**同宽同高同位**（旧版固定 104×22，比点位方块矮一半，
+        /// 增加窗口后同一行里大小不一，用户实拍反馈"不协调"）。</para>
         /// <para>被拖到上方时（DragTarget）虚线变蓝加粗，文字改成"放到这里"，
         /// 明确告诉用户"松手就把点位放进这个槽"。</para>
         /// </summary>
         private void DrawEmptySlot(Graphics g, bool dark)
         {
-            int slotY = Height - PillHeight - 8;
-            int maxW = Math.Max(30, Width - 12);
-            int slotW = Math.Min(maxW, 104);
-            Rectangle slot = new Rectangle((Width - slotW) / 2, slotY, slotW, PillHeight);
+            ResolvePillLayout(out Rectangle slot, out bool compact);
             PointPillBounds = slot;
 
             bool active = Emphasis == WindowSlotEmphasis.DropTarget;
@@ -750,7 +859,7 @@ namespace IrisVision.Controls
                 : (dark ? Color.FromArgb(104, 110, 120) : Color.FromArgb(184, 192, 202));
             float width = active ? 1.6f + Pulse * 0.8f : 1.1f;
 
-            using (GraphicsPath path = UiRound.RoundPath(slot, false, 7))
+            using (GraphicsPath path = UiRound.RoundPath(slot, false, 6))
             using (Pen pen = new Pen(line, width))
             {
                 pen.DashStyle = DashStyle.Dash;
@@ -761,7 +870,7 @@ namespace IrisVision.Controls
             string text = active
                 ? I18n.T("放到这里", "Drop here")
                 : (string.IsNullOrEmpty(EmptyText) ? I18n.T("空窗口（无点位）", "Empty (no point)") : EmptyText);
-            Font font = _fontPoint ?? Font;
+            Font font = compact ? (_fontBadge ?? _fontPoint ?? Font) : (_fontPoint ?? Font);
             if (font == null) return;
             Color fore = active
                 ? DropAccent

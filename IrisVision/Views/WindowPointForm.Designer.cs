@@ -10,7 +10,13 @@ namespace IrisVision.Views
     ///   窗口↔点位矩阵（pnlMatrix + tblMatrix，格子是运行时代码生成的 WindowSlotCell，
     ///     不在设计器里；V2.18.21 起可拖拽换位；V2.18.25 起格子里直接显示/编辑相机程序号；
     ///     V2.18.28 起每格右上角自带禁用/启用小按钮）
-    ///   底部：恢复默认 / 〔操作提示浮层 HintToast，运行时代码创建，不占设计器布局〕/ 确定 / 取消
+    ///   底部：恢复默认 / 增加窗口〔+数量〕/ 〔操作提示浮层 HintToast，运行时代码创建，不占设计器布局〕/ 确定 / 取消
+    ///
+    /// 【V2.18.32 增加窗口（用户需求）】底部按钮行在【恢复默认】右侧新增：
+    ///   - btnAddWindow【增加窗口】：点一次给当前型号追加 N 个【空窗口】（点位/程序号为空，
+    ///     双击格子即可设置）；N 由右侧 nudAddCount 决定（1~100，默认 1）；
+    ///   - lblAddCount「数量」+ nudAddCount：一次点击增加几个窗口。
+    ///   新增窗口数按型号存 ModelWindowPointMap.ExtraWindows（窗口总数见 DisplayConfig.ResolveLayout）。
     ///
     /// 【V2.18.29 删除顶部说明标签 lblHint】用户明确要求"显示的东西太多了，看着烦"：
     ///   常驻两行说明 + 其悬停 ToolTip + 每格 ToolTip 全部删除，改为"打开时引导 2.5 秒、
@@ -49,9 +55,13 @@ namespace IrisVision.Views
             this.pnlMatrix = new System.Windows.Forms.Panel();
             this.tblMatrix = new System.Windows.Forms.TableLayoutPanel();
             this.btnReset = new Kaleidoscope.UI.WinForms.KxPillButton();
+            this.btnAddWindow = new Kaleidoscope.UI.WinForms.KxPillButton();
+            this.lblAddCount = new System.Windows.Forms.Label();
+            this.nudAddCount = new System.Windows.Forms.NumericUpDown();
             this.btnOk = new Kaleidoscope.UI.WinForms.KxPillButton();
             this.btnCancel = new Kaleidoscope.UI.WinForms.KxPillButton();
             this.pnlMatrix.SuspendLayout();
+            ((System.ComponentModel.ISupportInitialize)(this.nudAddCount)).BeginInit();
             this.SuspendLayout();
             // 
             // lblModel
@@ -73,11 +83,15 @@ namespace IrisVision.Views
             // 
             // pnlMatrix
             // 
+            // V2.18.34：开启 AutoScroll——窗口数多到格子放不下两行时，矩阵改为"格子保底尺寸 +
+            // 滚动查看"（见 WindowPointForm.ApplyMatrixScrollLayout），不再把方块压成一条细线。
+            this.pnlMatrix.AutoScroll = true;
             this.pnlMatrix.BorderStyle = System.Windows.Forms.BorderStyle.FixedSingle;
             this.pnlMatrix.Controls.Add(this.tblMatrix);
             this.pnlMatrix.Location = new System.Drawing.Point(20, 52);
             this.pnlMatrix.Name = "pnlMatrix";
-            this.pnlMatrix.Size = new System.Drawing.Size(720, 296);
+            // 高度 296 → 300：客户区 298 刚好容下 4 行 × 最小格高 74（22 窗 6×4 仍走铺满、不出滚动条）。
+            this.pnlMatrix.Size = new System.Drawing.Size(820, 300);
             this.pnlMatrix.TabIndex = 1;
             // 
             // tblMatrix
@@ -89,7 +103,7 @@ namespace IrisVision.Views
             this.tblMatrix.Name = "tblMatrix";
             this.tblMatrix.RowCount = 1;
             this.tblMatrix.RowStyles.Add(new System.Windows.Forms.RowStyle(System.Windows.Forms.SizeType.Absolute, 20F));
-            this.tblMatrix.Size = new System.Drawing.Size(718, 294);
+            this.tblMatrix.Size = new System.Drawing.Size(818, 298);
             this.tblMatrix.TabIndex = 0;
             // 
             // btnReset
@@ -101,9 +115,38 @@ namespace IrisVision.Views
             this.btnReset.Text = "恢复默认";
             this.btnReset.UseVisualStyleBackColor = true;
             // 
+            // btnAddWindow
+            // 
+            this.btnAddWindow.Location = new System.Drawing.Point(130, 360);
+            this.btnAddWindow.Name = "btnAddWindow";
+            this.btnAddWindow.Size = new System.Drawing.Size(110, 30);
+            this.btnAddWindow.TabIndex = 7;
+            this.btnAddWindow.Text = "增加窗口";
+            this.btnAddWindow.UseVisualStyleBackColor = true;
+            // 
+            // lblAddCount
+            // 
+            this.lblAddCount.Location = new System.Drawing.Point(248, 360);
+            this.lblAddCount.Name = "lblAddCount";
+            this.lblAddCount.Size = new System.Drawing.Size(40, 30);
+            this.lblAddCount.TabIndex = 8;
+            this.lblAddCount.Text = "数量";
+            this.lblAddCount.TextAlign = System.Drawing.ContentAlignment.MiddleLeft;
+            // 
+            // nudAddCount
+            // 
+            this.nudAddCount.Location = new System.Drawing.Point(290, 363);
+            this.nudAddCount.Maximum = new decimal(new int[] { 100, 0, 0, 0 });
+            this.nudAddCount.Minimum = new decimal(new int[] { 1, 0, 0, 0 });
+            this.nudAddCount.Name = "nudAddCount";
+            this.nudAddCount.Size = new System.Drawing.Size(56, 25);
+            this.nudAddCount.TabIndex = 9;
+            this.nudAddCount.TextAlign = System.Windows.Forms.HorizontalAlignment.Center;
+            this.nudAddCount.Value = new decimal(new int[] { 1, 0, 0, 0 });
+            // 
             // btnOk
             // 
-            this.btnOk.Location = new System.Drawing.Point(540, 358);
+            this.btnOk.Location = new System.Drawing.Point(640, 358);
             this.btnOk.Name = "btnOk";
             this.btnOk.Size = new System.Drawing.Size(90, 32);
             this.btnOk.TabIndex = 5;
@@ -113,7 +156,7 @@ namespace IrisVision.Views
             // btnCancel
             // 
             this.btnCancel.DialogResult = System.Windows.Forms.DialogResult.Cancel;
-            this.btnCancel.Location = new System.Drawing.Point(640, 358);
+            this.btnCancel.Location = new System.Drawing.Point(740, 358);
             this.btnCancel.Name = "btnCancel";
             this.btnCancel.Size = new System.Drawing.Size(90, 32);
             this.btnCancel.TabIndex = 6;
@@ -126,9 +169,12 @@ namespace IrisVision.Views
             this.AutoScaleDimensions = new System.Drawing.SizeF(8F, 19F);
             this.AutoScaleMode = System.Windows.Forms.AutoScaleMode.Font;
             this.CancelButton = this.btnCancel;
-            this.ClientSize = new System.Drawing.Size(760, 406);
+            this.ClientSize = new System.Drawing.Size(860, 406);
             this.Controls.Add(this.btnCancel);
             this.Controls.Add(this.btnOk);
+            this.Controls.Add(this.nudAddCount);
+            this.Controls.Add(this.lblAddCount);
+            this.Controls.Add(this.btnAddWindow);
             this.Controls.Add(this.btnReset);
             this.Controls.Add(this.pnlMatrix);
             this.Controls.Add(this.cmbModel);
@@ -141,6 +187,7 @@ namespace IrisVision.Views
             this.StartPosition = System.Windows.Forms.FormStartPosition.CenterParent;
             this.Text = "窗口/点位与相机程序配置";
             this.pnlMatrix.ResumeLayout(false);
+            ((System.ComponentModel.ISupportInitialize)(this.nudAddCount)).EndInit();
             this.ResumeLayout(false);
 
         }
@@ -153,6 +200,9 @@ namespace IrisVision.Views
         private Panel pnlMatrix;
         private TableLayoutPanel tblMatrix;
         private Kaleidoscope.UI.WinForms.KxPillButton btnReset;
+        private Kaleidoscope.UI.WinForms.KxPillButton btnAddWindow;
+        private Label lblAddCount;
+        private NumericUpDown nudAddCount;
         private Kaleidoscope.UI.WinForms.KxPillButton btnOk;
         private Kaleidoscope.UI.WinForms.KxPillButton btnCancel;
     }

@@ -965,30 +965,36 @@ namespace IrisVision.Views
         /// 为什么保留原编号：窗口编号绑定"相机点位表条目"（前上相机后下相机分组）与 WindowEnabled、
         /// StationPrograms（点位→相机程序）等配置，重新编号会打乱既有配置，宁可让格子位置空出。
         /// </summary>
-        /// <summary>当前配置下主界面要创建的窗口控件总数（V2.14.18）：统一走 ResolveLayout.windowCount
-        /// （自适应=点位数；非自适=行列乘积、含空窗口）。协调器构造 / 窗口矩阵 / 配置对齐复用同一套
-        /// 计算，禁止各处再单独写一遍 windowCount。</summary>
+        /// <summary>当前配置下主界面要创建的窗口控件总数（V2.14.18；V2.18.32 加额外窗口）：统一走
+        /// ResolveLayout.windowCount（自适应=点位数+额外窗口；非自适=max(行列乘积, 点位数+额外窗口)、含空窗口）。
+        /// 协调器构造 / 窗口矩阵 / 配置对齐复用同一套计算，禁止各处再单独写一遍 windowCount。</summary>
         private int WindowCount()
         {
+            // V2.18.32：窗口总数 = 点位数 + 该型号额外窗口数（WindowPointForm【增加窗口】写入），
+            // 与 BuildWindowGrid / 设置页预览 / ConfigStore 对齐共用同一套 ResolveLayout。
             return DisplayConfig.ResolveLayout(
                 _config.Cameras, _config.ProductModel,
-                _config.Display.AutoFit, _config.Display.Rows, _config.Display.Columns).windowCount;
+                _config.Display.AutoFit, _config.Display.Rows, _config.Display.Columns,
+                DisplayConfig.ExtraWindowsFor(_config.Display.WindowPointMaps, _config.ProductModel)).windowCount;
         }
 
         private void BuildWindowGrid()
         {
-            // V2.14.18 统一布局：窗口总数 = ResolveLayout.windowCount（自适应=点位数、非自适=行列
-            // 乘积含空窗口）；行列形状：自适应自动算，非自适列用手填、行不足自动补齐（见注释）。
+            // V2.14.18 统一布局；V2.18.32 加额外窗口：窗口总数 = ResolveLayout.windowCount
+            // （自适应=点位数+额外窗口、非自适=max(行列乘积, 点位数+额外窗口)含空窗口）；
+            // 行列形状：自适应自动算，非自适列用手填、行不足自动补齐（见注释）。
             // 当产品型号在各相机点位表里查不到任何点位时 windowCount≥1，矩阵至少保留一个窗口。
             var layout = DisplayConfig.ResolveLayout(
                 _config.Cameras,
                 _config.ProductModel,
                 _config.Display.AutoFit,
                 _config.Display.Rows,
-                _config.Display.Columns);
+                _config.Display.Columns,
+                DisplayConfig.ExtraWindowsFor(_config.Display.WindowPointMaps, _config.ProductModel));
             int rows = layout.rows, cols = layout.cols, total = layout.windowCount;
-            int gridCells = rows * cols; // 矩阵总格子数；自适下 ≥ 窗口总数（尾行空余格子留空），
-            // 非自适下 == 窗口总数（全部格子都建窗口，点位不够多出=空窗口）
+            int gridCells = rows * cols; // 矩阵总格子数；自适应/非自适都是"补行后的行×列"，
+            // 而窗口总数（total）可能少于格子数——V2.18.32 起尾部不满的整行空格不建窗，
+            // 尾行剩下的格子留空（非自适下点位不够多出的格子=空窗口，仍建窗占位）。
 
             // 重置容器：先释放旧窗口（热更时旧窗口 PictureBox 持有图片句柄，必须 Dispose 防泄漏），
             // 再清掉设计器默认的 1×1 行列与可能残留的子控件。

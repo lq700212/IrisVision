@@ -409,6 +409,40 @@ internal static class TestRunner
 
         // 大小写不敏感查型号表
         Eq("u171 小写同表", DisplayConfig.WindowCountFor(cams, "u171"), totalU171);
+
+        // ── V2.18.32 额外窗口（WindowPointForm【增加窗口】）：窗口总数 = 点位数 + ExtraWindows ──
+        // ① 自适应：总数含额外窗口，形状按总数重新铺排
+        var autoExtra = DisplayConfig.ResolveLayout(cams, "U171", true, 1, 1, 4);
+        Eq("自适应+4窗 count=25", 25, autoExtra.windowCount);
+        Check("自适应+4窗 5×5（行列和最小）", autoExtra.rows == 5 && autoExtra.cols == 5);
+        Eq("AutoFitLayout 透传 extra", 25, DisplayConfig.AutoFitLayout(cams, "U171", 4).windowCount);
+
+        // ② 非自适：max(行×列, 点位数+extra)——旧"行×列空窗口"不缩水、【增加窗口】精确 +N
+        var manual28 = DisplayConfig.ResolveLayout(cams, "U171", false, 4, 7);
+        Check("非自适 4×7 保留旧空窗口=28",
+            manual28.rows == 4 && manual28.cols == 7 && manual28.windowCount == 28);
+        var manualExtra = DisplayConfig.ResolveLayout(cams, "U171", false, 3, 7, 4);
+        Check("非自适 3×7+4窗=25（补行到 4×7）",
+            manualExtra.rows == 4 && manualExtra.cols == 7 && manualExtra.windowCount == 25);
+        var tail = DisplayConfig.ResolveLayout(cams, "U171", false, 2, 5);
+        Check("非自适尾行不满不建窗（补到 5×5 但只 21 窗）",
+            tail.rows == 5 && tail.cols == 5 && tail.windowCount == 21);
+
+        // ③ ExtraWindowsFor：null/缺表/负数脏值/型号大小写
+        Eq("ExtraWindowsFor null=0", 0, DisplayConfig.ExtraWindowsFor(null, "U171"));
+        var mapsEx = new List<ModelWindowPointMap>
+        {
+            new ModelWindowPointMap { ModelName = "U171", ExtraWindows = 3 },
+            new ModelWindowPointMap { ModelName = "Z121", ExtraWindows = -5 },
+        };
+        Eq("ExtraWindowsFor 命中=3", 3, DisplayConfig.ExtraWindowsFor(mapsEx, "u171"));
+        Eq("ExtraWindowsFor 负数按 0", 0, DisplayConfig.ExtraWindowsFor(mapsEx, "Z121"));
+        Eq("ExtraWindowsFor 缺表=0", 0, DisplayConfig.ExtraWindowsFor(mapsEx, "X1"));
+
+        // ④ 默认铺排：额外窗口落在尾部 null（双击可设置点位/程序号）
+        var map25 = DisplayConfig.DefaultWindowPointMap(cams, "U171", 25);
+        Eq("默认铺排 25 长度", 25, map25.Count);
+        Check("额外 4 窗=尾部 null", map25.Skip(21).All(p => p == null));
     }
 
     // ───────────────────────── ⑥ 点位→程序号映射（按相机+型号分表）─────────────────────────
@@ -2803,6 +2837,33 @@ internal static class TestRunner
                     .GetValue(disSvc) == null);
         }
         finally { disSvc.Dispose(); }
+        // —— V2.18.31 回归：IsOpen 必须无锁快速返回 ——
+        // 【背景】Worker 线程是**持着 _lock 做 TryConnect 的**（不可达 IP 最长阻塞 2s）。
+        // 旧实现 IsOpen 里 lock(_lock) 读 _tcp.Connected → UI 读一次连接状态要等后台重连，
+        // 实测开发者模式窗体打开 913ms 中有 867ms 卡在这里（用户反馈"弹窗打开太慢"的根因）。
+        // 【判据】用黑洞地址（RFC 5737 TEST-NET-1）让后台连接保持阻塞，主线程连读 200 次：
+        // 无锁实现是微秒级；若有人改回 lock，第一次读取就会被拖 ≥1s → 本用例失败。
+        // （若某环境对出站连接立即返回 unreachable，用例退化为"快速返回"检查，不会误报。）
+        var slowCfg = new ScanConfig
+        {
+            Enabled = true,
+            Mode = "Tcp",
+            IpAddress = "192.0.2.1",
+            Port = 9,
+            TriggerCommand = "",
+        };
+        var slowSvc = new ScannerTcpService(slowCfg);
+        try
+        {
+            slowSvc.Open();
+            System.Threading.Thread.Sleep(300);   // 让 Worker 真正进入 TryConnect、持锁阻塞
+            var swRead = System.Diagnostics.Stopwatch.StartNew();
+            for (int i = 0; i < 200; i++) { bool dummy = slowSvc.IsOpen; }
+            swRead.Stop();
+            Check("V2.18.31 IsOpen 无锁（后台重连阻塞时 200 次读取 <500ms，实测 " +
+                  swRead.ElapsedMilliseconds + "ms）", swRead.ElapsedMilliseconds < 500);
+        }
+        finally { slowSvc.Dispose(); }
         // 串口实现 SendTrigger 空操作恒 true
         var serial = new ScannerService(new ScanConfig());
         try { Check("串口SendTrigger恒true", serial.SendTrigger()); }
@@ -2883,6 +2944,16 @@ internal static class TestRunner
             win.SetOkNgColors(Color.Blue, Color.Orange);
             Eq("徽标颜色写入", Color.Blue.ToArgb(),
                 ((Color)bType.GetProperty("OkColor").GetValue(badge)).ToArgb());
+            // —— V2.18.31：徽标四角不得残留直角脏边 ——
+            // 徽标必须挂在图像区 PictureBox 内部（透明背景只能透出直接父级内容；
+            // 挂在 UserControl 上透出的是卡片底色，叠在照片上就是四角方块），
+            // 且自身 BackColor=Transparent（否则 WinForms 会先用 BackColor 铺满整个客户区）。
+            var innerPic = win.GetType().GetField("_pictureBox", BindingFlags.NonPublic | BindingFlags.Instance)
+                .GetValue(win);
+            Check("V2.18.31 徽标父级=图像区PictureBox（四角可透出照片）",
+                ReferenceEquals(bType.GetProperty("Parent").GetValue(badge), innerPic));
+            Check("V2.18.31 徽标背景透明（四角不铺卡片色）",
+                ((Color)bType.GetProperty("BackColor").GetValue(badge)).A == 0);
             Check("徽标全程不崩", true);
         }
         finally { win.Dispose(); }

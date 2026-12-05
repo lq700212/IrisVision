@@ -250,7 +250,7 @@ namespace IrisVision.Models
         ///   ① 优先在 ModelStationPrograms 里找与指定型号同名的那张表（大小写不敏感），命中即返回它；
         ///   ② 型号没配表 / ModelStationPrograms 为空 → 回退默认表 StationPrograms（旧兼容 + 不区分型号）。
         /// 返回的列表可能为空（该相机在当前型号下没有任何点位配置），调用方按空表处理即可。
-        /// 【为什么抽出来】自适应窗口布局（窗口总数=各相机点位和）、运行时"PLC点位→窗口"解析、
+        /// 【为什么抽出来】自适应窗口布局（窗口总数=点位数+额外窗口数，V2.18.32）、运行时"PLC点位→窗口"解析、
         ///   点位矩阵相机标签展示三处都需要"按型号取某相机的点位表"，收敛成一处查表逻辑避免三处各写。
         /// </summary>
         public List<StationProgramItem> ProgramsFor(string productModel)
@@ -484,6 +484,18 @@ namespace IrisVision.Models
         /// <summary>产品型号名（与 AppConfig.ProductModel/ProductModels 对应，如 "U171"）</summary>
         public string ModelName { get; set; } = "";
 
+        /// <summary>
+        /// 【V2.18.32】该型号在"相机点位表条目数"之外额外增加的窗口数（默认 0）。
+        /// <para>语义：窗口总数 = 点位数 + ExtraWindows（见 DisplayConfig.ResolveLayout），
+        /// 多出来的窗口是【空窗口】（Points 尾部 null 条目），可在"窗口/点位配置"里
+        /// 点【增加窗口】追加、双击格子设置点位/程序号。</para>
+        /// <para>为什么按型号存：不同型号的点位表条目数不同（U171=21、Z121=21…），
+        /// 额外窗口是"这个型号的显示布局"的一部分，切型号应各用各的，不能共用一个全局值。</para>
+        /// <para>旧配置没有本字段（反序列化为 0）：ConfigStore.EnsureWindowPointMaps 会按
+        /// "旧非自适窗口数=行×列"自动迁移出等值的 ExtraWindows，保证升级后窗口数不变。</para>
+        /// </summary>
+        public int ExtraWindows { get; set; }
+
         /// <summary>窗口→(相机,点位) 映射（长度=该型号窗口总数，Points[i]=窗口 i+1）</summary>
         public List<WindowPointItem> Points { get; set; } = new List<WindowPointItem>();
     }
@@ -612,7 +624,8 @@ namespace IrisVision.Models
         ///     22→4×6、28→4×7（铺满）。行多放不下时主窗体自动出竖直滚动条（见
         ///     MainForm.ApplyGridScrollLayout）。
         ///   - 非自适应：列 = 手填 Columns、行 = 手填 Rows（乘积不够放点位时自动补行），
-        ///     手填决定排列形状，窗口总数=行列乘积；主窗体显示时两种模式走同一套
+        ///     手填决定排列形状，窗口总数 = max(行列乘积, 点位数 + 额外窗口数)（V2.18.32）；
+        ///     主窗体显示时两种模式走同一套
         ///     "按显示区高度动态铺满/滚动"逻辑（V2.14.15：行数≤10 一律铺满平分显示区高度，
         ///     行高=显示区高/行数，与自适应铺满效果一致，见 MainForm.ApplyGridScrollLayout）。
         /// 勾选自适应后，设置在设置窗体的"显示窗口"行、切型号（标题栏/设置页）时自动重算；
@@ -628,8 +641,9 @@ namespace IrisVision.Models
         /// **映射点位数**（V2.12.1）：各相机按"当前产品型号"点位表 ProgramsFor(型号) 条目数之和，
         /// 至少 1（防除 0/空矩阵）。点位由相机点位表唯一决定（上下相机点位号各自从 1 起、会重复），
         /// 窗口默认只是将这些点位条目"前上相机后下相机"顺序铺排。
-        /// 【与 ResolveLayout.windowCount 的关系（V2.14.18）】windowCount=主界面窗口控件总数：
-        /// 自适应下 = 本值；非自适下 = 行列乘积（可能 &gt; 本值，多出的格子=空窗口）。
+        /// 【与 ResolveLayout.windowCount 的关系（V2.14.18；V2.18.32 加额外窗口）】windowCount=主界面窗口控件总数：
+        /// 自适应下 = 本值 + 该型号额外窗口数；非自适下 = max(行列乘积, 本值 + 额外窗口数)
+        /// （可能 &gt; 本值，多出的格子=空窗口）。
         /// 存图点位/切程序/运行时反查仍以本值（点位数）为准，空窗口不参与。
         /// 主窗体矩阵 / WindowPointForm / 协调器 / ConfigStore / 设置页预览统一走本方法与
         /// ResolveLayout，禁止各层再各写一套窗口数计算。
@@ -644,31 +658,40 @@ namespace IrisVision.Models
         }
 
         /// <summary>
-        /// 统一窗口布局计算（V2.12.1；V2.14.18 非自适窗口总数改=行列乘积）：返回 (行, 列, 窗口总数)，
-        /// 所有使用窗口矩阵的层共用。**windowCount = 主界面要创建的窗口控件总数**（含空窗口）：
-        ///   - 自适应（autoFit=true）：= WindowCountFor（点位数）——行列自动铺排，点数位正好放下，
-        ///     尾部缺格留空（保持 V2.14 既有行为）；
-        ///   - 非自适应（autoFit=false）：= 行列乘积（含自动补行）——用户设几行几列就铺几个窗口，
-        ///     点位不够时多出的格子是【空窗口】（无点位，主界面照样建窗占满显示区），可在
-        ///     "窗口/点位配置"里把点位分配过去（WindowPointMaps 长度 = windowCount，空窗口=null 条目）。
+        /// 统一窗口布局计算（V2.12.1；V2.14.18 非自适窗口总数改=行列乘积；V2.18.32 增加额外窗口）：
+        /// 返回 (行, 列, 窗口总数)，所有使用窗口矩阵的层共用。**windowCount = 主界面要创建的窗口控件总数**：
+        ///   - 自适应（autoFit=true）：窗口总数 = WindowCountFor（点位数） + extraWindows
+        ///     （该型号额外增加的窗口数，默认 0），行列按总数自动铺排，尾部缺格留空；
+        ///   - 非自适应（autoFit=false）：窗口总数 = **max(行×列, 点位数 + extraWindows)**——
+        ///     旧版"行列乘积即窗口总数（点位不够多出的格子=空窗口）"的行为原样保留，
+        ///     extraWindows 在此之上继续追加；行列放不下时自动补行。
+        ///     **最后一行不满时尾部空格不建窗**（V2.18.32 起，保证【增加窗口】能精确 +N
+        ///     而不是 +一整行；旧配置的行×列窗口由上面的 max 保持不缩水）。
         /// 【点位数】恒 = WindowCountFor（相机点位表条目和，≥1）——点位由相机表唯一决定，存图/切程序
-        ///   仍以它为准；空窗口不参与点位。调用方（BuildWindowGrid/WindowPointForm/ConfigStore/协调器）
-        ///   一律取 windowCount 建窗、取 WindowCountFor 判断"映射点位个数"，禁止再各写一套。
+        ///   仍以它为准；空窗口（额外窗口/尾部空槽）不参与点位。
+        /// 【V2.18.32 额外窗口】extraWindows 来自该型号的 ModelWindowPointMap.ExtraWindows：
+        ///   - 默认 0 = 与旧版行为一致（自适应=点位数、非自适=行×列，旧"行列乘积空窗口"
+        ///     由下面的 max 语义原样保住，ConfigStore 不做任何迁移）；
+        ///   - WindowPointForm 的【增加窗口】按钮把它 +N，多出的窗口是空窗口（Points 尾部 null），
+        ///     双击可设置点位/程序号。
         /// 【行列形状】
         ///   - 自适应（V2.14 新规则）：列数遍历 1..min(7,总数)，行 = ceil(总数/列)，
         ///     取"行+列"最小的方案（越接近方形越好），并列时列数多者优先（优先增加列）——
         ///     效果是让缺的格子集中在最后一行且最少，窗口尽量大、占满显示区域；
         ///     例：1→1×1、2→1×2、3→1×3、4→2×2、5→2×3、6→2×3、7→2×4、28→4×7。
-        ///   - 非自适应：列 = 手动 columns（≥1，上限 7，与自适应一致）、行 = 手动 rows（≥1）；
-        ///     手填的 rows×columns 若放不下全部点位（点位数更多），自动补行到 ceil(点数/列)。
+        ///   - 非自适应：列 = 手动 columns（≥1，上限 7，与自适应一致）、行 = 手动 rows（≥1），
+        ///     总数超过 rows×columns 时自动补行到 ceil(总数/列)；尾部不满的格子不建窗。
         /// </summary>
         public static (int rows, int cols, int windowCount) ResolveLayout(
             IEnumerable<CameraConfig> cameras, string productModel,
-            bool autoFit, int manualRows, int manualCols)
+            bool autoFit, int manualRows, int manualCols, int extraWindows = 0)
         {
-            int total = Math.Max(1, WindowCountFor(cameras, productModel));
+            int baseCount = Math.Max(1, WindowCountFor(cameras, productModel));
+            int extra = Math.Max(0, extraWindows);       // 脏值防御：负数按 0
+            int extraTotal = baseCount + extra;          // "点位数 + 额外窗口"口径
             if (autoFit)
             {
+                int total = extraTotal;
                 // V2.14 自适应铺排：遍历所有可用列数，选"行列和最小"者（尽量接近方形）、
                 // 并列时列多者优先（优先增加列）。同时满足"窗口尽量放大占满显示区"（行少）与
                 // "最后一行缺失最少"（缺格 R*C-N 在方形排布下自然少）。行多为极端场景，
@@ -684,27 +707,48 @@ namespace IrisVision.Models
                 }
                 return (bestRows, bestCols, total);
             }
-            // 非自适应：列 = 手填 columns、行 = 手填 rows（≥1）。列数上限 7（V2.14.15 与自适应一致，
-            // 见 SettingsForm.nudCols.Maximum）——这里钳位是双保险：即使配置被手改成超限值，
-            // 主窗体矩阵也最多 7 列，两种模式的列上限恒一致。手填 rows×columns 若放不下全部点位
-            // （点位数更多），自动补行到 ceil(点数/列)（保证每个点位仍有窗口），
-            // 之后 windowCount = rows×cols —— 点位少时多出的格子=空窗口、主界面照建窗占满显示区。
+            // 非自适应：列 = 手填 columns（上限 7，V2.14.15 与自适应一致）、行 = 手填 rows（≥1）。
+            // 【窗口总数 = max(行×列, 点位数+额外窗口)】——**这是兼容旧配置的关键**：
+            //   旧版非自适窗口总数恒=行×列（点位不够多出的格子=空窗口），升级后 extra=0，
+            //   若直接返回"点位数+extra"会让旧配置的窗口数缩水（如 4×7=28 格缩成 21 格，
+            //   WindowEnabled/映射被截断，现场窗口凭空消失）。取 max 后旧行为分毫不变；
+            //   【增加窗口】让"点位数+extra"超过行×列后才真正追加新格子。
+            //   行列放不下时自动补行到 ceil(总数/列)；尾部不满的格子不建窗（V2.18.32：
+            //   这样【增加窗口】能精确 +N，不会因为补行一次性多出整行空窗口）。
             int cols2 = Math.Max(1, Math.Min(7, manualCols));
             int rows2 = Math.Max(1, manualRows);
-            if (rows2 * (long)cols2 < total)                 // 手填行列放不下全部点位 → 自动补行
-                rows2 = (int)Math.Ceiling(total / (double)cols2);
-            return (rows2, cols2, rows2 * cols2);
+            int total2 = Math.Max(rows2 * cols2, extraTotal);
+            if (rows2 * (long)cols2 < total2)                // 手填行列放不下 → 自动补行
+                rows2 = (int)Math.Ceiling(total2 / (double)cols2);
+            return (rows2, cols2, total2);
         }
 
         /// <summary>
         /// 计算自适应布局（V2.12.0，等价于 ResolveLayout(autoFit:true)）：根据相机列表 + 当前产品型号，
-        /// 返回 (行, 列, 窗口总数)。窗口总数 = 各相机 ProgramsFor(型号) 点位表条目数之和（至少 1）。
+        /// 返回 (行, 列, 窗口总数)。窗口总数 = 各相机 ProgramsFor(型号) 点位表条目数之和（至少 1）
+        /// + extraWindows（V2.18.32 额外窗口）。
         /// 主窗体 BuildWindowGrid / 设置窗体预览 / 协调器等处统一调用，保证各层看到的行列一致。
         /// </summary>
         public static (int rows, int cols, int windowCount) AutoFitLayout(
-            IEnumerable<CameraConfig> cameras, string productModel)
+            IEnumerable<CameraConfig> cameras, string productModel, int extraWindows = 0)
         {
-            return ResolveLayout(cameras, productModel, true, 1, 1);
+            return ResolveLayout(cameras, productModel, true, 1, 1, extraWindows);
+        }
+
+        /// <summary>
+        /// 【V2.18.32】查某产品型号的"额外窗口数"（ModelWindowPointMap.ExtraWindows，缺表/脏值返回 0）。
+        /// <para>窗口总数 = WindowCountFor + 本值（见 ResolveLayout）。主窗体/配置对齐/设置页预览/
+        /// 点位配置窗体统一走本方法，禁止各处自己遍历 WindowPointMaps 各写一套。</para>
+        /// </summary>
+        public static int ExtraWindowsFor(IEnumerable<ModelWindowPointMap> maps, string productModel)
+        {
+            if (maps == null || string.IsNullOrWhiteSpace(productModel)) return 0;
+            foreach (var m in maps)
+            {
+                if (m != null && string.Equals(m.ModelName, productModel, StringComparison.OrdinalIgnoreCase))
+                    return Math.Max(0, m.ExtraWindows);
+            }
+            return 0;
         }
 
         /// <summary>
@@ -731,8 +775,8 @@ namespace IrisVision.Models
         /// 第 1、2…条。
         /// 【长度】返回列表长度 = windowCount（= ResolveLayout.windowCount，即主界面窗口控件总数）：
         ///   - 前"点位数"（各相机点位表条目和）个元素 = 有效点位条目（WindowPointItem）；
-        ///   - 尾部"windowCount − 点位数"个元素 = **null（空窗口）**——主界面非自适下点位不够、
-        ///     行列乘积多出的占位格子，默认不配置点位，用户可在点位配置里把点位分配过去。
+        ///   - 尾部"windowCount − 点位数"个元素 = **null（空窗口）**——【增加窗口】追加的窗口、
+        ///     或非自适行列多出的占位格子，默认不配置点位，用户可在点位配置里把点位分配过去。
         /// 【V2.13.4 关联键升级】条目存 CameraId（CameraConfig.CameraId，真编号）；相机 ID 为 0
         /// （旧配置）时用列表行序兜底，保证唯一可反查。
         /// 与 V2.12.1 的"窗口=相机点位表条目"隐式铺排等价——不编辑时默认映射=这个，行为零变化。

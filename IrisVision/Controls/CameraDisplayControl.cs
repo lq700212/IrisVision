@@ -97,17 +97,22 @@ namespace IrisVision.Controls
             // ③ 右下角 OK/NG 徽标（V2.10.3；V2.14.26 起显隐只随开关）：叠加在画面上方、
             //    初始隐藏，由 MainForm 按配置调用 SetOkNgVisible 注入开关，开关开着就显示徽标
             //    （未拿到相机判定时默认绿 OK，SetOkNgStatus 拿到后随结果变色）。
-            //    Anchor=Bottom|Right → 控件缩放时始终贴右下角且间距固定。
+            //    【V2.18.31 父级改为图像区 PictureBox】徽标四角要"透出照片"而不是露出卡片底色，
+            //    透明背景子控件只能透出**直接父控件**的内容——挂在 UserControl 上透出的是卡片色
+            //    （叠在照片上即"四角直角脏边"，用户实拍反馈），故改挂 _pictureBox；
+            //    位置不再用 Anchor（建构造时 PictureBox 尚未完成 Dock 布局，锚边距会算错），
+            //    统一由 LayoutBadge() 按图像区实际尺寸贴右下角，并在图像区尺寸变化时重算。
             _badge = new OkNgBadge
             {
                 Size = new Size(52, 24),
-                Location = new Point(Size.Width - 52 - 6, Size.Height - 24 - 6),
-                Anchor = AnchorStyles.Bottom | AnchorStyles.Right,
                 Visible = false
             };
-            Controls.Add(_badge);
+            _pictureBox.Controls.Add(_badge);
+            _pictureBox.SizeChanged += (s, e) => LayoutBadge();
+            LayoutBadge();
 
-            // 控件尺寸变化时，保证编号标签与 OK/NG 徽标始终浮在最上层（不被图片盖住）
+            // 控件尺寸变化时，保证编号标签（本控件子级）与 OK/NG 徽标（图像区子级）
+            // 始终浮在最上层（不被图像盖住）。
             Resize += (s, e) =>
             {
                 _windowIndexLabel.BringToFront();
@@ -126,6 +131,9 @@ namespace IrisVision.Controls
             var handler = new MouseEventHandler(HandleDoubleClick);
             _pictureBox.MouseDoubleClick += handler;
             _windowIndexLabel.MouseDoubleClick += handler;
+            // V2.18.31：徽标已挂到图像区内部（见 ③），它同样会"吃掉"落点的双击事件，
+            // 一并接到同一处理器，保证右下角双击也能放大/还原。
+            _badge.MouseDoubleClick += handler;
 
             // ④ 悬停提示（V2.10.7）：提示操作员"双击放大/还原"。
             //   ★ 挂到"真实命中双击"的同一批子控件上（PictureBox Dock=Fill 占满整窗、
@@ -143,6 +151,21 @@ namespace IrisVision.Controls
         {
             if (e.Button == MouseButtons.Left)
                 WindowDoubleClicked?.Invoke(this, EventArgs.Empty);
+        }
+
+        /// <summary>
+        /// 把 OK/NG 徽标贴到图像区右下角（V2.18.31）。
+        /// <para>【为什么不用 Anchor】徽标在构造函数里创建时，PictureBox 的 Dock=Fill 布局
+        /// 尚未最终完成，此时 Anchor 记录的"右边距"是按临时尺寸算的，后续缩放会错位。
+        /// 直接按图像区当前客户区尺寸计算，并在 SizeChanged 时重算，任何 DPI/缩放都稳。</para>
+        /// <para>图像区过小时钳到 0，徽标不会被推到负坐标（避免部分区域画到控件外露残影）。</para>
+        /// </summary>
+        private void LayoutBadge()
+        {
+            if (_badge == null || _pictureBox == null) return;
+            int x = Math.Max(0, _pictureBox.ClientSize.Width - _badge.Width - 6);
+            int y = Math.Max(0, _pictureBox.ClientSize.Height - _badge.Height - 6);
+            _badge.Location = new Point(x, y);
         }
 
         /// <summary>
