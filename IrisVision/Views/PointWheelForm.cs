@@ -1,7 +1,8 @@
 // =========================================================================
 // PointWheelForm：窗口点位编辑弹窗（V2.18.37 新增；V2.18.38 改"白色裸表盘"；
 //                  V2.18.39 去白底改"截屏假透明"；
-//                  V2.18.40 全屏毛玻璃遮罩 + 转盘/按钮实底 + 关闭钮移到右上）
+//                  V2.18.40 全屏毛玻璃遮罩 + 转盘/按钮实底 + 关闭钮移到右上；
+//                  V2.18.41 继承库 KxFrostForm + 确定钮移出转盘圆面）
 //
 // 【干什么】
 //   双击 WindowPointForm 的格子后弹出，用来改"这个窗口拍哪台相机的哪个点位、
@@ -39,22 +40,23 @@
 //   ④ 内容区固定 560×560 屏幕居中：表盘 (80,80,400,400) + 四角悬浮控件，
 //      控件坐标 = ContentPoint(原坐标) = _ox/_oy + 原坐标（_ox/_oy = 居中偏移）。
 //
-// 【V2.18.40 背景实现（毛玻璃，改背景先读）】
-//   ① 构造里 Opacity=0（窗口不可见），Bounds=鼠标所在屏幕，TopMost=true；
-//   ② OnShown 里 CaptureBackdrop()：库内 KxFrost 一步完成
+// 【V2.18.41 背景实现 = 库基类 KxFrostForm（改背景先读库文件）】
+//   本类不再自己截屏/画背景/管淡入淡出，全部由库内 `KxFrostForm` 完成：
+//   ① 构造基类设 Opacity=0、Bounds=鼠标所在屏幕、TopMost=true；
+//   ② OnShown 里基类 CaptureBackdrop()：KxFrost 一步完成
 //      "整屏截屏 → 缩到 1/2 + 盒式模糊 2 轮（半径 3）+ 叠磨砂色
-//      （浅色偏白 α90 / 深色深蓝黑 α100）→ 双三次预放大回全屏尺寸"，
-//      产出的全屏缓存图存进 _backdrop；
-//   ③ OnPaintBackground 直接 DrawImageUnscaled 贴这张全屏缓存图——每帧零插值
-//      开销（表盘 60fps 自绘时父窗体背景可能被频繁重绘，绝不能每帧再放大）；
-//   ④ 为什么不用系统毛玻璃 API（DwmEnableBlurBehindWindow /
+//      （浅色偏白 α90 / 深色深蓝黑 α100）→ 双三次预放大回全屏尺寸"；
+//   ③ 基类 OnPaintBackground 直接 DrawImageUnscaled 贴缓存图——每帧零插值开销；
+//   ④ 本类只 override `FrostOptions`（把宿主 AppTheme.IsDark 转成库参数）
+//      与 `OnFrostReady`（启动转盘开场动画），别的都别重复实现；
+//   ⑤ 为什么不用系统毛玻璃 API（DwmEnableBlurBehindWindow /
 //      SetWindowCompositionAttribute）：前者 Win8 起退化为无模糊，后者未文档化、
 //      Win11 掉帧、对全屏 TopMost 窗口不稳定；截屏 + 自算模糊跨 Win7/10/11
 //      稳定、零依赖（通用实现已沉淀到 kaleidoscope 库
-//      `Kaleidoscope.UI/WinForms/KxFrost.cs`，别的项目可直接复用）；
-//   ⑤ 为什么不用 TransparencyKey：它按像素键控透明，空白处**鼠标点击会穿透**
+//      `Kaleidoscope.UI/WinForms/KxFrost.cs` + `KxFrostForm.cs`，别的项目可直接复用）；
+//   ⑥ 为什么不用 TransparencyKey：它按像素键控透明，空白处**鼠标点击会穿透**
 //      到下层窗口；截屏方案窗口仍是完整矩形，事件/抗锯齿都正常；
-//   ⑥ 截图失败（远程桌面/权限）自动退回纯白底，功能不受影响。
+//   ⑦ 截图失败（远程桌面/权限）自动退回 BackColor 纯白底，功能不受影响。
 //
 // 【V2.18.40 拖动已删除（用户实机反馈没生效）】
 //   曾尝试"按住转盘空白/按钮/窗体空白拖动整个弹窗"（DragMoveHelper +
@@ -72,16 +74,20 @@
 //      stationInfoProvider 实时算，本窗不重复实现业务判定。
 //
 // 【绘制红线】
-//   ① **全屏无边框矩形窗口**（Bounds=鼠标所在屏幕、TopMost、不设 Region）——
-//      旧版 560×560 圆形裸表盘的圆裁切已按用户要求改成全屏遮罩，别再加回来；
-//   ② 背景 = **全屏毛玻璃缓存图**（CaptureBackdrop 预放大到 ClientSize，
-//      OnPaintBackground 直接 Unscaled 贴）；**转盘/按钮自身必须实底**——
-//      盘底由 WheelDial 画、按钮由各自控件画，不要再让它们透背景；
+//   ① **全屏无边框矩形窗口**（由库基类 KxFrostForm 设定：Bounds=鼠标所在屏幕、
+//      TopMost、不设 Region）——旧版 560×560 圆形裸表盘的圆裁切已按用户要求
+//      改成全屏遮罩，别再加回来；
+//   ② 背景 = **基类的全屏毛玻璃缓存图**（子类不要再截屏/画背景/管淡入）；
+//      **转盘/按钮自身必须实底**——盘底由 WheelDial 画、按钮由各自控件画，
+//      不要再让它们透背景；
 //   ③ 字体在构造时创建、Dispose 时释放；不逐帧 new；
-//   ④ 关闭动画（淡出）期间禁用按钮，避免连点重复设置 DialogResult；
+//   ④ 关闭动画（淡出）期间禁用按钮（`IsFrostClosing`），避免连点重复设置 DialogResult；
 //   ⑤ 悬浮确定按钮是自绘圆形（蓝底 + 白色对勾 + 悬停光晕），关闭钮是自绘
 //      实底圆钮 + ✕（V2.18.40 由透明改实底，位置在内容区右上角）；
-//      都不用文字字形，避免 U+2713/U+2715 在部分雅黑版本缺字形（同 KxCloseButton 红线）。
+//      都不用文字字形，避免 U+2713/U+2715 在部分雅黑版本缺字形（同 KxCloseButton 红线）；
+//   ⑥ **悬浮按钮方块不得压进转盘圆面**（V2.18.41 实拍）：透明子控件重绘父背景时
+//      不会重绘兄弟控件（转盘），按钮方块压到圆面就会把转盘像素"擦成方形缺口"。
+//      判定口径 = 按钮矩形最近角到圆心距离 > 转盘半径（当前 209 > 200）。
 //
 // 【线程】UI 线程构造与 ShowDialog；不涉及任何 IO。
 // =========================================================================
@@ -147,8 +153,11 @@ namespace IrisVision.Views
 
     /// <summary>
     /// 窗口点位编辑弹窗（V2.18.40：全屏毛玻璃遮罩 + 中央双环表盘）。
+    /// <para>V2.18.41 起继承库内 <see cref="KxFrostForm"/>：全屏遮罩、截屏模糊、
+    /// 淡入淡出、关闭幂等全部由基类统一实现，本类只负责"内容区怎么画/怎么排"。
+    /// 这样别的项目继承同一个基类就能直接得到毛玻璃弹窗效果。</para>
     /// </summary>
-    public sealed class PointWheelForm : Form
+    public sealed class PointWheelForm : KxFrostForm
     {
         // ── 布局常量（固定像素；窗体 AutoScaleMode=None，见构造） ──
         // 内容区 560×560 在**整个屏幕**居中（_ox/_oy = 居中偏移，见构造）；
@@ -166,8 +175,13 @@ namespace IrisVision.Views
         private const int CloseY = 96;
         private const int CloseSize = 36;
         private const int OkSize = 56;
-        private const int OkX = 412;
-        private const int OkY = 412;
+        // 【V2.18.41 按钮遮挡修复】原 (412,412) 的 56×56 方块最近角距转盘圆心
+        // sqrt(132²+132²)≈186.7 < 半径 200 → 方块压进圆面 13px，透明子控件重绘
+        // 父背景时会把兄弟转盘像素"擦成方形缺口"（实拍：按钮左上角吃掉转盘边）。
+        // 移到 (428,428)：最近角距圆心 ≈ 209 > 200，方块完全在圆外；
+        // 与右上关闭钮 (428,96) 的 9px 外置间距对称（CloseX=428、CloseY=96）。
+        private const int OkX = 428;
+        private const int OkY = 428;
         private const int ManualX = 72;
         private const int ManualY = 430;
         private const int ManualW = 96;
@@ -221,31 +235,6 @@ namespace IrisVision.Views
         private TextBox _txtCenter;
         private bool _centerEditing;
 
-        // ── 背景毛玻璃全屏图（V2.18.40）──
-        // OnShown 时由库内 KxFrost 一步生成（截屏 → 缩小+模糊+叠磨砂色 →
-        // 双三次预放大到 ClientSize）；OnPaintBackground 直接 Unscaled 贴
-        //（表盘 60fps 重绘时父窗体背景可能被频繁重绘，不能每帧插值）。
-        // 本窗负责释放。
-        private Bitmap _backdrop;
-
-        // 观感档位 = 库内 KxFrostOptions 默认值（V2.18.40 真实弹窗四档实拍定档：
-        //   整屏截屏 → 缩到 1/2 → 半径 3 的盒式模糊 2 轮 → 叠磨砂色 → 放大回全屏；
-        //   2 倍放大 + 2 轮把网格/文字糊开，但保留界面块面轮廓：能看出"底下有窗口、
-        //   有行列、有按钮"，读不出文字）。
-        // 【定档过程】· 4×5·3 轮 + α150/165 = 整屏纯白/纯黑雾（用户反馈"过于不透明"）；
-        //   · 4×5·3 轮 + α90/100 = 几乎没改善（磨砂色与界面底色同色，光降 alpha 没用）；
-        //   · 3×4·2 轮 + α110/120 = 能看出轮廓（甜点区）；
-        //   · 2×3·2 轮 + α90/100 = **用户选定"更透"档**：结构更清楚、仍读不出文字。
-        //   再清（1×1~2 轮 / α<80）就会读到底下文字、干扰转盘读数，别再往下调。
-        // 改观感先读库 KxFrost.cs 头注释；这里不另存一套参数，避免宿主与库两处漂移。
-
-        // ── 动画/关闭 ──
-        private readonly Timer _fadeTimer;
-        private readonly Timer _closeTimer;
-        private int _fadeDir;
-        private bool _closing;
-        private DialogResult _pendingResult = DialogResult.Cancel;
-
         // ── 字体（构造时建、Dispose 释放） ──
         private readonly Font _fontInfo;
         private readonly Font _fontTab;
@@ -288,40 +277,20 @@ namespace IrisVision.Views
             _programResolver = programResolver;
             _stationInfoProvider = stationInfoProvider;
 
-            // 窗体基础属性：**全屏无边框遮罩**（V2.18.40 全屏毛玻璃）+ 不进任务栏 + 双缓冲。
+            // 窗体基础属性（全屏无边框遮罩 / TopMost / 不进任务栏 / 双缓冲 /
+            // AutoScaleMode=None / Opacity=0）由库基类 KxFrostForm 统一设置，
+            // 本类只覆盖"兜底底色"与内容区布局。
             Text = I18n.T("窗口 " + windowNo + " · " + (modelName ?? ""),
                           "Window " + windowNo + " · " + (modelName ?? ""));
-            FormBorderStyle = FormBorderStyle.None;
-            ShowInTaskbar = false;
-            MaximizeBox = false;
-            MinimizeBox = false;
-            KeyPreview = true;
-            DoubleBuffered = true;
-            // 兜底色：截图失败时 OnPaintBackground 会退回纯白（见该方法）；
-            // 正常路径下背景是毛玻璃全屏图（V2.18.40），这个 BackColor 只作兜底与子控件默认色。
+            // 兜底色：截图失败时基类 OnPaintBackground 会退回 BackColor（本类=纯白）；
+            // 正常路径下背景是基类生成的毛玻璃全屏图。
             BackColor = ColBg;
-            // 固定像素布局：AutoScaleMode=None，避免 125% DPI 下"自绘坐标不缩放、
-            // 子控件坐标被缩放"的错位（本窗体所有绘制都用固定像素 + 控件实测尺寸）。
-            AutoScaleMode = AutoScaleMode.None;
-
-            // 【V2.18.40 全屏遮罩】覆盖"鼠标所在屏幕"的整个 Bounds：
-            // ① 用 Screen.FromPoint(Cursor.Position) 而不是 PrimaryScreen——多显示器时
-            //    用户正在哪块屏操作，遮罩就盖哪块（弹窗由该屏上的设置窗体弹出，
-            //    鼠标必然在该屏）；
-            // ② TopMost：任务栏是置顶窗口，普通全屏窗口盖不住它；模态遮罩必须连
-            //    任务栏一起糊掉（关闭窗体即恢复）；
-            // ③ 无边框 → Bounds.Size == ClientSize，不会因边框差几个像素。
-            var screen = Screen.FromPoint(Cursor.Position);
-            StartPosition = FormStartPosition.Manual;
-            Bounds = screen.Bounds;
-            TopMost = true;
 
             // 内容区（560×560）在屏幕上居中：所有控件坐标 = _ox/_oy + 原布局常量。
             // 屏幕比内容区小（罕见）时夹到 0，宁可溢出也不出现负坐标。
+            // （ClientSize 在基类构造里已按鼠标所在屏幕定好，这里直接用。）
             _ox = Math.Max(0, (ClientSize.Width - W) / 2);
             _oy = Math.Max(0, (ClientSize.Height - H) / 2);
-
-            Opacity = 0;                         // Shown 时淡入
 
             _fontInfo = new Font("Microsoft YaHei", 8.8f);
             _fontTab = new Font("Microsoft YaHei", 10f);
@@ -330,15 +299,15 @@ namespace IrisVision.Views
 
             BuildControls();
             InitSelection(initialCameraId, initialStationNo);
-
-            _fadeTimer = new Timer();
-            _fadeTimer.Interval = 15;
-            _fadeTimer.Tick += OnFadeTick;
-
-            _closeTimer = new Timer();
-            _closeTimer.Interval = 130;
-            _closeTimer.Tick += OnCloseTick;
         }
+
+        /// <summary>
+        /// 毛玻璃观感参数：宿主主题（AppTheme）→ 库参数。
+        /// <para>库不依赖宿主主题类型，所以由本类把深/浅色磨砂色转过去；
+        /// 参数档位仍是库内实拍定档（2× 缩图 + 半径 3 + 2 轮）。</para>
+        /// </summary>
+        protected override KxFrostOptions FrostOptions =>
+            KxFrostOptions.ForTheme(AppTheme.IsDark);
 
         // ────────────────────────────────────────────────────────────────────
         // 对外结果
@@ -636,7 +605,7 @@ namespace IrisVision.Views
 
         private void SwitchCamera(int index)
         {
-            if (_closing || index == _cameraIndex) return;
+            if (IsFrostClosing || index == _cameraIndex) return;
             if (_centerEditing) ExitCenterEdit(false);
             // 切相机后点位/程序号通常整体换一批，内环直接到位（理由见 SetProgram）
             LoadCamera(index, _stationNo);
@@ -699,7 +668,7 @@ namespace IrisVision.Views
         /// <summary>点转盘中心圆（点位大数字）→ 进入手输态；点环则交给转盘自己处理。</summary>
         private void OnWheelMouseDownForCenterEdit(object sender, MouseEventArgs e)
         {
-            if (e.Button != MouseButtons.Left || _closing) return;
+            if (e.Button != MouseButtons.Left || IsFrostClosing) return;
             Rectangle c = _wheel.CenterCircleBounds;
             if (!c.Contains(e.Location)) return;
             BeginCenterEdit();
@@ -711,7 +680,7 @@ namespace IrisVision.Views
 
         private void BeginCenterEdit()
         {
-            if (_closing) return;
+            if (IsFrostClosing) return;
             if (_centerEditing)
             {
                 _txtCenter.Focus();
@@ -864,23 +833,8 @@ namespace IrisVision.Views
         }
 
         // ────────────────────────────────────────────────────────────────────
-        // 绘制（毛玻璃背景上的表盘 + 底部提示文字；标题栏/摘要/提示卡全部删除）
+        // 绘制（毛玻璃背景由库基类 KxFrostForm 负责，这里只画表盘外的提示文字）
         // ────────────────────────────────────────────────────────────────────
-
-        protected override void OnPaintBackground(PaintEventArgs e)
-        {
-            // 【V2.18.40 全屏毛玻璃】_backdrop 是 CaptureBackdrop 预放大好的
-            // **全屏尺寸**缓存图（整屏截屏 → Frost 缩小模糊叠色 → 双三次放大回来）。
-            // 直接 Unscaled 贴，每帧零插值开销。
-            if (_backdrop != null)
-            {
-                e.Graphics.DrawImageUnscaled(_backdrop, Point.Empty);
-                return;
-            }
-
-            // 兜底（截图失败 / 回归探针未 Show）：保持纯白，功能不受影响
-            e.Graphics.Clear(Color.White);
-        }
 
         protected override void OnPaint(PaintEventArgs e)
         {
@@ -926,93 +880,27 @@ namespace IrisVision.Views
             }
         }
 
-        protected override void OnShown(EventArgs e)
+        /// <summary>
+        /// 基类完成"整屏截图 → 模糊 → 淡入前"的回调：启动转盘开场动画并给焦点。
+        /// <para>V2.18.41 起截图/淡入全在库基类 KxFrostForm，本类不再自己
+        /// CaptureBackdrop / 管理淡入定时器（改这里前先读基类头注释）。</para>
+        /// </summary>
+        protected override void OnFrostReady()
         {
-            base.OnShown(e);
-            // 截屏必须在淡入开始前做：构造里 Opacity=0，此刻全屏窗口完全透明，
-            // 屏幕上是弹出前的整个界面（设置窗/主界面/任务栏），截到的就是
-            // "遮罩将要盖住的整块屏幕"。
-            CaptureBackdrop();
+            base.OnFrostReady();
             _wheel.BeginIntro();
-            _fadeDir = 1;
-            _fadeTimer.Start();
             _wheel.Focus();
         }
 
         /// <summary>
-        /// 截下**整个屏幕**，做成**全屏毛玻璃背景**（V2.18.40）。
-        /// <para>通用实现（截屏→缩小→盒式模糊→叠磨砂色→预放大）已沉淀到
-        /// kaleidoscope 库 <c>KxFrost</c>（`Kaleidoscope.UI/WinForms/KxFrost.cs`），
-        /// 本方法只负责"取哪块屏、缓存到哪个字段"：</para>
-        /// <para>流程：KxFrost 截 ClientSize 区域（无边框全屏窗体 = 整块屏幕）→
-        /// 缩到 1/2 → 盒式模糊 2 轮（半径 3）→ 叠磨砂色（浅 α90 / 深 α100）→
-        /// 双三次预放大回 ClientSize 尺寸。OnPaintBackground 直接 Unscaled 贴，
-        /// 观感 = 整块屏幕被糊掉 + 盖了一层磨砂玻璃，表盘清晰浮在中央。</para>
-        /// <para>为什么必须此时截：构造里 Opacity=0，窗体显示时全透明，屏幕上
-        /// 是底下的设置窗体；截完再淡入，背景不会混进弹窗自己的像素。</para>
-        /// <para>为什么不用 TransparencyKey：它按像素键控透明，空白处的鼠标点击会
-        /// **穿透到下层窗口**，抗锯齿边缘还会留一圈键色杂边。</para>
-        /// <para>失败兜底：TryCreateBackdrop 在远程桌面/锁屏/权限异常时返回 null，
-        /// 本窗退回纯白底（见 OnPaintBackground），弹窗功能不受影响。</para>
+        /// 基类受理关闭请求后的回调：确定时先播一圈光环（确认反馈），
+        /// 手输态一并退出；随后基类负责 130ms 确认窗口期 + 淡出 + DialogResult。
         /// </summary>
-        private void CaptureBackdrop()
+        protected override void OnFrostCloseRequested(DialogResult result)
         {
-            // 观感档位走库默认（KxFrostOptions 默认 = V2.18.40 实拍定档 2×3·2 轮 +
-            // 浅色 α90 / 深色 α100）；ForTheme 按当前主题换磨砂色。
-            Bitmap old = _backdrop;
-            _backdrop = KxFrost.TryCreateBackdrop(this, KxFrostOptions.ForTheme(AppTheme.IsDark));
-            if (old != null) old.Dispose();
-            Invalidate(true);
-        }
-
-        private void OnFadeTick(object sender, EventArgs e)
-        {
-            if (_fadeDir > 0)
-            {
-                Opacity += 0.14;
-                if (Opacity >= 1.0)
-                {
-                    Opacity = 1.0;
-                    _fadeTimer.Stop();
-                }
-            }
-            else
-            {
-                Opacity -= 0.16;
-                if (Opacity <= 0.0)
-                {
-                    _fadeTimer.Stop();
-                    DialogResult = _pendingResult;
-                }
-            }
-        }
-
-        private void OnCloseTick(object sender, EventArgs e)
-        {
-            _closeTimer.Stop();
-            _fadeDir = -1;
-            _fadeTimer.Start();
-        }
-
-        /// <summary>
-        /// 关闭（带淡出）：确定时先播一圈光环再淡出；取消直接淡出。
-        /// <para>动画期间 _closing=true，按钮点击/键盘全部被拦，避免重复设置 DialogResult。</para>
-        /// </summary>
-        private void CloseWithResult(DialogResult result)
-        {
-            if (_closing) return;
-            _closing = true;
-            _pendingResult = result;
+            base.OnFrostCloseRequested(result);
             if (_centerEditing) ExitCenterEdit(false);
             if (result == DialogResult.OK) _wheel.PlayConfirmPulse();
-            _closeTimer.Start();
-        }
-
-        protected override void OnFormClosed(FormClosedEventArgs e)
-        {
-            try { _fadeTimer.Stop(); _fadeTimer.Dispose(); } catch { }
-            try { _closeTimer.Stop(); _closeTimer.Dispose(); } catch { }
-            base.OnFormClosed(e);
         }
 
         protected override void Dispose(bool disposing)
@@ -1023,8 +911,7 @@ namespace IrisVision.Views
                 try { _fontTab.Dispose(); } catch { }
                 try { _fontManual.Dispose(); } catch { }
                 try { _fontCenterEdit.Dispose(); } catch { }
-                // 背景毛玻璃全屏图（V2.18.40：KxFrost 预放大到 ClientSize 的缓存）
-                try { if (_backdrop != null) { _backdrop.Dispose(); _backdrop = null; } } catch { }
+                // 背景图/淡入定时器由库基类 KxFrostForm.Dispose 释放，本类只管字体。
             }
             base.Dispose(disposing);
         }

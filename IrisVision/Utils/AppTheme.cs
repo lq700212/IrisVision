@@ -1,6 +1,7 @@
 using System;
 using System.Drawing;
 using System.Windows.Forms;
+using Kaleidoscope.UI.WinForms;
 
 namespace IrisVision.Utils
 {
@@ -34,6 +35,16 @@ namespace IrisVision.Utils
         private static string _theme = Light;
 
         /// <summary>
+        /// 静态构造：把初始主题同步给库内毛玻璃弹窗（KxFrostDialog）。
+        /// <para>库不依赖宿主主题类型，磨砂色必须由宿主换算后传过去；
+        /// 这里保证"程序启动到第一次切换主题之间"打开的弹窗也是正确色调。</para>
+        /// </summary>
+        static AppTheme()
+        {
+            SyncFrostOptions();
+        }
+
+        /// <summary>
         /// 当前主题（"Light" 浅色 / "Dark" 深色），赋值即切换并触发 ThemeChanged。
         /// 非法值一律回落浅色（配置被手改脏也不崩，旧配置缺字段默认浅色、与历史外观一致）。
         /// 只应在 UI 线程赋值（主界面主题按钮），订阅者同步收到通知。
@@ -46,6 +57,7 @@ namespace IrisVision.Utils
                 string normalized = Normalize(value);
                 if (normalized == _theme) return;
                 _theme = normalized;
+                SyncFrostOptions();
                 EventHandler handler = ThemeChanged;
                 if (handler != null)
                 {
@@ -53,6 +65,16 @@ namespace IrisVision.Utils
                     catch { /* 单个订阅者异常不阻断其他订阅者（与 I18n 同策略） */ }
                 }
             }
+        }
+
+        /// <summary>
+        /// 把当前深浅色换算成库内毛玻璃参数，供 `KxFrostDialog.ShowDialog` 默认使用。
+        /// <para>改磨砂观感（缩小倍率/模糊半径/磨砂色 alpha）先读库 KxFrost.cs 头注释；
+        /// 宿主这里只决定"浅色还是深色"，不另存一套参数，避免两处漂移。</para>
+        /// </summary>
+        private static void SyncFrostOptions()
+        {
+            KxFrostDialog.DefaultOptions = KxFrostOptions.ForTheme(IsDark);
         }
 
         /// <summary>当前是否为深色（浅色返回 false）。界面代码按它选分支文本/配色。</summary>

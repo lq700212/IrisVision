@@ -4,6 +4,7 @@ using System.Linq;
 using System.Windows.Forms;
 using IrisVision.Models;
 using IrisVision.Utils;
+using Kaleidoscope.UI.WinForms;
 
 namespace IrisVision.Views
 {
@@ -551,7 +552,7 @@ namespace IrisVision.Views
             {
                 using (var dlg = new S7RelayConfigForm(_cfg.S7Relay))
                 {
-                    if (dlg.ShowDialog(this) == DialogResult.OK)
+                    if (KxFrostDialog.ShowDialog(dlg, this) == DialogResult.OK)
                         LogHelper.Info("S7 中转配置已更新：" + S7RelayConfigForm.DescribeConfig(_cfg.S7Relay));
                 }
             };
@@ -564,7 +565,7 @@ namespace IrisVision.Views
                 // 保存由设置窗体底部【保存】统一写盘（见 OnSave），取消关窗不落盘。
                 using (var dlg = new ModelIndexEditForm(_cfg.Plc.ModelIndexes))
                 {
-                    if (dlg.ShowDialog(this) == DialogResult.OK)
+                    if (KxFrostDialog.ShowDialog(dlg, this) == DialogResult.OK)
                     {
                         // 弹窗确定后：确认编辑结果已写回 _cfg.Plc.ModelIndexes。
                         // 无需额外动作——配置引用是同一个对象，保存/热更时自然带上。
@@ -619,7 +620,7 @@ namespace IrisVision.Views
             {
                 using (var dlg = new DirTreeEditForm(_cfg.Image))
                 {
-                    if (dlg.ShowDialog(this) == DialogResult.OK)
+                    if (KxFrostDialog.ShowDialog(dlg, this) == DialogResult.OK)
                         RefreshDirPreview();
                 }
             };
@@ -659,7 +660,7 @@ namespace IrisVision.Views
                                                      _cfg.Display.WindowPointMaps,
                                                      modelLink))
                 {
-                    dlg.ShowDialog(this);
+                    KxFrostDialog.ShowDialog(dlg, this);
                 }
             };
         }

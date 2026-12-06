@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
@@ -373,7 +373,7 @@ namespace IrisVision.Views
             if (IsDisposed) return;
             using (var dlg = new SerialInputForm(_coordinator.LatestSerialNumber, _scanners))
             {
-                if (dlg.ShowDialog(this) != DialogResult.OK) return;   // 取消/关闭：不生效，保留原 SN
+                if (KxFrostDialog.ShowDialog(dlg, this) != DialogResult.OK) return;   // 取消/关闭：不生效，保留原 SN
                 string code = dlg.SerialNumber.Trim();
                 if (string.IsNullOrEmpty(code)) return;                // 弹窗本身已拦截空输入，双保险
                 _coordinator.SetManualSerial(code);
@@ -1458,7 +1458,7 @@ namespace IrisVision.Views
             // 关闭后若勾选【今日不再提醒】→ 记录当天日期，当日后续失败不再弹窗（跨弹窗实例全局生效）。
             using (var dlg = new ScannerFailForm(text, _scanners))
             {
-                if (dlg.ShowDialog(this) == DialogResult.OK)
+                if (KxFrostDialog.ShowDialog(dlg, this) == DialogResult.OK)
                     PromptManualSerial();
                 if (dlg.MuteToday)
                 {
@@ -2168,7 +2168,7 @@ namespace IrisVision.Views
             if (IsDisposed) return;
             using (var form = new ReportForm(_report))
             {
-                form.ShowDialog(this);
+                KxFrostDialog.ShowDialog(form, this);
             }
         }
 
@@ -2183,7 +2183,7 @@ namespace IrisVision.Views
             bool activated;
             using (var form = new ActivationForm())
             {
-                form.ShowDialog(this);
+                KxFrostDialog.ShowDialog(form, this);
                 activated = form.ActivatedSuccessfully;
             }
             if (!activated) return;
@@ -2271,7 +2271,7 @@ namespace IrisVision.Views
             // ③ 无会话/会话超时：弹登录框（传整个 _config：LoginForm 里还能改密码）
             using (var login = new LoginForm(_config))
             {
-                if (login.ShowDialog(this) != DialogResult.OK)
+                if (KxFrostDialog.ShowDialog(login, this) != DialogResult.OK)
                     return; // 取消/连续失败：不进任何界面
                 SetUserSession(login.UserName, login.Role);
                 OpenSettingsCore(login.Role);
@@ -2307,7 +2307,7 @@ namespace IrisVision.Views
             // 但 _config.ProductModel 仍是空，设置页直接读配置会得到空型号。
             using (var dlg = new SettingsForm(_config, cmbModel.SelectedItem?.ToString()))
             {
-                if (dlg.ShowDialog(this) != DialogResult.OK) return;
+                if (KxFrostDialog.ShowDialog(dlg, this) != DialogResult.OK) return;
                 ConfigStore.Save(_config);
                 ApplyRuntimeConfig();   // 保存即生效：停旧服务、按新配置重建服务层与界面
                 // V2.14.3：保存后静默热更，不再弹"配置已保存并即时生效"提示
@@ -2342,7 +2342,7 @@ namespace IrisVision.Views
 
             using (var test = new DeveloperModeForm(_plc, _cameras, _scanners, _config.Scanners,
                 _imageStore, _config.Cameras, _coordinator?.LatestSerialNumber ?? "", _config, _s7Relay))
-                test.ShowDialog(this);
+                KxFrostDialog.ShowDialog(test, this);
         }
 
         // ────────────── 登录会话（V2.18.16 正式用户系统）──────────────
@@ -2459,7 +2459,7 @@ namespace IrisVision.Views
             if (IsDisposed) return;
             using (var login = new LoginForm(_config))
             {
-                if (login.ShowDialog(this) != DialogResult.OK) return;
+                if (KxFrostDialog.ShowDialog(login, this) != DialogResult.OK) return;
                 SetUserSession(login.UserName, login.Role);
                 LogHelper.Info($"主界面登录：{login.UserName}（角色={login.Role}）");
                 ShowStatusMessage(I18n.T(
@@ -2487,7 +2487,7 @@ namespace IrisVision.Views
             }
             using (var form = new UserManagerForm(_currentUser))
             {
-                form.ShowDialog(this);
+                KxFrostDialog.ShowDialog(form, this);
             }
         }
     }

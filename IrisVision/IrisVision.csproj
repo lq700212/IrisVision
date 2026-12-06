@@ -225,7 +225,9 @@
     <Compile Include="Utils\S7SignalCodec.cs" />
     <!-- V2.18.40：毛玻璃背景走库内 Kaleidoscope.UI.WinForms.KxFrost（算法内核
          Kaleidoscope.UI/Shared/KxFrostCore.cs，WinForms/WPF 双栈链接同一份源文件；
-         宿主 V2.18.40 迭代期自建的 Utils\ImageBlur.cs 已删除，不再各写一套）。 -->
+         宿主 V2.18.40 迭代期自建的 Utils\ImageBlur.cs 已删除，不再各写一套）。
+         V2.18.41：全站弹窗遮罩走库内 KxFrostDialog（存量弹窗一行包装）、
+         PointWheelForm 继承库基类 KxFrostForm，背景/淡入/关闭动画不再各窗体自建。 -->
     <!-- V2.18.13：界面圆角/胶囊统一入口（封装库内 Kaleidoscope.UI.WinForms 的圆角控件族） -->
     <Compile Include="Utils\UiRound.cs" />
     <Compile Include="Controls\CameraDisplayControl.cs">

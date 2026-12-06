@@ -7,6 +7,7 @@ using System.Windows.Forms;
 using IrisVision.Controls;
 using IrisVision.Models;
 using IrisVision.Utils;
+using Kaleidoscope.UI.WinForms;
 
 namespace IrisVision.Views
 {
@@ -968,6 +969,8 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
                     return new PointWheelStationInfo(PointWheelStationKind.Current, -1, FormatPointCandidate(item));
                 }))
             {
+                // 【不要改成 KxFrostDialog.ShowDialog】PointWheelForm 自身继承库
+                // KxFrostForm（已经是全屏毛玻璃遮罩），再套一层会截两次屏、叠两层遮罩。
                 if (f.ShowDialog(this) != DialogResult.OK) return;   // 用户取消
                 chosenCamId = f.SelectedCameraId;
                 chosenStation = f.SelectedStationNo;
@@ -1224,7 +1227,7 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
                     }
                 };
 
-                if (f.ShowDialog(this) == DialogResult.OK)
+                if (KxFrostDialog.ShowDialog(f, this) == DialogResult.OK)
                 {
                     confirmed = true;
                     for (int i = 0; i < camIdxList.Count; i++)

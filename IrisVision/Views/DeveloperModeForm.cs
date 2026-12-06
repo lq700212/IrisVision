@@ -9,6 +9,7 @@ using System.Windows.Forms;
 using IrisVision.Models;
 using IrisVision.Services;
 using IrisVision.Utils;
+using Kaleidoscope.UI.WinForms;
 
 namespace IrisVision.Views
 {
@@ -287,7 +288,7 @@ namespace IrisVision.Views
         private void OpenUserManager()
         {
             using (var form = new UserManagerForm(""))
-                form.ShowDialog(this);
+                KxFrostDialog.ShowDialog(form, this);
             LoadAccounts();   // 回来刷新表格（可能新增/删除/改密了）
         }
 
@@ -384,7 +385,7 @@ namespace IrisVision.Views
         {
             using (var dlg = new ScannerFailForm("ERROR", _scanners))
             {
-                if (dlg.ShowDialog(this) == DialogResult.OK)
+                if (KxFrostDialog.ShowDialog(dlg, this) == DialogResult.OK)
                     AppendLog(I18n.T("扫码枪异常弹窗：【人工补录】", "Scanner error dialog: [Manual Input]"));
                 else
                     AppendLog(I18n.T("扫码枪异常弹窗：【稍后处理】/自动关闭", "Scanner error dialog: [Later] / auto closed"));

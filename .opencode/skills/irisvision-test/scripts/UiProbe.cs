@@ -1472,11 +1472,97 @@ internal static class UiProbe
             Eq("手输10000→不生效（保持9999）", 9999, form.SelectedStationNo);
 
             // ── ⑨ 关闭幂等：第一次结果定调，动画期间第二次不覆盖 ──
-            Call(form, "CloseWithResult", DialogResult.OK);
-            Check("确定→进入关闭动画(_closing)", (bool)GetField(form, "_closing"));
-            Eq("确定→挂起结果=OK", DialogResult.OK, (DialogResult)GetField(form, "_pendingResult"));
-            Call(form, "CloseWithResult", DialogResult.Cancel);
-            Eq("动画期间再取消→不覆盖结果", DialogResult.OK, (DialogResult)GetField(form, "_pendingResult"));
+            // V2.18.41 起关闭逻辑在库基类 KxFrostForm（PointWheelForm 不再自己实现），
+            // 反射必须从基类取方法/字段，否则 GetMethod 返回 null 直接崩。
+            var closeMethod = typeof(KxFrostForm).GetMethod("CloseWithResult",
+                BindingFlags.NonPublic | BindingFlags.Instance);
+            var pendingField = typeof(KxFrostForm).GetField("_pendingResult",
+                BindingFlags.NonPublic | BindingFlags.Instance);
+            closeMethod.Invoke(form, new object[] { DialogResult.OK });
+            Check("确定→进入关闭动画(IsFrostClosing)", form.IsFrostClosing);
+            Eq("确定→挂起结果=OK", DialogResult.OK, (DialogResult)pendingField.GetValue(form));
+            closeMethod.Invoke(form, new object[] { DialogResult.Cancel });
+            Eq("动画期间再取消→不覆盖结果", DialogResult.OK, (DialogResult)pendingField.GetValue(form));
+
+            // ── ⑨-b 截图时序（V2.18.41 目检定案：弹窗显示前必须能主动截图） ──
+            // 根因：WinForms 的 Shown 在 Show() 返回之后才触发，KxFrostDialog 原来
+            // "遮罩 Show() → 立刻弹窗"，等 OnShown 截图时弹窗已可见 → 白色边缘被
+            // 模糊半径扩散成一圈光晕（用户误认为"多余的阴影"）。
+            // 修复 = 公开幂等的 PrepareBackdrop()：调用方在显示弹窗前主动调，
+            // OnShown 再调是空操作（_backdropPrepared 保证只截一次）。
+            var prepMethod = typeof(KxFrostForm).GetMethod("PrepareBackdrop",
+                BindingFlags.Public | BindingFlags.Instance);
+            var prepFlag = typeof(KxFrostForm).GetField("_backdropPrepared",
+                BindingFlags.NonPublic | BindingFlags.Instance);
+            var prepBd = typeof(KxFrostForm).GetField("_backdrop",
+                BindingFlags.NonPublic | BindingFlags.Instance);
+            Check("KxFrostForm.PrepareBackdrop 是公开方法（弹窗显示前可主动截图）", prepMethod != null);
+            Check("KxFrostForm._backdropPrepared 幂等标志存在（防 OnShown 二次截图）", prepFlag != null);
+            if (prepMethod != null && prepFlag != null && prepBd != null)
+            {
+                bool prepThrew = false;
+                try
+                {
+                    prepMethod.Invoke(form, null);   // 第一次：真实截图（锁屏等场景失败也只是 _backdrop=null）
+                    prepMethod.Invoke(form, null);   // 第二次：必须直接返回，不重复截屏
+                }
+                catch { prepThrew = true; }
+                Check("PrepareBackdrop 可重复调用（幂等、不抛异常）", !prepThrew);
+                Check("PrepareBackdrop 调用后幂等标志已置位", (bool)prepFlag.GetValue(form));
+                // 归还测试产生的背景图，避免干扰 ⑫ 组"塞图测绘制"、也防 form.Dispose 二次释放
+                var prepImg = prepBd.GetValue(form) as Bitmap;
+                if (prepImg != null) { prepBd.SetValue(form, null); prepImg.Dispose(); }
+            }
+
+            // ── ⑨-c 最小化跟随（V2.18.41 现场目检：报表窗最小化后遮罩仍糊住整屏） ──
+            // 根因：遮罩是全屏 TopMost 窗口，弹窗最小化后它不会跟着走，桌面和任务栏
+            // 全被糊住、点不到任何东西。修复 = KxFrostDialog 订阅 dialog.Resize，
+            // 最小化时把遮罩移到屏幕外、恢复时移回（不能 Hide：owner 隐藏会连带
+            // 隐藏 owned 弹窗，弹窗从任务栏消失无法恢复）。
+            var syncMethod = typeof(KxFrostDialog).GetMethod("SyncOverlayBounds",
+                BindingFlags.NonPublic | BindingFlags.Static);
+            Check("KxFrostDialog.SyncOverlayBounds 存在（最小化跟随）", syncMethod != null);
+            if (syncMethod != null)
+            {
+                var syncOverlay = new KxFrostForm();
+                var syncDialog = new Form();
+                try
+                {
+                    var screenBounds = Screen.FromPoint(Cursor.Position).Bounds;
+
+                    syncDialog.WindowState = FormWindowState.Normal;
+                    syncMethod.Invoke(null, new object[] { syncOverlay, syncDialog, screenBounds });
+                    Eq("正常状态→遮罩回屏幕矩形", screenBounds, syncOverlay.Bounds);
+
+                    syncDialog.WindowState = FormWindowState.Minimized;
+                    syncMethod.Invoke(null, new object[] { syncOverlay, syncDialog, screenBounds });
+                    Check("最小化→遮罩移到屏幕外（X/Y < -10000）",
+                        syncOverlay.Bounds.X < -10000 && syncOverlay.Bounds.Y < -10000);
+                    Eq("最小化→遮罩尺寸保持屏幕尺寸", screenBounds.Size, syncOverlay.Bounds.Size);
+
+                    bool syncThrew = false;
+                    try { syncMethod.Invoke(null, new object[] { syncOverlay, syncDialog, screenBounds }); }
+                    catch { syncThrew = true; }
+                    Check("最小化状态重复同步→幂等不抛异常",
+                        !syncThrew && syncOverlay.Bounds.X < -10000);
+
+                    syncDialog.WindowState = FormWindowState.Normal;
+                    syncMethod.Invoke(null, new object[] { syncOverlay, syncDialog, screenBounds });
+                    Eq("恢复→遮罩回屏幕矩形", screenBounds, syncOverlay.Bounds);
+
+                    // 关闭竞态防御：弹窗关闭过程还会触发 Resize，此时遮罩可能已 Dispose
+                    syncOverlay.Dispose();
+                    syncThrew = false;
+                    try { syncMethod.Invoke(null, new object[] { syncOverlay, syncDialog, screenBounds }); }
+                    catch { syncThrew = true; }
+                    Check("遮罩已释放→同步不抛异常（关闭竞态防御）", !syncThrew);
+                }
+                finally
+                {
+                    try { syncOverlay.Dispose(); } catch { }
+                    try { syncDialog.Dispose(); } catch { }
+                }
+            }
 
             // ── ⑩ 固定像素布局锚点（V2.18.40 全屏毛玻璃遮罩：内容区 560×560 屏幕居中） ──
             // 窗体本身覆盖鼠标所在屏幕（无边框全屏遮罩），表盘/按钮固定在屏幕中央的
@@ -1495,8 +1581,8 @@ internal static class UiProbe
             var btnOk = (Control)GetField(form, "_btnOk");
             var btnCancel = (Control)GetField(form, "_btnCancel");
             var btnManual = (Control)GetField(form, "_btnManual");
-            Check("右下悬浮确定钮=(412,412)+偏移 56×56",
-                btnOk.Bounds == new Rectangle(ox + 412, oy + 412, 56, 56));
+            Check("右下悬浮确定钮=(428,428)+偏移 56×56（V2.18.41 移出转盘圆面）",
+                btnOk.Bounds == new Rectangle(ox + 428, oy + 428, 56, 56));
             Check("右上悬浮取消钮=(428,96)+偏移 36×36（_btnCancel 别名，V2.18.40 移到右上）",
                 btnCancel.Bounds == new Rectangle(ox + 428, oy + 96, 36, 36));
             Check("左下悬浮【手输点位】=(72,430)+偏移 96×36",
@@ -1555,7 +1641,7 @@ internal static class UiProbe
                 using (var bmp = new Bitmap(clientSize.Width, clientSize.Height))
                 using (var g = Graphics.FromImage(bmp))
                 {
-                    typeof(PointWheelForm).GetMethod("OnPaintBackground",
+                    typeof(KxFrostForm).GetMethod("OnPaintBackground",
                         BindingFlags.NonPublic | BindingFlags.Instance)
                         .Invoke(form, new object[]
                         {
@@ -1619,7 +1705,7 @@ internal static class UiProbe
             // 毛玻璃绘制路径：塞一张与客户区同尺寸的纯色图进 _backdrop（全屏缓存图就是
             // 这个尺寸），OnPaintBackground 必须用 DrawImageUnscaled 原样贴上——真实截图
             // 依赖屏幕，交给实拍；这里只锁绘制逻辑与"预放大缓存"的尺寸契约。
-            var bdField = typeof(PointWheelForm).GetField("_backdrop",
+            var bdField = typeof(KxFrostForm).GetField("_backdrop",
                 BindingFlags.Instance | BindingFlags.NonPublic);
             bool frostPainted = false;
             Color frostPixel = Color.Empty;
@@ -1632,7 +1718,7 @@ internal static class UiProbe
                     using (var bmp = new Bitmap(clientSize.Width, clientSize.Height))
                     using (var g = Graphics.FromImage(bmp))
                     {
-                        typeof(PointWheelForm).GetMethod("OnPaintBackground",
+                        typeof(KxFrostForm).GetMethod("OnPaintBackground",
                             BindingFlags.NonPublic | BindingFlags.Instance)
                             .Invoke(form, new object[]
                             {
