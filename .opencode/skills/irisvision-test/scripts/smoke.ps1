@@ -1,9 +1,113 @@
 ﻿# IrisVision 自动化测试 - 进程级冒烟层
-# 启动真实 exe，验证：进程存活 >= 8 秒 + 当日日志含"从站建站/上电初始化"关键字；
+# 启动真实 exe，验证：
+#   ① 进程存活 >= 8 秒 + 当日日志含"从站建站/上电初始化"关键字；
+#   ② 主窗体系统标题栏【最大化/还原】已开放（V2.18.44）：WS_MAXIMIZEBOX 置位、
+#      启动即最大化、最大化铺满工作区（不盖任务栏）、能还原成明显更小的窗口、能再最大化；
 # 关闭后再启动第二轮，防"首次能跑、二次启动崩"。退出码：0=通过，1=失败。
 # 注：现场设备（相机/扫码枪）不在线只产生 WARN 日志，不影响判定。
 $ErrorActionPreference = "Stop"
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
+
+# 主窗体窗口样式/最大化状态检测（V2.18.44）。
+# 【为什么放进程冒烟】MainForm 构造会启动 PLC/相机/扫码枪服务，不适合在 UiProbe 里
+# 直接 new；这里对真实运行的主窗体做地面真相断言，等价于用户看到/点到的东西。
+if (-not ("SmokeWin32" -as [type])) {
+    Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public class SmokeWin32 {
+  [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+  [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
+  [DllImport("user32.dll")] public static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
+  [DllImport("user32.dll")] public static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
+  public struct RECT { public int Left, Top, Right, Bottom; }
+  public struct MONITORINFO { public int cbSize; public RECT rcMonitor; public RECT rcWork; public uint dwFlags; }
+}
+"@
+}
+
+# 校验主窗体"最大化/还原"按钮开放且行为正确；返回 $true/$false。
+# 失败时只打日志、由调用方决定是否中止本轮。
+function Test-MainWindowMaximize([System.Diagnostics.Process]$proc, [int]$round) {
+    $proc.Refresh()
+    $h = $proc.MainWindowHandle
+    if ($h -eq [IntPtr]::Zero) {
+        Write-Host ("[SMOKE-FAIL] 第 {0} 轮拿不到主窗口句柄（窗体未显示）" -f $round)
+        return $false
+    }
+
+    # ① 系统标题栏【最大化】按钮必须可用（WS_MAXIMIZEBOX=0x00010000 置位）。
+    #    变灰按钮=这个样式位没置位（旧版 MaximizeBox=false 的历史行为）。
+    $style = [SmokeWin32]::GetWindowLong($h, -16)
+    if (($style -band 0x00010000) -eq 0) {
+        Write-Host ("[SMOKE-FAIL] 第 {0} 轮主窗体【最大化】按钮仍禁用（WS_MAXIMIZEBOX 未置位，style=0x{1:X8}）" -f $round, $style)
+        return $false
+    }
+    Write-Host "  主窗体【最大化】按钮可用（WS_MAXIMIZEBOX 已置位）"
+
+    # ② 启动即最大化（与旧版"铺满工作区"的现场观感一致）。
+    if (-not [SmokeWin32]::IsZoomed($h)) {
+        Write-Host ("[SMOKE-FAIL] 第 {0} 轮主窗体启动后不是最大化状态" -f $round)
+        return $false
+    }
+    Write-Host "  主窗体启动即最大化（IsZoomed=1）"
+
+    # ③ 最大化必须铺满工作区且不盖任务栏：
+    #    最大化窗口的 GetWindowRect 会比工作区向外扩最多 8px（隐藏的系统边框），
+    #    所以判据是"完整覆盖工作区，且每边外扩 ≤12px"，避免把正常外扩误判成盖任务栏。
+    $mon = [SmokeWin32]::MonitorFromWindow($h, 2) # MONITOR_DEFAULTTONEAREST
+    $mi = New-Object SmokeWin32+MONITORINFO
+    $mi.cbSize = [System.Runtime.InteropServices.Marshal]::SizeOf($mi)
+    [SmokeWin32]::GetMonitorInfo($mon, [ref]$mi) | Out-Null
+    $work = $mi.rcWork
+    $wr = New-Object SmokeWin32+RECT
+    [SmokeWin32]::GetWindowRect($h, [ref]$wr) | Out-Null
+    $coverOk = ($wr.Left -le $work.Left) -and ($wr.Top -le $work.Top) -and
+               ($wr.Right -ge $work.Right) -and ($wr.Bottom -ge $work.Bottom)
+    $bleedOk = (($work.Left - $wr.Left) -le 12) -and (($work.Top - $wr.Top) -le 12) -and
+               (($wr.Right - $work.Right) -le 12) -and (($wr.Bottom - $work.Bottom) -le 12)
+    if (-not ($coverOk -and $bleedOk)) {
+        Write-Host ("[SMOKE-FAIL] 第 {0} 轮最大化未正确铺满工作区：win=({1},{2})-({3},{4}) work=({5},{6})-({7},{8})" -f `
+            $round, $wr.Left, $wr.Top, $wr.Right, $wr.Bottom, $work.Left, $work.Top, $work.Right, $work.Bottom)
+        return $false
+    }
+    Write-Host ("  最大化铺满工作区（工作区 {0}×{1}，不盖任务栏）" -f ($work.Right - $work.Left), ($work.Bottom - $work.Top))
+
+    # ④ 点【还原】必须回到明显更小的窗口（V2.18.44 的核心诉求：
+    #    旧版 Normal Bounds=工作区，即使放开按钮点还原也没有视觉变化）。
+    [SmokeWin32]::SendMessage($h, 0x0112, [IntPtr]0xF120, [IntPtr]::Zero) | Out-Null  # WM_SYSCOMMAND / SC_RESTORE
+    Start-Sleep -Milliseconds 700
+    if ([SmokeWin32]::IsZoomed($h)) {
+        Write-Host ("[SMOKE-FAIL] 第 {0} 轮点【还原】后仍是最大化状态" -f $round)
+        return $false
+    }
+    $rr = New-Object SmokeWin32+RECT
+    [SmokeWin32]::GetWindowRect($h, [ref]$rr) | Out-Null
+    $rw = $rr.Right - $rr.Left
+    $rh = $rr.Bottom - $rr.Top
+    if ($rw -ge ($work.Right - $work.Left) -or $rh -ge ($work.Bottom - $work.Top)) {
+        Write-Host ("[SMOKE-FAIL] 第 {0} 轮还原窗口没有明显变小（还原 {1}×{2}，工作区 {3}×{4}）" -f `
+            $round, $rw, $rh, ($work.Right - $work.Left), ($work.Bottom - $work.Top))
+        return $false
+    }
+    if ($rw -lt 600 -or $rh -lt 400) {
+        Write-Host ("[SMOKE-FAIL] 第 {0} 轮还原窗口过小（{1}×{2}），疑似还原尺寸算错" -f $round, $rw, $rh)
+        return $false
+    }
+    Write-Host ("  点【还原】回到窗口化尺寸 {0}×{1}（工作区 {2}×{3}）" -f $rw, $rh, ($work.Right - $work.Left), ($work.Bottom - $work.Top))
+
+    # ⑤ 再点【最大化】必须能回到最大化（按钮是双向的，不是一次性）。
+    [SmokeWin32]::SendMessage($h, 0x0112, [IntPtr]0xF030, [IntPtr]::Zero) | Out-Null  # SC_MAXIMIZE
+    Start-Sleep -Milliseconds 700
+    if (-not [SmokeWin32]::IsZoomed($h)) {
+        Write-Host ("[SMOKE-FAIL] 第 {0} 轮还原后再点【最大化】失败" -f $round)
+        return $false
+    }
+    Write-Host "  还原后再次最大化成功（按钮双向可用）"
+    return $true
+}
 
 # 仓库根 = 本脚本目录向上四级（scripts -> irisvision-test -> skills -> .opencode -> 仓库根）
 $repoRoot = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)))
@@ -48,6 +152,13 @@ function Invoke-SmokeRound([int]$round) {
     }
     Write-Host ("  进程存活 (PID={0})" -f $p.Id)
 
+    # V2.18.44：主窗体系统标题栏【最大化/还原】必须真的开放且能用
+    # （按钮样式位 → 启动最大化 → 铺满工作区 → 还原变小 → 再最大化）。
+    if (-not (Test-MainWindowMaximize $p $round)) {
+        Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+        return $false
+    }
+
     # 找当日最新日志，检查建站与上电初始化关键字（UTF-8 读取）
     $logFile = Get-ChildItem (Join-Path $binDir "Logs\运行日志_*.log") -ErrorAction SilentlyContinue |
         Sort-Object LastWriteTime -Descending | Select-Object -First 1
@@ -58,6 +169,15 @@ function Invoke-SmokeRound([int]$round) {
         if ($tail.Contains($kw)) { Write-Host ("  日志命中: " + $kw) }
         else { Write-Host ("[SMOKE-FAIL] 最新日志缺少关键字: " + $kw); Stop-Process -Id $p.Id -Force; return $false }
     }
+
+    # V2.18.44：确认启动走的是"先摆窗口化尺寸、再最大化"的新逻辑
+    # （日志里有还原尺寸，现场排查"点还原没反应"时也能直接看到它是不是等于工作区）。
+    if (-not $tail.Contains("主窗体已最大化")) {
+        Write-Host "[SMOKE-FAIL] 最新日志缺少'主窗体已最大化'（检查 MainForm.OnShown 是否被改回 FillWorkingArea）"
+        Stop-Process -Id $p.Id -Force
+        return $false
+    }
+    Write-Host "  日志命中: 主窗体已最大化"
 
     # V2.18.0：S7-300 中转服务启动后必须留下"已启动/未启用"痕迹（二者之一即可）——
     # 防"服务被漏接线/漏 Start()"这类静默失效（现场表现为 MES 永远读不到 SN 却无任何报错）。

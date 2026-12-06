@@ -411,16 +411,17 @@ namespace IrisVision.Views
             this.Font = new System.Drawing.Font("微软雅黑", 10F);
             this.Name = "MainForm";
             this.StartPosition = System.Windows.Forms.FormStartPosition.CenterScreen;
-            // V1.11.0 默认全屏 + 禁用所有缩放手段（按钮 + 拖拽）：
-            //   - FixedSingle：固定单线边框，Normal 状态下窗口边缘没有可调热区（不可拖拽）；
-            //   - 注意：不能用 WindowState.Maximized！最大化状态会被 Windows 强行切换成
-            //     可调整边框，边缘拖拽缩放照常开放（WndProc 拦截也挡不住系统这一层）。
-            //     铺满屏幕由 MainForm.OnShown 里手动 Bounds=WorkingArea 实现（等效全屏）；
-            //   - MaximizeBox=false：中间的"最大化/还原"按钮禁用（变灰不可点）；
+            // V1.11.0 禁止拖拽缩放；V2.18.44 开放系统标题栏"最大化/还原"按钮：
+            //   - FixedSingle：固定单线边框，窗口边缘没有可调热区（不可拖拽缩放）；
+            //   - MaximizeBox=true：最大化按钮可用（用户要求"全屏按钮功能开放"）。
+            //     启动即最大化由 MainForm.OnShown 设置；点【还原】回到
+            //     UiLayout.WindowedBounds 算出的窗口化尺寸（居中且明显小于工作区，
+            //     保证点还原有可见变化）。边缘拖拽缩放仍由 MainForm.WndProc 把
+            //     WM_NCHITTEST 的 10~17 改写为 HTCLIENT 拦掉，最大化状态下同样生效；
             //   - MinimizeBox=true：最小化按钮保留可用；
             //   - 关闭按钮完整保留，客户可正常退出。
             this.FormBorderStyle = System.Windows.Forms.FormBorderStyle.FixedSingle;
-            this.MaximizeBox = false;
+            this.MaximizeBox = true;
             this.MinimizeBox = true;
             this.WindowState = System.Windows.Forms.FormWindowState.Normal;
             // V2.16.5 品牌更名：设计器初始标题（运行时 ApplyLanguage 按语言重设为"光阑视界"/"IrisVision"）。

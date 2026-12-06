@@ -83,6 +83,8 @@ namespace IrisVision.Views
             ApplyTheme();
             // V2.18.13：弹窗圆角化——本窗自带蓝色横幅（Tag 已标记），会自动补右上角关闭钮。
             UiRound.MakeFormRound(this);
+            // V2.18.42 屏幕适配：按所在屏工作区等比缩放 + 居中（MakeFormRound 之后调用）。
+            UiLayout.FitDialog(this);
         }
 
         // ==================================================================

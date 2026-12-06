@@ -44,6 +44,9 @@ namespace IrisVision.Views
             ApplyTheme();
             // V2.18.13：弹窗圆角化（已有蓝色横幅标题栏，补标题栏会自动跳过）。
             UiRound.MakeFormRound(this);
+            // V2.18.42 屏幕适配：按所在屏工作区等比缩放 + 居中（必须在 MakeFormRound 之后，
+            // 因为 MakeFormRound 会给无标题栏弹窗补 32px 自绘标题栏，先缩放基准会算错）。
+            UiLayout.FitDialog(this);
         }
 
         /// <summary>打开时回填三件套（设备指纹/设备码/激活状态）。</summary>

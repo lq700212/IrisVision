@@ -92,6 +92,9 @@ namespace IrisVision.Views
             MakeRoomForAutoHeader();
             // V2.18.13：弹窗圆角化（本窗无自绘横幅标题栏 → 自动补一条蓝色标题栏+关闭钮）。
             UiRound.MakeFormRound(this);
+            // V2.18.42 屏幕适配：本窗设计高 666+32=698，1366×768 屏工作区仅 ~728，
+            // 已经贴近极限；FitDialog 会按比例缩到能放下，再小则由 ClampToScreen 兜底。
+            UiLayout.FitDialog(this);
         }
 
         /// <summary>

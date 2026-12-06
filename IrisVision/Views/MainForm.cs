@@ -126,6 +126,22 @@ namespace IrisVision.Views
         private CameraDisplayControl _fullScreenWindow;// 当前被放大的窗口（从 grid 移入全屏窗体）
         private TableLayoutPanelCellPosition? _fullScreenCell; // 该窗口在 grid 里的原单元格（还原时放回）
 
+        /// <summary>
+        /// 序列号显示框的设计宽度（V2.18.44）：窗口变窄时允许临时压缩到 120px 保按钮，
+        /// 每次重排前用它恢复设计宽度（避免越排越窄、永远回不去）。
+        /// </summary>
+        private int _serialBoxDesignWidth;
+
+        /// <summary>
+        /// 主窗体"窗口化"尺寸（V2.18.44）：启动时先把自己摆成这个 Bounds，再最大化。
+        /// Windows 会把它记作该窗口的还原位置——用户点系统标题栏【还原】就回到这里。
+        /// <para>为什么自己留一份：① 启动日志里打印实际还原尺寸，现场排查"点还原没反应"时
+        /// 能直接看到它是不是等于工作区；② 回归探针可按同一纯函数（UiLayout.WindowedBounds）
+        /// 复算并对比。窗口化位置本身交给 Windows 记忆，这里<b>不</b>在还原时强行改坐标
+        /// （用户拖到别处再最大化，系统会按新位置还原，干预反而错位）。</para>
+        /// </summary>
+        private Rectangle _windowedBounds = Rectangle.Empty;
+
         // 统计
         private int _total, _ok, _ng;
 
@@ -669,23 +685,33 @@ namespace IrisVision.Views
         }
 
         /// <summary>
-        /// 窗体首次显示完成（自动缩放已应用）：执行标题栏紧凑重排。
-        /// 若在构造函数里重排，AutoScaleMode.Font 会在后续布局中按设计器基准缩放
-        /// 控件（覆盖我们赋的 Location），表现为"字段仍停在设计器写死坐标"。
-        /// 启动全屏由 Designer 的 WindowState=Maximized 保证（保留边框与关闭按钮，
-        /// V1.11.1：客户要能正常关软件，不做无边框铺屏）。
+        /// 窗体首次显示完成（自动缩放已应用）：先把窗口摆成"窗口化尺寸"（还原目标），
+        /// 再进入最大化（全屏显示、保留任务栏），最后重排标题栏与窗口矩阵。
+        /// <para><b>为什么用 WindowState.Maximized（V2.18.44 修订 V1.11.0）</b>：
+        /// 用户要求系统标题栏的【最大化/还原】按钮可用。旧做法是 Normal + Bounds=工作区，
+        /// 但那样"最大化按钮"必须禁用（MaximizeBox=false），且即使放开，Normal 的
+        /// Bounds 已经等于工作区，点最大化/还原都没有视觉变化，按钮形同虚设。
+        /// 本窗体是 FixedSingle（有系统标题栏与边框），最大化由 Windows 铺满工作区
+        /// （保留任务栏），不会像无边框窗体那样盖任务栏；边缘拖拽缩放仍由
+        /// <see cref="WndProc"/> 把 WM_NCHITTEST 的边缘热区改写为 HTCLIENT 拦掉。</para>
+        /// <para>启动前先把自己摆成"窗口化尺寸"（UiLayout.WindowedBounds），
+        /// Windows 会把它记作还原位置——点【还原】即回到这个居中窗口。</para>
         /// </summary>
         protected override void OnShown(EventArgs e)
         {
             base.OnShown(e);
 
-            // 铺满窗体所在屏幕的工作区（保留任务栏），等效全屏。
-            // 为什么手动铺满而不是 WindowState.Maximized（V1.11.0 关键）：
-            // Maximized 状态会被 Windows 强制切换成"可调整边框"，边缘拖拽缩放照常开放；
-            // 而 Normal + FixedSingle 的边框是真正固定、没有可调热区的，配合 WndProc
-            // 拦截双保险，按钮缩放、拖拽缩放、最大化窗口边缘缩放全部失效。
-            var work = Screen.FromControl(this).WorkingArea;
-            Bounds = new Rectangle(work.Location, work.Size);
+            // ① 算并摆好"还原尺寸"（居中、明显小于工作区，保证点【还原】有可见变化）。
+            //    工作区取鼠标所在屏：首次启动用户在哪块屏操作，就全屏在哪块屏。
+            Rectangle wa = UiLayout.WorkingAreaAtCursor();
+            Size nonClient = new Size(Width - ClientSize.Width, Height - ClientSize.Height);
+            _windowedBounds = UiLayout.WindowedBounds(wa, ClientSize, nonClient);
+            Bounds = _windowedBounds;
+
+            // ② 启动即最大化（= 现场习惯的"全屏"，但保留任务栏与系统标题栏按钮）。
+            //    必须在 Bounds 之后设置，Windows 才会把窗口化尺寸记作"还原位置"。
+            WindowState = FormWindowState.Maximized;
+            LogHelper.Info($"主窗体已最大化（工作区 {wa.Width}×{wa.Height}，还原尺寸 {_windowedBounds.Width}×{_windowedBounds.Height}）");
 
             RelayoutTitleBar();
 
@@ -702,15 +728,21 @@ namespace IrisVision.Views
         }
 
         /// <summary>
-        /// 拦截鼠标命中测试（WM_NCHITTEST），禁止窗口边缘拖拽缩放（V1.11.0）。
-        /// 背景：仅设 FormBorderStyle=FixedSingle + MaximizeBox=false 不够——Windows 10/11
-        /// 对"最大化窗口"有系统级特性，即使固定边框，鼠标移到窗口边缘/四角仍会出现
-        /// 双箭头光标并允许拖拽调整大小，客户照样能拉出小窗。
-        /// 做法：把系统返回的"调整大小热区"（左/右/上/下/四角，HTLEFT..HTBOTTOMRIGHT）
-        /// 全部改写为 HTCLIENT（客户区），Windows 就不会进入 resize 拖拽流程；
-        /// 最小化/关闭按钮（HTMINBUTTON/HTCLOSE）与标题栏拖动（HTCAPTION）不受影响。
-        /// 另拦 WM_MOUSEWHEEL（V2.14）：光标在窗口矩阵滚动宿主内时把滚轮转发给宿主滚动，
-        /// 见下方"为什么"注释。
+        /// 拦截鼠标命中测试（WM_NCHITTEST），禁止窗口边缘拖拽缩放（V1.11.0，V2.18.44 复核）。
+        /// <para><b>两道防线</b>：① <c>FormBorderStyle.FixedSingle</c> 本身不带
+        /// <c>WS_THICKFRAME</c>，系统不会提供可拖拽的边框（V2.18.44 实测样式
+        /// <c>0x17CB0000</c>，0x40000 位未置位）；② 本方法把系统返回的"调整大小热区"
+        /// （左/右/上/下/四角，HTLEFT..HTBOTTOMRIGHT 即 10..17）一律改写为
+        /// HTCLIENT（客户区），Windows 不会进入 resize 拖拽流程。第二道防线是
+        /// <b>防御性保底</b>：万一将来有人把边框样式改回 Sizable，这条仍然拦得住
+        /// （V2.18.44 实测：窗口化状态四条边/四角返回 18=<c>HTBORDER</c>——系统对
+        /// "不可调尺寸边框"的标准判定，本身不进入 resize；最大化状态返回 1=<c>HTCLIENT</c>）。
+        /// </para>
+        /// <para>最小化/最大化/关闭按钮（HTMINBUTTON/HTMAXBUTTON/HTCLOSE）与标题栏拖动
+        /// （HTCAPTION）不在 10..17 范围内，不受影响——这是系统标题栏【最大化/还原】能正常
+        /// 工作的前提（V2.18.44 打开该按钮时专门核对过）。</para>
+        /// <para>另拦 WM_MOUSEWHEEL（V2.14）：光标在窗口矩阵滚动宿主内时把滚轮转发给宿主滚动，
+        /// 见下方"为什么"注释。</para>
         /// </summary>
         protected override void WndProc(ref Message m)
         {
@@ -760,73 +792,154 @@ namespace IrisVision.Views
         private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
 
         /// <summary>
-        /// 标题栏紧凑重排：按固定顺序把"可见"的字段从左往右 x 进位摆放，
-        /// 隐藏的字段（ShowXxx=false）跳过不占位，避免中间空缺或重叠。
-        /// 所有控件垂直居中：标题栏高 48，y = (48 - 控件高度)/2，视觉上全部居中对齐。
-        /// 设计器里的坐标只作为"全部可见"时的初始参照，最终以这里算出的为准。
-        ///
-        /// 【V1.9.9：防止右侧灯区压住字段的根因修复】
-        /// 标题栏里有两套互不知情的布局：左侧字段是"绝对坐标从左往右排"，右侧
-        /// PLC 灯 + 每台相机灯是"Dock.Right 从右往左排"。原来 RelayoutTitleBar 只算
-        /// 自己这一半——相机灯多（每台占 96px，Dock.Right）时右侧总体宽度变大，
-        /// 挤占了画面，把"系统设置"按钮等最右侧字段推进灯区并被盖住。
-        /// 修复：先统计右侧所有 Dock.Right 控件的总宽 rightDockWidth，把左侧字段的
-        /// 最大 X 限制为 标题栏宽 - 右内边距 - rightDockWidth。
-        ///
-        /// 【V1.10.0：去掉"空间不足隐藏字段让位"逻辑】
-        /// 早期版本在放不下时会按 hidePriority（产品型号→序列号→计数→分隔线）逐个
-        /// 隐藏低价值字段再重排，保证按钮可见。但相机台数多时会把前边的信息字段直接
-        /// 藏掉，现场"字段显示不出来"即由此而来。V1.10.0 相机区已
-        /// 聚拢成"总标签+下拉框"固定宽度容器，右侧不再随台数膨胀，无需再隐藏任何字段。
-        /// 现在所有可见字段一律完整排布，宽度超出右侧灯区边界时停止排布（不隐藏）。
-        /// 注意：这里只负责排布，不改 ShowXxx 配置；字段可见性由 ApplyConfigVisibility 决定。
+        /// 标题栏响应式重排（V2.18.44 重写；同日按用户反馈改回"按钮跟随信息区"）。
+        /// <para><b>为什么重写</b>：开放【最大化/还原】后，窗口化时标题栏不再是 1920+
+        /// 全宽。旧逻辑"放不下就 break"会让后半段【结算本件/登录/设置】停在设计坐标，
+        /// 与右侧状态灯重叠（现场实拍：登录/设置整个被相机灯盖住）。</para>
+        /// <para><b>排布规则</b>：信息字段与三个操作按钮<b>按设计器顺序从左往右连排</b>
+        /// ——按钮紧跟在 NG/分隔线之后，最大化时正好落在设计坐标（757/853/949）附近。
+        /// 用户明确要求"这三个按钮不要靠右放置，按之前放置的位置来"，<b>不要</b>再改成
+        /// 右对齐贴状态灯区。状态灯仍是 Dock.Right 从右往左排，两套布局各管各的。</para>
+        /// <para><b>让位顺序</b>（空间不足时，先让的先列）：分隔线 → "产品型号:"文字 →
+        /// "序列号:"文字 → 压缩序列号框到 120px → "总数:" → 人工补录按钮 →
+        /// 序列号框（极端兜底）。型号下拉、OK/NG 色块与三个操作按钮永不隐藏。</para>
+        /// <para><b>灯区左缘必须读实际 Left</b>：Dock.Right 控件的 Width 累加值没有考虑
+        /// Padding/Dock 布局顺序，会比真实左缘小——旧版因此把按钮排进灯区（重叠根因）。
+        /// 这里先 PerformLayout，再取所有可见 Dock.Right 控件的最小 Left。</para>
+        /// <para>每次重排都从 <see cref="ApplyConfigVisibility"/> 的配置基线开始，
+        /// 临时隐藏/压缩不会污染配置语义（下一次重排自动恢复）。</para>
         /// </summary>
         private void RelayoutTitleBar()
         {
-            const int barHeight = 48; // 标题栏固定高度（见 Designer 的 pnlTitleBar.Size）
+            const int barHeight = 48;    // 标题栏固定高度（见 Designer 的 pnlTitleBar.Size）
+            const int leftPadding = 12;  // 与设计器 Padding(12,0,12,0) 左内边距保持一致
+            const int itemGap = 12;      // 相邻控件间距（沿用旧口径：占宽 = 控件宽 + 12）
+            const int dockSafety = 6;    // 按钮组右缘与灯区之间留的安全余量（防 1~2px 误差叠上）
+            const int minSerialWidth = 120; // 序列号框可压缩到的最小宽度（再窄看不清 SN）
 
-            // 按配置开关恢复字段可见性（配置说该显示的字段必须显示，不再被压缩隐藏）。
+            // ① 从"配置基线"恢复可见性与序列号框宽度（临时隐藏/压缩不累积到下一次）。
+            //    ⚠️ 两个分隔线没有配置开关（ApplyConfigVisibility 不管它们），
+            //    必须在这里显式恢复——否则窗口化时让位隐藏过一次，之后最大化也永远不回来。
             ApplyConfigVisibility();
+            lblSep1.Visible = true;
+            lblSep2.Visible = true;
+            if (_serialBoxDesignWidth <= 0) _serialBoxDesignWidth = lblSerial.Width;
+            lblSerial.Width = _serialBoxDesignWidth;
 
-            // 排布顺序固定：产品前缀 → 型号下拉(V2.8) → 序列号标题 → 序列号框 → 人工补录按钮(V2.14.6)
-            // → | → 总数 → OK → NG → | → 结算本件按钮(V2.18.12) → 登录按钮(V2.18.16) →
-            // 设置按钮(V2.17.0 引入为「选项」，V2.18.16 更名；语言/主题/系统配置已收进其下拉菜单)
-            Control[] seq = { lblProductPrefix, cmbModel, lblSerialTitle, lblSerial, btnManualSerial,
-                              lblSep1, lblTotal, lblOk, lblNg, lblSep2, btnSettlePiece, btnLogin, btnAbout };
-
-            // 右侧 Dock 区（PLC 灯 + 相机聚拢容器）占用的总宽：Dock.Right 控件从右往左叠，
-            // 每个控件之间留 6px 视觉间距（间距是内在间距，宽幅估算 ±几像素不影响正确性）。
-            int rightDockWidth = 0;
+            // ② 先让 Dock.Right 的灯区完成布局，再取"灯区实际左缘"。
+            //    为什么不把 Width 累加：Dock 布局受 Padding/间距/隐藏控件影响，
+            //    累加值经常比真实左缘小（旧版就是因此把按钮排进灯区里重叠）。
+            pnlTitleBar.PerformLayout();
+            int rightDockLeft = pnlTitleBar.ClientSize.Width - 12;
             foreach (Control c in pnlTitleBar.Controls)
                 if (c.Dock == DockStyle.Right && c.Visible)
-                    rightDockWidth += c.Width + 6;
-            // 左侧字段可用的最大 X（标题栏宽 - 右内边距 - 右侧 Dock 区宽）。
-            int maxX = pnlTitleBar.ClientSize.Width - 12 - rightDockWidth;
+                    rightDockLeft = Math.Min(rightDockLeft, c.Left);
 
-            // 单次从左往右排布：所有可见字段都摆放，放不下（越过右边界）就停，不隐藏任何字段。
-            int x = 12; // 与设计器 Padding(12,0,12,0) 左内边距保持一致
-            foreach (var c in seq)
+            // ③ 操作按钮组（结算本件/登录/设置）：永不隐藏，宽度固定（88×3 + 两个 12 间距）。
+            Control[] actions = { btnSettlePiece, btnLogin, btnAbout };
+            int actionWidth = 0;
+            foreach (var b in actions) if (b.Visible) actionWidth += b.Width + itemGap;
+            if (actionWidth > 0) actionWidth -= itemGap;   // 最后一个按钮后不加间距
+
+            // ④ 信息字段（从左往右）：放不下按优先级隐藏/压缩，给按钮组腾出完整宽度。
+            //    宽度口径沿用旧版：AutoSize Label 用 PreferredWidth+18，其余用 Width+12。
+            Control[] info =
+            {
+                lblProductPrefix, cmbModel, lblSerialTitle, lblSerial, btnManualSerial,
+                lblSep1, lblTotal, lblOk, lblNg, lblSep2
+            };
+
+            // 4.1 信息区可用宽度 = 灯区左缘 - 左内边距 - 按钮组宽 - 安全余量。
+            //     注意 InfoItemWidth 已把"每项尾部 12px 间距"算进占宽，
+            //     排完后 x 就是下一项的起点，按钮组直接从这里接上即可。
+            int infoAvail = rightDockLeft - leftPadding - actionWidth - dockSafety;
+            int infoNeed = MeasureInfoWidth(info, itemGap);
+            if (infoNeed > infoAvail)
+            {
+                lblSep1.Visible = false;
+                lblSep2.Visible = false;
+                infoNeed = MeasureInfoWidth(info, itemGap);
+            }
+            if (infoNeed > infoAvail)
+            {
+                lblProductPrefix.Visible = false;   // 型号下拉自带值，前缀文字可省
+                infoNeed = MeasureInfoWidth(info, itemGap);
+            }
+            if (infoNeed > infoAvail)
+            {
+                lblSerialTitle.Visible = false;     // 框内是 SN，标题文字可省
+                infoNeed = MeasureInfoWidth(info, itemGap);
+            }
+            if (infoNeed > infoAvail && lblSerial.Width > minSerialWidth)
+            {
+                lblSerial.Width = minSerialWidth;   // 先压缩序列号框，别急着藏
+                infoNeed = MeasureInfoWidth(info, itemGap);
+            }
+            if (infoNeed > infoAvail)
+            {
+                lblTotal.Visible = false;           // 总数可由 OK/NG 推出
+                infoNeed = MeasureInfoWidth(info, itemGap);
+            }
+            if (infoNeed > infoAvail)
+            {
+                btnManualSerial.Visible = false;    // 极窄兜底：先让补录入口，保 SN 框
+                infoNeed = MeasureInfoWidth(info, itemGap);
+            }
+            if (infoNeed > infoAvail)
+            {
+                lblSerial.Visible = false;          // 最极端：SN 框也藏（仍保三个按钮可点）
+            }
+
+            // 4.2 从左往右排信息字段（只排仍可见的；任何情况都不越过按钮组预留区）。
+            //     理论上 4.1 已让位到排得下；这里再兜一层防御——真排不下就隐藏该项
+            //     （绝不能 break 把它留在设计坐标：那会与后面的控件叠在一起）。
+            int x = leftPadding;
+            foreach (var c in info)
             {
                 if (!c.Visible) continue;
-                // 【V1.3.0 修正：宽度口径不能按"是不是 Button/ComboBox"判断】
-                //   库内自绘控件换了基类（KxPillComboBox 从 ComboBox 改成 Panel 外壳、
-                //   KxPillButton/KxPillLabel 是自绘件）→ 旧的 `c is ComboBox` 判断
-                //   会漏算宽度 → **排布时后续控件全叠上来**（实拍：型号下拉框被
-                //   "序列号:"标签盖住、看起来像"下拉框消失"）。
-                //   正解：**按控件自身的 Width 统一算**（自绘件的 Width 就是设计宽度），
-                //   只有 AutoSize 的普通 Label 才用 PreferredWidth。
-                int w;
-                if (c is Label && c.AutoSize) w = ((Label)c).PreferredWidth + 18;
-                else w = c.Width + 12;
-                if (x + w > maxX) break;                          // 越过右边界：停止排布，不隐藏
-                int y = (barHeight - c.Height) / 2;               // 垂直居中
-                c.Location = new Point(x, y);
+                int w = InfoItemWidth(c, itemGap);
+                if (x + w > rightDockLeft - actionWidth - dockSafety)
+                {
+                    c.Visible = false;
+                    continue;
+                }
+                c.Location = new Point(x, (barHeight - c.Height) / 2);
                 x += w;
+            }
+
+            // ⑤ 按钮组紧接在信息区之后（设计顺序=结算本件/登录/设置），不贴右。
+            //    最大化 1920 宽时 x 恰好落在设计坐标 757，与旧版视觉位置一致；
+            //    窗口化时若让位过，按钮跟着信息区左移，但绝不越进状态灯区。
+            int bx = Math.Max(leftPadding, x);
+            if (bx + actionWidth > rightDockLeft)
+                bx = Math.Max(leftPadding, rightDockLeft - actionWidth);   // 极端兜底：整体压回灯区左侧
+            foreach (var b in actions)
+            {
+                if (!b.Visible) continue;
+                b.Location = new Point(bx, (barHeight - b.Height) / 2);
+                bx += b.Width + itemGap;
             }
 
             // V2.18.13：排布完成后套圆角/胶囊（Region 按控件尺寸建，
             // 必须等位置尺寸定下来再裁，否则形状不对）。
             ApplyTitleBarRound();
+        }
+
+        /// <summary>标题栏信息控件占宽（与旧版口径一致）：AutoSize 的 Label 用
+        /// PreferredWidth+18，其余用控件自身 Width+12（库内自绘件换过基类，不能按类型判断）。</summary>
+        private static int InfoItemWidth(Control c, int gap)
+        {
+            if (c is Label && c.AutoSize) return ((Label)c).PreferredWidth + gap + 6;
+            return c.Width + gap;
+        }
+
+        /// <summary>标题栏信息区全部可见控件的总占宽（判断是否需要隐藏/压缩）。</summary>
+        private static int MeasureInfoWidth(Control[] items, int gap)
+        {
+            int total = 0;
+            foreach (var c in items)
+                if (c.Visible) total += InfoItemWidth(c, gap);
+            return total;
         }
 
         /// <summary>

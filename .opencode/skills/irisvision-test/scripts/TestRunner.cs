@@ -132,6 +132,7 @@ internal static class TestRunner
         TestRoundUi();              // ㉖ V2.18.13 圆角/胶囊控件族（纯内存控件，无窗口）
         TestUserSystem();           // ㉗ V2.18.16 正式用户系统（临时文件隔离，不碰生产账号表）
         TestMenuPermission();       // ㉘ V2.18.19 设置菜单权限（系统配置 ≥ admin / 软件调试仅开发者）
+        TestUiLayout();             // ㉙ V2.18.42 屏幕适配纯函数（ScaleFor 宽高取小/上下限/非法入参）
         TestI18n();               // ⑧ 放最后（改全局语言状态）
     }
 
@@ -3843,5 +3844,134 @@ internal static class TestRunner
         {
             try { Directory.Delete(dir, true); } catch { }
         }
+    }
+
+    // ───────────────────────── ㉙ 屏幕适配 UiLayout（V2.18.42）─────────────────────────
+    /// <summary>
+    /// 屏幕适配纯函数回归（V2.18.42；V2.18.44 扩展主窗体还原尺寸）。
+    /// <para>测 <c>UiLayout.ScaleFor</c> / <c>ClampScale</c> 与
+    /// <c>WindowedBounds</c>——它们是"窗口该多大"的唯一判据，纯函数、无副作用，
+    /// 不需要创建窗体（也不会弹窗）。</para>
+    /// <para><b>锚点口径</b>（改实现前先改这里，并同步全局 AGENTS.md
+    /// "WinForms 屏幕适配规范"与项目 AGENTS.md 的"屏幕适配"条目）：
+    /// ① 1080p（工作区 1920×1040）上小弹窗/设置页均被上限 1.25 夹住；
+    /// ② 1366×768（工作区 1366×728）上 960×732 按高度缩到 ≈0.955；
+    /// ③ 1024×768（工作区 1024×728）上 820×1032 触发下限 0.80；
+    /// ④ 超宽超高极端值恒落在 [0.80, 1.25]；非法入参（0/负数/NaN）返回 1.0；
+    /// ⑤ 主窗体还原尺寸"永不放大"：1080p/1440p 都是设计整窗 1416×859 居中，
+    /// 小屏按工作区 92% 等比缩并完整落在工作区内。</para>
+    /// </summary>
+    private static void TestUiLayout()
+    {
+        Group("㉙ 屏幕适配 UiLayout（ScaleFor 宽高取较小者 / 0.80~1.25 夹紧 / 非法入参兜底 / 主窗体还原尺寸，V2.18.42~44）");
+
+        // ① 1920×1080（工作区扣任务栏后 1040 高）：登录框 380×288
+        //    可用区 = 1920×0.96 = 1843.2、1040×0.96 = 998.4
+        //    fit = min(4.85, 3.47) = 3.47 → 被上限夹到 1.25
+        Eq("1080p / 登录框 380×288 → 1.25（上限）", 1.25f,
+            UiLayout.ScaleFor(new Rectangle(0, 0, 1920, 1040), new Size(380, 288)));
+
+        // ② 1920×1080：设置页 960×732 → fit = min(1.92, 1.364) = 1.364 → 夹到 1.25
+        Eq("1080p / 设置页 960×732 → 1.25（上限）", 1.25f,
+            UiLayout.ScaleFor(new Rectangle(0, 0, 1920, 1040), new Size(960, 732)));
+
+        // ③ 1366×768（工作区 1366×728）：960×732 高度放不下 → fit = 698.88/732 ≈ 0.9548
+        float fit1366 = UiLayout.ScaleFor(new Rectangle(0, 0, 1366, 728), new Size(960, 732));
+        Check("1366×768 / 设置页 960×732 → 落在 0.90~1.00（按高度缩，不溢出）",
+            fit1366 >= 0.90f && fit1366 <= 1.00f);
+
+        // ④ 1024×768（工作区 1024×728）：820×1032 远超可用高 → 被下限兜住 0.80
+        Eq("1024×768 / 开发者模式 820×1032 → 0.80（下限）", 0.80f,
+            UiLayout.ScaleFor(new Rectangle(0, 0, 1024, 728), new Size(820, 1032)));
+
+        // ⑤ 2560×1440（工作区 2560×1400）：设置页 fit = min(2.56, 1.836) = 1.836 → 夹到 1.25
+        Eq("2560×1440 / 设置页 960×732 → 1.25（上限）", 1.25f,
+            UiLayout.ScaleFor(new Rectangle(0, 0, 2560, 1400), new Size(960, 732)));
+
+        // ⑥ 取宽高较小者：宽够、高不够时必须按高度算
+        //    设计 400×1000，可用 1843×998 → fitH ≈ 0.9984（若错按宽度算会得 4.6 → 纵向溢出）
+        float tall = UiLayout.ScaleFor(new Rectangle(0, 0, 1920, 1040), new Size(400, 1000));
+        Check("宽够高不够时按高度算（400×1000 → ≈1.0，不会按宽度放大）",
+            tall >= 0.99f && tall <= 1.01f);
+
+        // ⑦ ClampScale 边界与非法值
+        Eq("ClampScale(0.5) → 0.80", 0.80f, UiLayout.ClampScale(0.5f));
+        Eq("ClampScale(2.0) → 1.25", 1.25f, UiLayout.ClampScale(2.0f));
+        Eq("ClampScale(1.0) → 1.0", 1.0f, UiLayout.ClampScale(1.0f));
+        Eq("ClampScale(NaN) → 1.0（非法值保底）", 1.0f, UiLayout.ClampScale(float.NaN));
+        Eq("ClampScale(0) → 1.0（非法值保底）", 1.0f, UiLayout.ClampScale(0f));
+
+        // ⑧ 设计尺寸/工作区非法时不炸、返回 1.0（防除零）
+        Eq("设计尺寸 0×0 → 1.0（不炸）", 1.0f,
+            UiLayout.ScaleFor(new Rectangle(0, 0, 1920, 1040), new Size(0, 0)));
+        Eq("工作区 0×0 → 1.0（不炸）", 1.0f,
+            UiLayout.ScaleFor(new Rectangle(0, 0, 0, 0), new Size(960, 700)));
+
+        // ⑨ 常量口径锁死：上下限被改大会让"大按钮小字/小到看不清"重新出现
+        Eq("MinScale 锁定 0.80", 0.80f, UiLayout.MinScale);
+        Eq("MaxScale 锁定 1.25", 1.25f, UiLayout.MaxScale);
+        Eq("ScreenMargin 锁定 0.02", 0.02f, UiLayout.ScreenMargin);
+
+        // ⑩ 主窗体"窗口化还原尺寸"（V2.18.44，开放系统【还原】按钮后必须有一个可回的窗口）：
+        //    1920×1040 工作区 / 设计客户区 1400×820 / 系统边框 16×39
+        //    整窗 = 1416×859；工作区放得下 → 永不放大，居中 = (252, 90)
+        Rectangle win1080 = UiLayout.WindowedBounds(
+            new Rectangle(0, 0, 1920, 1040), new Size(1400, 820), new Size(16, 39));
+        Eq("1080p 主窗体还原尺寸 = 设计整窗 1416×859（不放大）",
+            new Rectangle(252, 90, 1416, 859), win1080);
+
+        // ⑪ "永不放大"：再大的屏（2560×1440）也只回到设计尺寸，绝不撑到接近工作区——
+        //    否则点【还原】和最大化没有视觉差别，用户会以为按钮坏了。
+        Rectangle win1440 = UiLayout.WindowedBounds(
+            new Rectangle(0, 0, 2560, 1400), new Size(1400, 820), new Size(16, 39));
+        Eq("2560×1440 主窗体还原尺寸仍 = 1416×859（永不放大）",
+            new Size(1416, 859), win1440.Size);
+
+        // ⑫ 小屏（1366×768，工作区 1366×728）按 fillRatio 0.92 + 等比缩：
+        //    maxW=1256、maxH=669 → fit=min(0.887, 0.779)=0.779 → 1103×669，居中 (131, 29)
+        Rectangle win1366 = UiLayout.WindowedBounds(
+            new Rectangle(0, 0, 1366, 728), new Size(1400, 820), new Size(16, 39));
+        Eq("1366×768 主窗体还原尺寸 = 1103×669（按高度缩）",
+            new Size(1103, 669), win1366.Size);
+        Check("1366×768 还原窗口完整落在工作区内",
+            win1366.Left >= 0 && win1366.Top >= 0
+            && win1366.Right <= 1366 && win1366.Bottom <= 728);
+
+        // ⑬ 超小工作区（300×200）不能返回 0/负尺寸、也不能越界：
+        //    最小可操作兜底 320×240 会先夹到工作区边界 → 恰好 300×200 贴左上。
+        Rectangle winTiny = UiLayout.WindowedBounds(
+            new Rectangle(0, 0, 300, 200), new Size(1400, 820), new Size(16, 39));
+        Check("300×200 极端工作区：尺寸 >0 且不越界",
+            winTiny.Width > 0 && winTiny.Height > 0
+            && winTiny.Width <= 300 && winTiny.Height <= 200
+            && winTiny.Left >= 0 && winTiny.Top >= 0);
+
+        // ⑭ 居中口径：左右边距差 ≤1px（整数除法的正常误差），上下同理。
+        Rectangle wa1920 = new Rectangle(0, 0, 1920, 1040);
+        int leftGap = win1080.Left - wa1920.Left;
+        int rightGap = wa1920.Right - win1080.Right;
+        int topGap = win1080.Top - wa1920.Top;
+        int bottomGap = wa1920.Bottom - win1080.Bottom;
+        Check("还原窗口在工作区居中（左右/上下边距差 ≤1px）",
+            Math.Abs(leftGap - rightGap) <= 1 && Math.Abs(topGap - bottomGap) <= 1);
+
+        // ⑮ 非法入参兜底：设计客户区 0×0 → 用 1200×800 安全默认值，不返回空窗口。
+        Rectangle winDefault = UiLayout.WindowedBounds(
+            new Rectangle(0, 0, 1920, 1040), new Size(0, 0), new Size(16, 39));
+        Eq("设计尺寸 0×0 → 默认客户区 1200×800（加边框 1216×839）",
+            new Size(1216, 839), winDefault.Size);
+
+        // ⑯ fillRatio 非法（0.1）回退 0.92：大设计 3000×2000 在 2560×1400 上
+        //    应得到 ≈1932 宽；若没回退、按 0.1 算会被压到几百像素（点还原几乎看不见）。
+        Rectangle winBadRatio = UiLayout.WindowedBounds(
+            new Rectangle(0, 0, 2560, 1400), new Size(3000, 2000), Size.Empty, 0.1f);
+        Check("fillRatio=0.1 非法 → 回退 0.92（宽度 >1000，不会压成小条）",
+            winBadRatio.Width > 1000);
+
+        // ⑰ fillRatio=1.0 合法：允许窗口最多占满工作区（但仍只缩不放）。
+        Rectangle winFull = UiLayout.WindowedBounds(
+            new Rectangle(0, 0, 1920, 1040), new Size(1900, 1000), Size.Empty, 1f);
+        Eq("fillRatio=1.0 / 设计 1900×1000 → 原样 1900×1000（放得下）",
+            new Rectangle(10, 20, 1900, 1000), winFull);
     }
 }

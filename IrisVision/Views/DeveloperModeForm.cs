@@ -177,6 +177,10 @@ namespace IrisVision.Views
             ApplyTheme();    // V2.16.2 深色模式：打开瞬间按当前主题上色（模态期间主题不变，无需订阅事件）
             // V2.18.13：弹窗圆角化（本窗无自绘横幅标题栏 → 自动补一条蓝色标题栏+关闭钮）。
             UiRound.MakeFormRound(this);
+            // V2.18.42 屏幕适配：本窗设计高 1000（两页签 + 底部共享日志），
+            // 768 屏必须缩+压；页1/页2 都已 AutoScroll，tabMain 四边锚定，
+            // 压矮后 grpLog 不会盖住页签内容（Designer 已同步改）。
+            UiLayout.FitDialog(this);
         }
 
         /// <summary>扫码枪在测试窗体下拉框里的显示名：TCP 显示 IP:端口，串口显示 COM口号+波特率。</summary>

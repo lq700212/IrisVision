@@ -485,6 +485,11 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
             // V2.18.13：弹窗圆角化（本窗无自绘横幅标题栏 → 自动补一条蓝色标题栏+关闭钮）。
             // 腾位已在 InitializeComponent 之后完成（MakeRoomForAutoHeader），这里补标题栏即可。
             UiRound.MakeFormRound(this);
+            // V2.18.42 屏幕适配：本窗设计 860×438（含 32px 自绘标题栏），
+            // 大屏等比放大、小屏等比缩小；矩阵区 pnlMatrix 自带 AutoScroll +
+            // ApplyMatrixScrollLayout（订阅 ClientSizeChanged），Scale 后会自动重算。
+            // 必须在 ShowHint 之前调用——Toast 按窗体中心定位，先缩放再算才居中。
+            UiLayout.FitDialog(this);
             // V2.18.29 打开时的一次性操作引导：只浮出几秒就消失，之后界面保持零常驻文字。
             // V2.18.30 引导 2.5s → 4.2s：首次打开信息量最大，蓝底白字 + 更长停留，
             // 用户来得及看完"拖方块换位 / 双击改程序 / 圆钮禁用"三条。

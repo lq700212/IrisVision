@@ -6,11 +6,11 @@
 它派两台基恩士相机切程序开拍，每张图一个 OK/NG 徽标落进大屏窗口矩阵，
 判定立刻写回 PLC 放行，图片按 SN 全量归档。**
 
-![version](https://img.shields.io/badge/version-V2.18.41-blue)
+![version](https://img.shields.io/badge/version-V2.18.45-blue)
 ![framework](https://img.shields.io/badge/-.NET%20Framework%204.7.2%20WinForms-5C2D91?logo=dotnet)
 ![language](https://img.shields.io/badge/language-C%23%207.3-239120?logo=csharp)
 ![platform](https://img.shields.io/badge/platform-Windows-0078D6?logo=windows)
-![tests](https://img.shields.io/badge/tests-1046%20regression%20%2B%20381%20UI-passing)
+![tests](https://img.shields.io/badge/tests-1071%20regression%20%2B%20513%20UI-passing)
 
 软件中文名**光阑视界**、英文名 **IrisVision**（V2.16.9 起工程名 / exe 文件名 /
 命名空间统一为 IrisVision；此前叫 CommandCenter，项目未上线不兼容旧名）。
@@ -139,15 +139,30 @@ PLC 写 40001=1（扫码请求）
 └───────────────────────────────────────────────────────────────┘
 ```
 
+**屏幕适配（V2.18.42；V2.18.44 主窗体改最大化）**：14 个窗体统一走 `Utils/UiLayout.cs`——按所在屏幕工作区与窗体
+设计尺寸算等比缩放比（**宽高取较小者**，夹在 0.80~1.25），`form.Scale()` 整窗缩放后居中；
+小屏缩到下限仍放不下时压进工作区，由页内 `AutoScroll` 出滚动条兜底。
+**主窗体启动即最大化**（系统【最大化/还原】按钮可用、保留任务栏），点【还原】回到
+`UiLayout.WindowedBounds` 算出的居中窗口（1080p 为 1416×859、只缩不放，明显区别于最大化）；
+标题栏按宽度响应式重排（按钮紧跟信息区、永不隐藏）。
+**1024×768 ~ 2560×1440 全档可用**，多屏跟随弹窗所属屏。
+新增窗体只需在 `UiRound.MakeFormRound(this)` 之后加一行 `UiLayout.FitDialog(this)`。
+
 通讯层坚持一条铁律（曾为此冻过整窗界面）：**UI 线程不做网络 IO**——轮询/连接/读写 PLC 与相机
 一律后台线程 + 强制超时 + 完成后回 UI 刷新，拨了不可达的 IP 界面也不卡。
 
-**所有 Form 弹窗统一毛玻璃遮罩（V2.18.41）**：弹窗打开时整屏背景被模糊压暗、只突出弹窗本身。
-实现沉在库内——新弹窗继承 `KxFrostForm`（背景/淡入/关闭动画内置），存量弹窗只把
+**所有 Form 弹窗统一毛玻璃遮罩（V2.18.41；V2.18.45 起为"按需刷新"，库 V1.8.2）**：弹窗打开时整屏背景被模糊压暗、
+只突出弹窗本身。实现沉在库内——新弹窗继承 `KxFrostForm`（背景/淡入/关闭动画内置），存量弹窗只把
 `dlg.ShowDialog(this)` 换成 `KxFrostDialog.ShowDialog(dlg, this)`（弹窗本身零改动）；
 **截图在弹窗显示之前完成**（`PrepareBackdrop`，公开幂等），弹窗边缘是干净硬边、没有光晕；
-**弹窗最小化时遮罩自动离场、恢复时归位**（报表窗口这类自带最小化按钮的弹窗，最小化后不会
-再有全屏遮罩糊住桌面和任务栏）；系统对话框（打开/保存文件）不接。
+**弹窗最小化时遮罩自动离场、恢复时归位并补一帧最新背景**（报表窗口这类自带最小化按钮的弹窗，
+最小化后不会再有全屏遮罩糊住桌面和任务栏）；系统对话框（打开/保存文件）不接。
+**毛玻璃默认按需刷新**：打开时截一帧、最小化恢复时补一帧（"最小化去关网页、切回来是旧背景"已解决），
+**不再每 300ms 周期重截**——周期模式会让窗口反复进入系统捕获排除状态，导致背景一直闪、
+用户自己截图时弹窗随机消失（V2.18.43 的实测问题）。需要背景持续跟变的宿主可显式
+`LiveRefresh = true` 恢复周期模式（多层遮罩有进程级共享排除表，不会互相截进背景）；
+遮罩与弹窗本身在补帧瞬间通过系统捕获排除（`WDA_EXCLUDEFROMCAPTURE`）不会糊进背景，
+不支持的系统自动降级为一次性快照。
 
 ## 现场设备对表
 
@@ -627,6 +642,7 @@ IrisVision/                    ← 工程根
 ├── Utils/                     ConfigStore（JSON 读写）/ SecurityUtil / LicenseRuntime
 │                              / LogHelper（按天日志）/ I18n 双语 / AppTheme 深浅主题 / AppIcon
 │                              / UiRound（圆角/胶囊统一入口，V2.18.13）
+│                              / UiLayout（屏幕适配统一入口，V2.18.42）
 ├── libs/                      本地第三方 DLL（NModbus / Newtonsoft.Json），离线可编译
 ├── Resources/                 app.ico（exe 内嵌图标，7 层多尺寸）+ hsl.dat（HSL 授权，不入库）
 ├── tools/                     内部工具（Obfuscar 混淆器 / Create-DesktopShortcut.ps1 /
@@ -668,7 +684,7 @@ docs/                          文档中心（手册 + 图像，见下）
 代码约定速记：
 
 - 文件一律 **UTF-8**；`Config/*.json`、`Logs/`、`bin/`、`obj/`、授权 `MainSetting\LicenseState.ini` 不入库。
-- **改动后必须构建验证**，并跑自动化测试（上方快速开始②）：构建 → 1046 条回归 → 392 条 UI 交互
+- **改动后必须构建验证**，并跑自动化测试（上方快速开始②）：构建 → 1071 条回归 → 513 条 UI 交互
   → 两轮冒烟，任一失败先分清"产品 bug"还是"约定变更"，再改。
 - 通讯/握手/映射类改动必须同步 `docs/IrisVision.md` 对应章节，并记 `CHANGELOG.md`；
   新界面文本一律走 `I18n.T("中文","English")` 双语、新界面构造末尾接 `AppTheme` 深浅主题。

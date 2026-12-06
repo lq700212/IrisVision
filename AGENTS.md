@@ -17,26 +17,63 @@
   `IrisVision/Utils/UiRound.cs`（**唯一入口，宿主代码不直接调库**，杜绝"各窗体各写一套"），
   控件本体在 `ThirdParty/kaleidoscope/Kaleidoscope.UI/WinForms`（**V1.6.0 起库按平台重构**：
   旧 `Kaleidoscope.UI.WinForms/` 移入 `Kaleidoscope.UI/WinForms/`，程序集名/命名空间不变，
-  引用方只改 csproj 路径；当前用 **V1.8.0** 圆角控件族，跨项目复用；**V1.7.0 起含跨栈毛玻璃
+  引用方只改 csproj 路径；当前用 **V1.8.2** 圆角控件族，跨项目复用；**V1.7.0 起含跨栈毛玻璃
   `KxFrost`（WinForms）/ `KxWpfFrost`（WPF），算法内核在库内 `Kaleidoscope.UI/Shared/KxFrostCore.cs`，
-  两平台链接同一份源文件；V1.8.0 起含两个毛玻璃弹窗入口 `KxFrostForm` / `KxFrostDialog`**）。
+  两平台链接同一份源文件；V1.8.0 起含两个毛玻璃弹窗入口 `KxFrostForm` / `KxFrostDialog`，
+  **V1.8.2 起毛玻璃默认"按需刷新"**（`KxCaptureGuard` 捕获排除只在补帧瞬间生效，
+  `LiveRefresh=true` 才恢复 300ms 周期模式））。
   **【V2.18.41 弹窗毛玻璃口径（必须遵守）】**：本工程**所有 Form 弹窗**一律用
   `KxFrostDialog.ShowDialog(dlg, owner)` 打开（原 `dlg.ShowDialog(owner)` 一行替换），
   自动获得"整屏毛玻璃 + 淡入"遮罩；**新写弹窗若自绘全屏内容则继承 `KxFrostForm`**
-  （背景/淡入/关闭动画内置），**绝不再自己截屏/画背景/管淡入**。三条红线：
+  （背景/淡入/关闭动画内置），**绝不再自己截屏/画背景/管淡入**。红线（V2.18.41 起）：
   ① **已继承 `KxFrostForm` 的弹窗不要再套 `KxFrostDialog`**（`PointWheelForm` 就是，会截两次屏叠两层）；
   ② **系统对话框不接**（`OpenFileDialog`/`SaveFileDialog`/`FolderBrowserDialog` 不是 Form）；
   ③ **深色主题必须由宿主同步** `KxFrostDialog.DefaultOptions`（`AppTheme` 静态构造 + `Theme` setter
   已调 `SyncFrostOptions()`；库不依赖宿主主题类型，不设则恒为浅色磨砂）；
-  ④ **截图必须先于弹窗显示**（V2.18.41 目检定案）：WinForms `Shown` 在 `Show()` 返回后才触发，
-  故 `KxFrostDialog` 已在 `overlay.Show()` 之后主动调 `overlay.PrepareBackdrop()`（公开幂等）；
-  **改这两个类的截图时序前先读这条**——等 `OnShown` 再截会把弹窗自己糊进背景，白色边缘被
-  模糊半径扩散成 ~12px 亮色光晕（用户会当成"弹窗多余的阴影"）。
+  ④ **首帧截图必须先于弹窗显示；后续补帧才靠捕获排除**（V2.18.41 定案；V2.18.43 实时化 →
+  V2.18.45 改按需）：WinForms `Shown` 在 `Show()` 返回后才触发，故 `KxFrostDialog` 已在
+  `overlay.Show()` 之后主动调 `overlay.PrepareBackdrop()`（公开幂等）；**改这两个类的截图时序前
+  先读这条**——等 `OnShown` 再截会把弹窗自己糊进背景，白色边缘被模糊半径扩散成 ~12px 亮色光晕
+  （用户会当成"弹窗多余的阴影"）。**V2.18.45 起默认只在"打开首帧 + 最小化恢复 + 宿主显式
+  补帧"时截图**，靠 `KxCaptureGuard` 把遮罩/弹窗在**系统捕获层**排除（`WDA_EXCLUDEFROMCAPTURE`），
+  **绝不要**改回"截完再把自己贴回去"（DWM 合成与 GDI 截图不同步，必然错位）。
+  **周期刷新默认关闭的现场依据（V2.18.45 血泪，勿再默认打开）**：
+  V2.18.43 的"每 300ms 实时"被用户实测两条硬伤——① **背景一直闪**：两层毛玻璃
+  （`WindowPointForm` 遮罩 + `PointWheelForm` 遮罩）各自轮询、各自只排除自己，A 的截图把 B
+  截进背景、B 又截到 A 的新背景，帧帧不同；② **用户截图时弹窗消失**：每帧都要设
+  `WDA_EXCLUDEFROMCAPTURE`，V1.8.1 连"模糊 ~95ms"也包在排除作用域内，窗口约 1/3 时间
+  对截图工具不可见，两层叠加几乎必丢。V1.8.2 因此默认 `LiveRefresh=false`，
+  **`LiveRefreshActive` 默认恒 false 是刻意行为、不是故障**。
   ⑤ **最小化必须让遮罩离场**（V2.18.41 现场目检）：遮罩是全屏 TopMost 窗口，弹窗最小化后
   它仍盖住桌面和任务栏（连任务栏图标都点不到）。`KxFrostDialog` 已订阅 `dialog.Resize`、
   最小化时把遮罩**移到屏幕外**（`-32000,-32000`）、恢复时移回（`SyncOverlayBounds`）。
   **绝不要改成 `overlay.Hide()`**——遮罩是弹窗的 owner，Win32 规则"owner 隐藏会连带隐藏
   owned windows"，弹窗会从任务栏一起消失、用户再也恢复不出来（实测坐实）。
+  ⑥ **背景刷新的四条死穴（V2.18.43 实时化 → V2.18.45 改按需；改 `KxFrostForm` 前必读）**：
+  ① **默认不跑周期定时器**（`LiveRefresh` 默认 false）——V2.18.43 的 300ms 周期实测导致
+  "背景一直闪 + 用户截图时弹窗消失"，只有宿主确需背景持续跟变才显式打开；
+  ② **必须等 `Opacity=1` 再启动周期刷新**——分层窗口淡入期间 `SetWindowDisplayAffinity`
+  可能不生效，截图会把遮罩自己框进去（`OnFadeTick` 到 1 才 `StartLiveRefresh()`）；
+  ③ **截图必须排除遮罩 + 所有弹窗**，否则每帧把上一帧的毛玻璃截进去、越糊越白（自反馈雪崩）：
+  用 `KxCaptureGuard.Exclude`（作用域只包 `CopyFromScreen`，**采样/模糊必须在作用域外**）+
+  `finally` 恢复；多层遮罩靠**进程级共享排除表**（`SharedExcludeHandles`，`OnHandleCreated`
+  登记 / `OnHandleDestroyed`+`Dispose` 注销）一次排除，**普通弹窗只进实例表、不进共享表**
+  （内层遮罩背景本就该包含外层弹窗内容）；
+  ④ **不支持的系统（Win7 / Win10 <19041）整块关周期刷新**、退回一次性快照，
+  **绝不做"降频实时"**（老系统会把遮罩一层层糊进背景）。最小化时遮罩移出屏幕必须同步
+  `SuspendLiveRefresh()`、恢复时 `ResumeLiveRefresh()`（默认模式下它负责补那一帧），
+  否则会截到桌面空白/黑块。**`OnResize` 补帧必须走"最小化→恢复"边沿（`_wasMinimized`）**：
+  旧写法"没在跑就补一帧"在默认模式下恒成立，每次构造/布局/DPI 变化都白截一帧全屏。
+  ⑦ **`KxPillInputConverter` 的壳不参与外部 `Control.Scale`**（V2.18.43 血泪）：
+  `KxPillShell` 重写了 `GetScaledBounds` 返回当前 Bounds，几何只由目标 TextBox 驱动
+  （`ShellInsetFor` 只读 tb 高度 + `SyncShellBounds` 幂等）。**不要为了"让壳跟随缩放"删掉这个
+  重写**——外部 Scale 再乘一次就是双重放大，实测报表窗放大 1.25 倍时壳从 `(558,14,248,24)`
+  跑到 `(701,18,305,25)`，把右侧【查询】【导出 Excel】两个按钮整个盖住。
+  ⑧ **自绘控件 `OnSizeChanged` 必须 `Invalidate()`**（V2.18.43）：只重设 `Region` 的失效区
+  不足以重绘"文字被裁掉/挪位"的区域，外部 `Control.Scale` 后文字会被裁一半。
+  ⑨ **代码建 `KxPillButton` 必须同时设 `BackColor`（语义标记）+ `Accent`**（V2.18.43）：
+  `UiRound.StyleButtons` 按**设计器保留的 `BackColor`** 判主/次按钮，只设 `Accent` 会被刷成
+  次按钮灰（报表窗两个主按钮与筛选条同色、几乎不可见）。
   **四个实测坑位（PoC 截图坐实，勿推翻）**：① **Region 裁不动系统绘制的边框**——TextBox 的
   FixedSingle 边框、ComboBox 的下拉箭头都是系统画的，裁完仍是直角（留半截残线比不裁更难看）
   → 这两类必须用库的自绘控件（`KxPillInput` / `KxPillComboBox`）；② **Region 会裁掉系统标题栏**
@@ -147,6 +184,29 @@
 6. **版本号默认只递增小版本**（用户未明确要求大版本时，V2.18.4 起强制）：新版本号 = `CHANGELOG.md` 顶部最新小节 +1 小版本（如 V2.18.3 → V2.18.4），**绝不自行跳大版本**（如 V2.19.0）；只有用户明确说"升大版本 / 发 V2.19.0"才跳。改版本时同步 CHANGELOG 小节、README badge/版本说明、`docs/IrisVision.md` 版本记录与代码注释，四处必须同号。
 
 ## 代码约定
+
+- **屏幕适配（V2.18.42；V2.18.44 主窗体改最大化，所有窗体强制）**：沿用全局 `AGENTS.md`
+  的"WinForms 屏幕适配规范"三层模型（L1 窗体尺寸 / L2 容器布局 / L3 滚动兜底），本工程唯一入口 =
+  `IrisVision/Utils/UiLayout.cs`（`ScaleFor` 纯函数 / `FitDialog` / `WindowedBounds` /
+  `FillWorkingArea` / `ClampToScreen`；缩放区间 **0.80~1.25**、工作区四周留白 **2%**）。
+  **五条红线**：① **所有弹窗必须在 `UiRound.MakeFormRound(this)` 之后**调
+  `UiLayout.FitDialog(this)`（MakeFormRound 会补 32px 自绘标题栏，顺序反了设计基准算错）；
+  ② **主窗体（有系统边框 `FixedSingle`）用"启动即最大化"**——`OnShown` 先
+  `Bounds = UiLayout.WindowedBounds(...)` 摆好还原位置、再 `WindowState = Maximized`，
+  这样系统【最大化/还原】按钮真能用、还原有可见变化；**禁止改回 Normal + Bounds=工作区**
+  （那会让系统按钮"点了没反应"）。**无边框窗体**仍必须走
+  `UiLayout.FillWorkingArea(this)`（无边框窗最大化会盖任务栏、自绘标题栏出屏）；
+  ③ 新增窗体必须过全局规范的"新窗体检查清单"，
+  至少验证 **1366×768** 与 **1920×1080** 两档（1024×768 / 2560×1440 作为兜底验证）；
+  ④ 设计高 >900px 的窗体（当前 DeveloperModeForm）内容区必须有 `AutoScroll`，
+  否则小屏压小后底部按钮点不到；
+  ⑤ **标题栏这类"宽度会变"的布局必须响应式重排**（参考 `MainForm.RelayoutTitleBar`）：
+  信息字段与操作按钮组按**设计器顺序从左往右连排**（按钮紧跟 NG/分隔线之后，**不要右对齐贴灯区**
+  ——用户明确要求"这三个按钮不要靠右放置，按之前放置的位置来"）；宽度判断以状态灯区**实际左缘**
+  为界（先 `PerformLayout` 再取 `Dock.Right` 的最小 `Left`，不要按 Width 累加）；空间不足时
+  信息字段按优先级让位、三个按钮永不隐藏，每次重排从配置基线恢复。
+  **设计尺寸基准**取 `FitDialog` 调用瞬间的 `ClientSize`（含自绘标题栏），**不要另存常量**——
+  设计器改了尺寸常量不会同步，缩放比会算错（全局规范坑位 #12）。
 
 - 类/方法/属性 PascalCase；私有字段 `_camelCase`；接口前缀 `I`。
 - 控件命名匈牙利前缀：`lbl`/`btn`/`txt`/`nud`/`cmb`/`pnl`/`grid`。
@@ -625,6 +685,7 @@ OK/NG 才回退标准格式逐位判定。改动相机读应答/判定逻辑必�
 | `IrisVision/Utils/ConfigStore.cs` | appconfig.json 读写（小驼峰序列化） |
 | `IrisVision/Utils/I18n.cs` | 界面国际化（V2.15.0）：`I18n.T("中文","English")` 双参内联翻译，`I18n.Language`（zh-CN/en-US，默认中文，setter 触发 LanguageChanged 由 MainForm 热刷新）；日志保持中文，OK/NG/PLC/IP/SN 专有名词不翻译。新增界面文本一律用 `I18n.T` 双语。**切换入口在主界面标题栏【设置 ▾】下拉菜单（V2.17.0 起收进菜单，V2.18.16 随按钮更名；V2.18.19 起菜单前部按权限插入系统配置/软件调试两项，语言项位置不再固定为第一；此前 V2.15.1 为独立 `btnToggleLanguage`，点击即切即存）** |
 | `IrisVision/Utils/AppTheme.cs` | 界面深浅色主题（V2.16.2，与 I18n 对等）：`AppTheme.Theme`（Light/Dark，默认浅色，setter 触发 ThemeChanged 由 MainForm.ApplyTheme 热刷新）+ `ApplyTo/ApplyOne` 递归上色 + `ApplyGridTheme` 表格适配 + `IsSemanticColor` 语义色保留（OK绿/NG红/PLC黄/主按钮蓝/白字命中保留，新增语义色先加进它）。**切换入口在【设置 ▾】下拉菜单（V2.17.0 起收进菜单，V2.18.16 随按钮更名；V2.18.19 起位置不再固定为第二——前部按权限插入系统配置/软件调试；此前为独立 `btnToggleTheme`，点击即切即存）**；新窗体构造末尾调 `ApplyTheme()`（模态打开瞬间上色，无需订阅事件）；老式 csproj 新文件须显式注册 Compile Include，否则 CS0103 |
+| `IrisVision/Utils/UiLayout.cs` | **屏幕适配唯一入口（V2.18.42；V2.18.44 加 WindowedBounds，所有窗体强制）**：`WorkingArea`（Owner 屏→自身屏→主屏）、`ScaleFor`（纯函数，宽高取较小者，0.80~1.25）、`FitDialog`（弹窗等比缩放+居中+夹紧，缩放前清空 MinimumSize/MaximumSize）、`WindowedBounds`（**主窗体还原尺寸纯函数**：设计客户区+非客户区、**只缩不放**、居中、工作区 92%、非法入参兜底）、`FillWorkingArea`（**无边框**窗体铺满鼠标所在屏工作区；**有边框主窗体改用 WindowState.Maximized**，见 MainForm.OnShown）、`ClampToScreen`（超小屏兜底压进工作区）。**红线：所有弹窗必须在 `UiRound.MakeFormRound` 之后调用**（先补 32px 自绘标题栏再算设计基准）；禁止订阅 Resize 反复 Scale。全局规范见 `~/.config/opencode/AGENTS.md` 的"WinForms 屏幕适配规范" |
 | `IrisVision/Utils/SecurityUtil.cs` | SHA-256 哈希 + DPAPI 加解密底层工具（账号体系上层已收口到 `UserStore`/`LoginStore`；本类保留给旧配置播种与兼容调用） |
 | `IrisVision/Utils/UserStore.cs` | **用户账号体系（V2.18.16）**：`UserRoles`（dev/user/operator 三常量 + `Normalize`）、`UserAccount`、`UserStore`（账号表 `Config\Users.ini`：`Load/Save/Verify`（返回 1/2/3）/`SetPassword`/`AddUser`/`DeleteUser`/首次从 `SecurityConfig` 播种）、`LoginStore`（按账号 DPAPI 记住密码 + 上次账号/历史）、`SessionPolicy.IsExpired`（会话时效纯函数）、`IniLite`。**路径版 `*In` 仅供回归探针临时目录直测**，生产代码只用无参版。界面禁止自行比对哈希，一律走 `UserStore.Verify` |
 | `IrisVision/Views/UserManagerForm.cs` | 用户管理窗体（V2.18.16）：账号表格 + 新增/重置/删除；内置 admin/dev/Operator 与当前账号禁删，自定义账号一律 user 角色；入口=主界面【登录】菜单（仅开发者）或开发者模式账号区双击；`UiRound.MakeFormRound` |
@@ -646,8 +707,9 @@ OK/NG 才回退标准格式逐位判定。改动相机读应答/判定逻辑必�
 | `IrisVision/Views/WindowPointForm.cs` | **窗口↔存图点位 + 点位↔相机程序号 配置（V2.18.25 融合改造后；V2.18.27 去掉第 1 行双击与方块悬停动效；V2.18.28 禁用入口搬进格子右上角；V2.18.32 增加窗口 + 双击整格双下拉；V2.18.35 恢复默认移到型号行右侧；V2.18.36 点位表…批量建点位 + 双击弹窗三列〔新型号从零建点位〕；V2.18.37 双击弹窗改光环转盘〔`Views/PointWheelForm.cs` + `Controls/WheelDial.cs`〕；V2.18.38 弹窗改白色裸表盘 + 物理惯性 + 刻度数字常显）**：格子矩阵同时承载三件事——拖点位换位（V2.18.21 拖拽）/ **双击整格弹【窗口N】全屏毛玻璃表盘（V2.18.32 引入；V2.18.37 双环：外环点位 / 内环程序 / 中心手输 1~9999；V2.18.40 全屏毛玻璃遮罩、表盘居中）** / **点格子右上角圆钮或右键禁用/启用**（V2.18.28；**底部 `btnDisable`、`ToggleSelectedDisabled`、`UpdateActionButtons` 已全部删除，别再往回加**）；`OnCellMouseDown` **左键第一件事判 `HitDisableButton`**，命中即清拖拽状态→`ToggleWindowDisabled`→返回（不进拖拽状态机、不选中格子），`OnCellMouseUp` 在圆钮区松手直接返回；右键 `ToggleWindowDisabled` 原样保留（空窗口拦下）。结果按型号存 `WindowPointMaps` + 各相机 `ModelStationPrograms`。**格子=「固定窗口号 + 方块两行」**（`Controls/WindowSlotCell`，V2.18.25 定稿）：方块第 1 行相机名（**仅显示**）、第 2 行程序号·点位号；**单击只选中、双击才编辑**（用户明确要求，V2.18.32 起双击整格弹窗）；手工状态机 MouseDown/Move/Up + Capture + ghost（拖拽时方块原样移动），Esc/空白处取消；`EmphasisFor` 四态高亮、`MakeRoomForAutoHeader` 给自动标题栏腾位。**V2.18.25 删掉的旧实现（别再往回加）**：`grpProgram` 相机程序映射分组框（`cmbCamera` 相机下拉 + `dgvPrograms` 点位/程序号表格 + `btnAddProg`/`btnDelProg`）、`btnEditPoint`【编辑点位】按钮，以及 `BuildProgramGrid`/`PopulateCameraItems`/`ModelCandidatesFor`/`SyncModelForCamera`/`ApplySelections`/`RefillStationColumn`/`NumText`/`EnsureGridValuesInCandidates`/`EnsureCandidate`/`_slot`/`ReloadProgramGrid`/`CellText`/`FlushProgramGrid`/`EditSelectedPoint` 与全部 DataGridView 事件。**替代实现四条红线**：① `InitModelSelector` 只保留**型号下拉**并上移到矩阵上方（矩阵按型号铺排，必须能预配别的型号）；② `ResolveProgramNo` 查表口径逐字对齐 `ProductionCoordinator.ResolveProgramForStation`（型号表命中即定论、点位不在表里也不回退默认表），且**必须先读编辑副本 `_programEdits` 再读原配置**（否则刚改完的值显示不出来）；③ `SetProgramNo(-1)` = **保留点位行、程序号存 -1**（V2.18.36 推翻 V2.18.25 的"删行"语义，理由见上方点位表红线）；④ 编辑入口在 **`OnCellMouseDoubleClick`**（V2.18.32 起整格可双击、右上圆钮区除外 → **`EditWindowPoint`**：V2.18.37 起构造 `PointWheelForm` 光环转盘（相机胶囊 + 外环点位 + 内环程序 + 中心手输），能力与 V2.18.36 三列弹窗等价；旧 `EditProgramForWindow`/`EditPointForWindow` 已合并删除，**别再往回加**），`OnCellMouseDown` 只进拖拽状态机；V2.18.36 另有型号行【点位表…】`btnEditPointTable`（`OpenPointTableEditor`）批量建点位。**【增加窗口】（V2.18.32）**：底部 `btnAddWindow` + `nudAddCount`（1~100）按型号追加空窗口，`_extraEdits` 按型号存编辑副本、`_extraTouched` 只记真正点过的型号（OnOk 只写它们，浏览不改配置）；`ResolveExtraFor` 首次进入时把旧"行×列空窗口"折算成等值额外数；单型号上限 500 窗。**【V2.18.35 恢复默认在右上角】**：`btnReset` 从底部（20,360）移到型号行右侧（730,14，右缘与矩阵右缘对齐、与型号下拉垂直居中），底部左侧整体左移 110px（`btnAddWindow` 20 / `lblAddCount` 138 / `nudAddCount` 180），目的是让底部空档中心与窗体中心重合、`ShowHint` 的 toast 尽量居中——`ShowHint` 定位已改为"**先按窗体中心居中、再夹进 [数量框右边, 确定左边]**"，**不要再改回只按空档居中/贴左控件**。**编辑弹窗里的 `KxPillComboBox` 必须显式设 `Height = 30`**（只给 Width 时圆角按错误长宽比算 → 被画成扁椭圆，实拍坐实）。**V2.18.29 提示系统重做**：删掉顶部常驻说明 `lblHint` 与全部 ToolTip（含每格 ToolTip），改 `ShowHint` 事件式圆角浮层（`HintToast`，**V2.18.30 起品牌蓝底+白粗字、3.2s 自动消失〔打开引导 4.2s〕**，放底部按钮行空档），布局整体上移、**客户区 406**（V2.18.25 曾 454、V2.18.21 前 664）；拖拽同步做丝滑化（窗体外层双缓冲 + `WS_EX_COMPOSITED`、`UpdateDropTarget` 只刷两格、ghost 透明背景 + 绘制资源缓存、位置未变不赋值），**V2.18.33 幽灵原样拿起**——`BeginDrag` 创建幽灵后尺寸直接取源格 `PointPillBounds`（旧版 `FitToContent` 自适应得 96×38、比源方块略大，拖起来像"方块被放大"），幽灵内两行绘制与格子一致上下均分；**V2.18.34 矩阵铺满/滚动**——`pnlMatrix.AutoScroll=true`，`ApplyMatrixScrollLayout`（BuildMatrix 末尾调用）按"行×74 ≤ 可用高 且 列×112 ≤ 可用宽"判定：放得下 `tblMatrix.Dock=Fill` 按百分比铺满（21 窗 3×7、22 窗 6×4 与旧版视觉一致），放不下 `Dock=None` + 固定尺寸 max(可用宽, 列×112) × max(可用高, 行×74) 出滚动条，每格保底 **112×74**（方块两行可读，不再被百分比压成细线）；判定用 `pnlMatrix.Width/Height`（不读 ClientSize，后者随滚动条出现/消失变 17px，临界值会反复切换），`WireEvents` 挂 `ClientSizeChanged` 重算；详见下方"提示系统/丝滑拖拽"红线。 |
 | `IrisVision/Controls/WheelDial.cs` | **双环"光环转盘"自绘控件（V2.18.37；V2.18.38 白色配色 + 真实物理惯性 + 数字常显；V2.18.39 主题调色板；V2.18.40 实底盘面 + 圆外透明，弹窗全屏毛玻璃由 PointWheelForm 负责）**：外环=点位号（亮蓝）、内环=程序号（青绿），中心大数字 + 副标题；拖动 / 滚轮（按鼠标所在环）/ 单击刻度 / 方向键。**【V2.18.38 物理引擎红线】**：松手后**自由惯性**（`Angle += v·dt`、`v *= exp(-2.3·dt)`），速度低于 35°/s 切**临界阻尼弹簧**（ω=16）吸附最近刻度；拖动停顿 >120ms 视为已停手、松手速度归零；速度上限 1600°/s。**弹簧符号必须 `+ω²·diff`（`diff = Target − Angle`）**——旧版写成负号，力朝反方向、越拉越远永远停不下来（"很难自己停下来"的根因）。角度在惯性/拖动段严格钳 `[-(N-1)·Step, 0]`；`SetRingIndex`/`SnapRing` 走 `NormalizeNear` 最近路径（可产生 -360 等价角），新增 `FoldIntoRange` 在弹簧收敛后与下次拖动前折回合法区间（视觉等价、防硬钳跳项）。**【数字常显/分层红线】**：普通环按项数分档 `ResolveTextRange`（≤24→±4、≤40→±3、其余→±2），20 项点位环给 9 个数字；**文字半径 `rText = rIn + 0.38·band`、刻度只占环带外侧（当前项 26% / 主刻度 20% / 普通 12%）**——旧版当前项长刻度从外沿穿过 rMid 处数字，把外环当前点位"2"、内环当前程序"1"盖成一根竖线（实拍坐实）；密集环主刻度文字按**索引距离 >3** 才显示（129 项首尾在环上相邻，角度归一化后文字会叠成 "0 + —"）。密集环用 `MajorEvery` 主刻度（程序 129 项每 8 项）、非主刻度跳过防糊成灰饼；**两环文字按环色分档**（共用灰蓝会让内外环数字混在一起，实拍坐实）。**【V2.18.40 实底盘面红线（用户明确要求"转盘本身不要透明"）】**：`OnPaint` 开头 `g.Clear(BackColor)` 铺实底圆盘 + `_colDiscEdge` 细边，**`Backdrop` 属性/贴图路径已删除，别再往回加**（V2.18.39 的截屏快照会把盘面挖空）；圆外四角靠**圆形 `Region`**（`ApplyCircleRegion`，`OnResize` 重建并释放旧 Region）裁掉、透出窗体空白；盘底色 `_colDiscFill`（浅色白 / 深色 `32,40,52`）与边色 `_colDiscEdge` 按 `AppTheme.IsDark` 构造时定值。**【V2.18.40 弹窗全屏化后的分工】**：转盘**不再承担拖窗**（用户明确删除拖动、弹窗固定居中，`DragMoveHelper` 与 `_formDragArmed/_formDragStart` 环外分支均已删，**别再加回来**）——环带按住仍是转环、中心圆点一下仍是手输；全屏遮罩与毛玻璃由 `PointWheelForm` 负责。**【V2.18.39 主题调色板红线】**：配色必须按 `AppTheme.IsDark` 给两套（深色=浅色刻度 + 深色玻璃中心圆，否则深蓝灰刻度在深底上不可读）；浅色分支数值与 V2.18.38 逐项一致。对外 `SetOuterItems/SetInnerItems/SetRingIndex/ScrollAt/BeginIntro/PlayConfirmPulse/CenterEditing/CenterCircleBounds/OuterRing/InnerRing/SelectionChanged`。**改环绘制/动画先读类头注释**：固定像素、每帧不 new GDI+ 对象、自建字体与画刷复用、Dispose 停 16ms 定时器 |
 | `ThirdParty/kaleidoscope/Kaleidoscope.UI/WinForms/KxFrost.cs` | **毛玻璃模糊（V1.7.0 沉库，WinForms / WPF 共用内核）**：WinForms 薄适配——截屏 / LockBits → `Shared/KxFrostCore.cs` 算法内核 → GDI+ `Upscale`；`KxFrostOptions`（ScaleDown/Radius/Passes/Tint，`Color` 友好入口）+ `ForTheme(bool)`（浅色 α90/深色 α100、默认 2× 缩图·半径 3·2 遍）+ `Blur/CreateBackdrop/TryCreateBackdrop/BoxBlur`。WPF 对等物 = `Kaleidoscope.UI/WPF/Views/KxWpfFrost.cs`；内核零 UI 框架依赖、零 `System.Drawing`（纯 BGRA32 字节），两平台 csproj 用 `<Compile Link>` 链接同一份源文件。⚠️ 模糊只在这里实现，**不要在窗体里另写一套**（已删 `Utils/ImageBlur.cs`） |
-| `ThirdParty/kaleidoscope/Kaleidoscope.UI/WinForms/KxFrostForm.cs` | **全屏毛玻璃弹窗基类（V1.8.0）**：构造即全屏无边框 + `TopMost` + 跟随鼠标屏 + `Opacity=0`；`PrepareBackdrop()`（**公开幂等**，`OnShown` 自动调、只截一次）截整屏 → `KxFrost` 模糊 → 回调 `OnFrostReady()` → 淡入；`OnPaintBackground` 原样贴缓存图；关闭统一 `CloseWithResult(result)`（130ms 确认窗口期 + 淡出 + 幂等）；背景图与 Timer 在 `Dispose(bool)` 释放；`CenterContent(Size)` 算内容区居中偏移；`FrostEnabled`/`FrostFade`/`FrostOptions` 可配。**新弹窗自绘全屏内容时继承它，别再自己截屏/管淡入**（`PointWheelForm` 是范例）；**"弹窗显示前先截图"必须调 `PrepareBackdrop`，等 `OnShown` 会截到弹窗自己（光晕）** |
-| `ThirdParty/kaleidoscope/Kaleidoscope.UI/WinForms/KxFrostDialog.cs` | **存量弹窗一行包装（V1.8.0）**：`KxFrostDialog.ShowDialog(dlg, owner)` 先显示全屏 `KxFrostForm` 遮罩、**在弹窗显示前调 `overlay.PrepareBackdrop()` 截图**、再以它为 owner `dlg.ShowDialog(overlay)`——弹窗本身零改动、`CenterParent` 天然屏幕居中；只临时 `dlg.TopMost=true` 并 `finally` 恢复；**订阅 `dialog.Resize`：最小化时把遮罩移到屏幕外（`-32000,-32000`）、恢复时移回（`SyncOverlayBounds`，绝不 `Hide()`——owner 隐藏会连带隐藏弹窗）**；`DefaultOptions` 静态属性供宿主同步主题。**本工程所有 Form 弹窗都走它**；已继承 `KxFrostForm` 的弹窗与系统对话框不接 |
+| `ThirdParty/kaleidoscope/Kaleidoscope.UI/WinForms/KxFrostForm.cs` | **全屏毛玻璃弹窗基类（V1.8.0；V1.8.1 实时刷新；V1.8.2 默认按需刷新）**：构造即全屏无边框 + `TopMost` + 跟随鼠标屏 + `Opacity=0`；`PrepareBackdrop()`（**公开幂等**，`OnShown` 自动调、只截一次）截整屏 → `KxFrost` 模糊 → 回调 `OnFrostReady()` → 淡入；`OnPaintBackground` 原样贴缓存图；关闭统一 `CloseWithResult(result)`（130ms 确认窗口期 + 淡出 + 幂等）；背景图与 Timer 在 `Dispose(bool)` 释放；`CenterContent(Size)` 算内容区居中偏移；`FrostEnabled`/`FrostFade`/`FrostOptions` 可配。**V1.8.2 按需刷新（默认）**：打开截首帧 → `ResumeLiveRefresh()`（最小化恢复）或宿主 `RefreshLiveFrameNow()` 补帧；**`LiveRefresh` 默认 false、`LiveRefreshActive` 默认恒 false（刻意行为，不是故障）**；显式 `LiveRefresh=true` 才启动 300ms 周期（`KxCaptureGuard` 排除 + 采样去重 + `Interlocked` 防重入）。**V1.8.2 进程级共享排除表**：所有遮罩 `OnHandleCreated` 登记、`OnHandleDestroyed`/`Dispose` 注销，多层毛玻璃截到同一张干净底层。**新弹窗自绘全屏内容时继承它，别再自己截屏/管淡入**（`PointWheelForm` 是范例）；**"弹窗显示前先截图"必须调 `PrepareBackdrop`，等 `OnShown` 会截到弹窗自己（光晕）** |
+| `ThirdParty/kaleidoscope/Kaleidoscope.UI/WinForms/KxCaptureGuard.cs` | **截图捕获排除守卫（V1.8.1；V1.8.2 改按需短暂生效）**：`EnsureSupported()` 检测 `WDA_EXCLUDEFROMCAPTURE`（Win10 2004+）；`Exclude(IntPtr[])` 对一组窗口句柄设 `SetWindowDisplayAffinity(hwnd, 0x11)` + `DwmFlush`，返回 `Scope`（`Dispose` 恢复 `WDA_NONE`）——只影响截图、不影响显示。**作用域只包 `CopyFromScreen`（~10ms），采样/模糊必须在作用域外**——V1.8.1 把模糊 ~95ms 也包进来，300ms 周期下窗口约 1/3 时间对截图工具不可见（"截图时弹窗消失"的根因）。**P/Invoke 已显式 `EntryPoint`（混淆红线）** |
+| `ThirdParty/kaleidoscope/Kaleidoscope.UI/WinForms/KxFrostDialog.cs` | **存量弹窗一行包装（V1.8.0；V1.8.1 加句柄注册与最小化跟随；V1.8.2 按需补帧）**：`KxFrostDialog.ShowDialog(dlg, owner)` 先显示全屏 `KxFrostForm` 遮罩、**在弹窗显示前调 `overlay.PrepareBackdrop()` 截图**、再以它为 owner `dlg.ShowDialog(overlay)`——弹窗本身零改动、`CenterParent` 天然屏幕居中；只临时 `dlg.TopMost=true` 并 `finally` 恢复；**订阅 `dialog.Resize`：最小化时把遮罩移到屏幕外（`-32000,-32000`）并 `SuspendLiveRefresh()`、恢复时移回（`SyncOverlayBounds`）+ `ResumeLiveRefresh()`（默认模式下它就是"背景跟变"的唯一入口），绝不 `Hide()`——owner 隐藏会连带隐藏弹窗**；**`dialog.Shown` 注册弹窗句柄、`finally` 退订**（补帧时弹窗自身不糊进背景）；`DefaultOptions` 静态属性供宿主同步主题。**本工程所有 Form 弹窗都走它**；已继承 `KxFrostForm` 的弹窗与系统对话框不接 |
 | `IrisVision/Views/PointWheelForm.cs` | **窗口点位编辑弹窗·全屏毛玻璃遮罩版（V2.18.40；V2.18.41 改继承库 KxFrostForm；V2.18.39 截屏假透明；再上一版 V2.18.38 白色圆盘、V2.18.37 深色卡片、V2.18.36 三列原生弹窗）**：**全屏无边框窗体由库基类 `KxFrostForm` 设定**（Bounds=鼠标所在屏幕、TopMost、StartPosition.Manual、Opacity=0、不设 Region，多屏各糊各屏）——本类构造**不要再自己设这些属性**；原 560×560 内容区**屏幕居中**（`_ox/_oy` + `ContentPoint`，全部控件/提示坐标加偏移）。**背景/淡入/关闭全部由库基类负责（V2.18.41）**：`PrepareBackdrop()`（`OnShown` 自动调）截整屏 → `KxFrost.CreateBackdrop` → 预放大 → `OnPaintBackground` 原样贴 → 淡入；关闭走基类 `CloseWithResult`（130ms 确认期 + 淡出 + 幂等）。**本类只 override 三处**：`FrostOptions`（`KxFrostOptions.ForTheme(AppTheme.IsDark)`，浅色 α90 / 深色 α100——**alpha 不能调太高**，168 会糊成纯白）、`OnFrostReady`（`_wheel.BeginIntro()` + 焦点）、`OnFrostCloseRequested`（确定时 `PlayConfirmPulse`、退出中心手输）。**旧的自建字段/方法已全部删除，别再往回加**：`_backdrop`/`_fadeTimer`/`_closeTimer`/`_fadeDir`/`_closing`/`_pendingResult`、`OnPaintBackground`/`OnShown`/`CaptureBackdrop`/`OnFadeTick`/`OnCloseTick`/子类 `CloseWithResult`（与基类同名会隐藏基类实现、关闭幂等失效）/`OnFormClosed`。**转盘/按钮自身实底**（转盘由 `WheelDial` 铺 `_colDiscFill` 实底盘、关闭钮圆内实底），**不要再画白色 `Clear`/淡蓝实边/柔光**。**不用 `TransparencyKey`**（空白处点击穿透 + 抗锯齿键色杂边）、**不用 `UpdateLayeredWindow`**（分层窗口下子控件渲染异常）、**不用 DWM 模糊**（Win7/远程桌面不可用）。**关闭钮在右上**（`CloseX = 428`、`CloseY = 96`；**不要换回库 `KxCloseButton`**——它是 Label + 无条件铺满 `NormalBackColor` 白方块）。**拖动已全部删除（V2.18.40 末，用户明确"就固定不动也可以"）**：`DragMoveHelper.cs` 已删、`OnMouseDown` 重写与 5 处 `Attach` 已删，弹窗固定居中，**别再加回来**。布局锚点（内容区坐标）：转盘 `(80,80,400,400)`、顶部相机胶囊 `(TabY=30,TabH=36)`、**右上小 ✕ `(428,96,36,36)`**、左下【手输点位】`(72,430,96,36)`、**右下悬浮圆形确定按钮 `(428,428,56,56)`（V2.18.41 从 412 移出转盘圆面；点击即 `DialogResult.OK` 关闭，Enter 同效）**、底部一行四态彩色提示 `(InfoY=484)`。中心手输 1~9999（点中心大数字或【手输点位】进入，Enter 确认 / Esc 取消）、全局 Esc/Enter。**`AutoScaleMode=None` 固定像素；`_txtCenter.AutoSize=false`**（否则 44px 被压成 36px、中心偏上）。**内环一律 `animate=false`**（`LoadCamera` 无 `animateInner` 参数）：外环换候选/点位时内环直接到位，消除"中心副标题写 P000、内环却高亮中间项"的错位。**z-order 红线**：`Controls.Add` 把控件加到最底层，后添加的确定/手输按钮会被 400×400 转盘盖住——`BuildControls` 末尾必须统一 `BringToFront()`。对外 `SelectedCameraId/SelectedStationNo/SelectedProgramNo`；**入口 = `WindowPointForm.EditWindowPoint`（双击格子）**，改交互先读类头注释 |
 | `docs/IrisVision.md` | **项目文档（V2.10 合并版）**：① 用户使用说明（操作手册）② 系统总览与设备清单 ③ 扫码枪对接 ④ 相机对接 ⑤ PLC 通讯对接与对外协议定义（§5.5）⑥ 计数与结果流转 ⑦ IP/参数速查 ⑧ 版本演进 |
 | `docs/上位机通讯封装范式.md` | 通讯架构技术总结（连接/心跳/重连/UI 解耦范式，跨项目可复用，独立保留） |
@@ -680,18 +742,26 @@ OK/NG 才回退标准格式逐位判定。改动相机读应答/判定逻辑必�
 powershell -ExecutionPolicy Bypass -File ".opencode\skills\irisvision-test\scripts\run-all.ps1"
 ```
 
-- **三层验证一条命令跑完**：① 构建（MSBuild Debug 零 error）→ ② 回归用例集（**1046 条**，
+- **三层验证一条命令跑完**：① 构建（MSBuild Debug 零 error）→ ② 回归用例集（**1071 条**，
   `TestRunner.cs` 经 Roslyn csc 编译到 `bin\Debug` 运行，覆盖 SN/型号 ASCII 打包、PLC 从站读写往返、
   配置默认值与旧 json 兼容、扫码错误文本过滤、窗口布局统一模型、点位→程序号映射、密码哈希/DPAPI、
   **S7-300 中转（配置/偏移/Boolean 写法/条码截断/新件清零状态机）**、**本地数据报表（建库/件级汇总/
   点位明细/异步写入/未启用 no-op/显示上限 maxRows）**、**报表导出 Excel（XLSX zip 结构/转义/多表名）**、
-  **软件授权 ECDsa（产品身份/设备码/payload/临时密钥签发验签/门禁隔离）**、**用户系统（角色归一/账号名合法性/会话时效/播种/校验/改密/增删/坏行容错）**、I18n；
-  离线可跑不需要现场设备）→ ③ UI 交互回归（**392 条**，真实窗体探针；V2.18.36 起含
+  **软件授权 ECDsa（产品身份/设备码/payload/临时密钥签发验签/门禁隔离）**、**用户系统（角色归一/账号名合法性/会话时效/播种/校验/改密/增删/坏行容错）**、I18n、
+  **屏幕适配 `UiLayout.ScaleFor`/`WindowedBounds`**；
+  离线可跑不需要现场设备）→ ③ UI 交互回归（**513 条**，真实窗体探针；V2.18.36 起含
   "新型号从零建点位"一组、**V2.18.37 起含"光环转盘弹窗"一组（双环候选/手输边界/布局/绘制）**、
-  **V2.18.41 起该组反射锚点改库基类 `KxFrostForm`、并含最小化跟随 7 条断言**）→ ④ 进程冒烟
+  **V2.18.41 起该组反射锚点改库基类 `KxFrostForm`、并含最小化跟随 7 条断言**、
+  **V2.18.42 起含"屏幕适配"一组（9 弹窗 × 4 档工作区 × 3 断言）**、
+  **V2.18.43 起含报表窗 6 条暗锚（筛选条壳几何/按钮品牌蓝语义/Accent 未被覆盖）**、
+  **V2.18.45 起毛玻璃组另加 7 条（`LiveRefresh` 默认 false / 未显示时 `LiveRefreshActive=false` /
+  未显示时 `RefreshLiveFrameNow` 安全 / 共享排除表存在 / 句柄创建即登记 / Dispose 注销 /
+  `_wasMinimized` 边沿字段）**）→ ④ 进程冒烟
   （启动真实 exe 两轮：存活 + 建站/上电初始化日志关键字；**V2.18.35 起每轮启动前自动等
   残留 IrisVision 进程退净（最多 15s）**，防 UI 探针刚结束时的单实例 Mutex 竞态误报
-  "进程提前退出 ExitCode=0"；提前退出会打印当日日志尾部便于定位）。
+  "进程提前退出 ExitCode=0"；提前退出会打印当日日志尾部便于定位；**V2.18.44 起每轮另测
+  主窗体最大化/还原 5 组（WS_MAXIMIZEBOX 置位 / 启动 IsZoomed / 铺满工作区不盖任务栏 /
+  还原明显变小 / 能再最大化）+ 日志"主窗体已最大化"关键字**）。
 - 任一层失败即非零退出并打印 FAIL 明细（含"期望=…实际=…"）；先甄别是"产品 bug（修代码）"还是
   "既有行为锚点变更（确认约定后同步文档再改断言）"，**禁止为了让测试变绿而盲改断言**。
 - ⚠️ TestRunner **禁止调用 `ConfigStore.Load()/Save()`**（无参版固定读写 `bin\Debug\Config\appconfig.json`，

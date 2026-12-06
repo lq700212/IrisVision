@@ -134,6 +134,9 @@ namespace IrisVision.Views
             ApplyTheme();
             // V2.18.13：弹窗圆角化（本窗已是无边框+自绘标题栏，只需补圆角裁剪）。
             UiRound.MakeFormRound(this);
+            // V2.18.42 屏幕适配：本窗 MinimumSize=900×560 会拦缩放，
+            // FitDialog 内部已按缩放比同步缩最小尺寸；大屏最多放大 1.25 倍。
+            UiLayout.FitDialog(this);
             // 打开即查最近 24 小时（现场最常看的范围），避免空窗口让人以为"没数据"。
             _dtpFrom.Value = DateTime.Today.AddDays(-1);
             _dtpTo.Value = DateTime.Now;
@@ -217,14 +220,22 @@ namespace IrisVision.Views
             _txtSn = new TextBox { Width = 200, Location = new Point(446, 11), ImeMode = ImeMode.Disable };
             _txtSn.HandleCreated += (s, e) => ApplySnCueBanner();
             // V2.18.16：自绘按钮不读系统 BackColor，配色走 Accent/ForeColor/BorderColor。
+            // 【V2.18.43 关键】BackColor 必须同时设成品牌蓝——它不参与绘制，而是
+            // UiRound.StyleButtons 判定"主按钮/次按钮"的**语义标记**（读 BackColor：
+            // 命中品牌蓝 → 主按钮蓝底白字；否则一律当次按钮刷成浅灰底深字）。
+            // 这里原本只设了 Accent/ForeColor，ApplyDialog 里 StyleButtons 又把它们
+            // 覆盖成次按钮灰，报表窗放大 1.25 倍后【查询】【导出 Excel】与筛选条底色
+            // 几乎同色，现场看起来像"按钮消失了"（V2.18.43 实拍坐实）。
             _btnQuery = new Kaleidoscope.UI.WinForms.KxPillButton
             {
                 Text = "查询", Width = 76, Height = 28, Location = new Point(658, 9),
+                BackColor = AppTheme.PrimaryBlue,
                 Accent = AppTheme.PrimaryBlue, ForeColor = Color.White
             };
             _btnExport = new Kaleidoscope.UI.WinForms.KxPillButton
             {
                 Text = "导出 Excel", Width = 100, Height = 28, Location = new Point(742, 9),
+                BackColor = AppTheme.PrimaryBlue,
                 Accent = AppTheme.PrimaryBlue, ForeColor = Color.White
             };
             _btnQuery.Click += (s, e) => DoQuery();

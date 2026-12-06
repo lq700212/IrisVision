@@ -117,6 +117,9 @@ namespace IrisVision.Views
             // V2.18.13：弹窗圆角化（去系统边框 + 窗体圆角 + 内容按钮胶囊化）。
             // 本窗已有蓝色横幅标题栏（pnlHeader），EnsureRoundDialogHeader 会跳过补标题栏。
             UiRound.MakeFormRound(this);
+            // V2.18.42 屏幕适配：登录框在 4K/大屏上原来只有 380px 宽，居中小得可怜；
+            // 现在按工作区等比放大（最多 1.25 倍）并居中，小屏则保持原尺寸。
+            UiLayout.FitDialog(this);
         }
 
         /// <summary>ESC 键：改密码面板时先回登录面板；登录面板时直接关闭（同取消）。</summary>

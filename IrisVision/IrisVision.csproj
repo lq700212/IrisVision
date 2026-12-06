@@ -229,6 +229,7 @@
          V2.18.41：全站弹窗遮罩走库内 KxFrostDialog（存量弹窗一行包装）、
          PointWheelForm 继承库基类 KxFrostForm，背景/淡入/关闭动画不再各窗体自建。 -->
     <!-- V2.18.13：界面圆角/胶囊统一入口（封装库内 Kaleidoscope.UI.WinForms 的圆角控件族） -->
+    <Compile Include="Utils\UiLayout.cs" />
     <Compile Include="Utils\UiRound.cs" />
     <Compile Include="Controls\CameraDisplayControl.cs">
       <SubType>UserControl</SubType>

@@ -903,6 +903,12 @@ namespace IrisVision.Views
             // 
             this.tabMain.Controls.Add(this.tabHmi);
             this.tabMain.Controls.Add(this.tabS7);
+            // V2.18.42 屏幕适配：TabControl 必须四边锚定，否则窗体变矮时
+            // 底部 grpLog（Anchor Bottom）上移会直接盖住页签底部内容；
+            // 四锚后 tabMain 高度 = 窗高 - 上下边距，与 grpLog 始终留 8px 间隙。
+            this.tabMain.Anchor = ((System.Windows.Forms.AnchorStyles)((((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Bottom)
+                        | System.Windows.Forms.AnchorStyles.Left)
+                        | System.Windows.Forms.AnchorStyles.Right)));
             this.tabMain.Font = new System.Drawing.Font("微软雅黑", 10F);
             this.tabMain.Location = new System.Drawing.Point(12, 10);
             this.tabMain.Name = "tabMain";
@@ -927,6 +933,10 @@ namespace IrisVision.Views
             // 
             // tabS7（页2：西门子 S7-300 / MES 中转测试，V2.18.6）
             // 
+            // V2.18.42 屏幕适配：页内 5 个分组框是绝对坐标（设计高约 780），
+            // 小屏压矮后没有滚动条就看不到底部【任意偏移读写】——补 AutoScroll 兜底
+            // （与页1 tabHmi 口径一致：绝对坐标内容 + 容器滚动，不改任何控件坐标）。
+            this.tabS7.AutoScroll = true;
             this.tabS7.Controls.Add(this.grpS7Status);
             this.tabS7.Controls.Add(this.grpS7Signals);
             this.tabS7.Controls.Add(this.grpS7Heartbeat);

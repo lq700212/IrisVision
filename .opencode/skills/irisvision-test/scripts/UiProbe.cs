@@ -94,6 +94,124 @@ internal static class UiProbe
         TestDirTreeEditForm();
         TestPillButtonFontOwnership();
         TestDropdownMenu();
+        TestScreenFit();
+    }
+
+    // ─────────── ⑪ 屏幕适配：真实弹窗 × 四档工作区（V2.18.42）───────────
+    /// <summary>
+    /// 屏幕适配回归（V2.18.42）。
+    ///
+    /// 【为什么要有这一组】用户反馈"软件窗口大小是写死的，小屏弹窗超出屏幕、底部按钮点不到"。
+    /// `UiLayout.ScaleFor` 的纯函数口径已在 `TestRunner` ㉙ 组锁死；本组补的是**真实窗体**
+    /// 走真实 `FitDialog` 路径后的落地尺寸——纯函数对不代表窗体真的缩了
+    /// （`MinimumSize` 钳位、`Owner` 屏解析、`ClampToScreen` 都可能让结果偏离）。
+    ///
+    /// 【做法】对每个窗体：构造（此时已按本机屏幕适配）→ 还原到设计比例 →
+    /// 逐档用模拟工作区重跑 `UiLayout.FitDialog(f, design, wa)` → 断言窗体不超屏。
+    /// **不真的改显示器分辨率**（那会连带影响开发机，远程桌面/CI 也改不了）。
+    ///
+    /// 【红线】设计尺寸常量抄自各窗体 `Designer.cs` 的 `ClientSize`
+    /// （**已含 `MakeFormRound` 补的 32px 自绘标题栏**）。设计器改尺寸时这里必须同步，
+    /// 否则还原比例算错、断言失真。
+    ///
+    /// 【覆盖范围】8 个典型弹窗（大/中/小三档 + 各构造形态）。主窗体与全屏毛玻璃转盘不在此列：
+    /// 前者用 `FillWorkingArea`（铺满工作区天然不超），后者 `Bounds=整屏`。
+    /// </summary>
+    private static void TestScreenFit()
+    {
+        Console.WriteLine();
+        Console.WriteLine("── ⑪ 屏幕适配：真实弹窗 × 四档工作区（V2.18.42）──");
+
+        var areas = new[]
+        {
+            new Rectangle(0, 0, 1024, 728),   // 1024×768（扣任务栏）
+            new Rectangle(0, 0, 1366, 728),   // 1366×768（现场工控机最常见）
+            new Rectangle(0, 0, 1920, 1040),  // 1920×1080
+            new Rectangle(0, 0, 2560, 1400),  // 2560×1440（开发机副屏）
+        };
+        var names = new[] { "1024×768", "1366×768", "1920×1080", "2560×1440" };
+
+        var cfg = new AppConfig();
+
+        // 设计尺寸 = Designer.cs ClientSize + 32（MakeFormRound 补的自绘标题栏）
+        CheckOneFit("系统配置", new Size(960, 732), () => new SettingsForm(cfg, "U171"), areas, names);
+        CheckOneFit("开发者模式", new Size(820, 1032),
+            () => new DeveloperModeForm(null, null, null, null, null, null, "", new AppConfig(), null), areas, names);
+        CheckOneFit("S7 中转配置", new Size(760, 574), () => new S7RelayConfigForm(new S7RelayConfig()), areas, names);
+        CheckOneFit("存图目录结构", new Size(624, 698), () => new DirTreeEditForm(new ImageConfig()), areas, names);
+        CheckOneFit("用户管理", new Size(680, 502), () => new UserManagerForm("dev"), areas, names);
+        CheckOneFit("产品型号配置", new Size(440, 394), () => new ModelIndexEditForm(new List<ModelIndexItem>()), areas, names);
+        CheckOneFit("账号登录", new Size(380, 288), () => new LoginForm(cfg), areas, names);
+        CheckOneFit("人工补录", new Size(400, 208), () => new SerialInputForm(null), areas, names);
+        CheckOneFit("软件授权", new Size(400, 352), () => new ActivationForm(), areas, names);
+    }
+
+    /// <summary>
+    /// 单个窗体在四档工作区下的适配落地检查（V2.18.42）。
+    /// <para>每个档位都先还原到设计比例再跑 `FitDialog`——同一实例反复 `Scale`
+    /// 会有累积舍入误差，不还原会让后面的档位越缩越小、断言失真。</para>
+    /// </summary>
+    private static void CheckOneFit(string label, Size design, Func<Form> factory,
+        Rectangle[] areas, string[] names)
+    {
+        try
+        {
+            using (var f = factory())
+            {
+                for (int i = 0; i < areas.Length; i++)
+                {
+                    Rectangle wa = areas[i];
+                    RestoreToDesign(f, design);
+
+                    UiLayout.FitDialog(f, design, wa);
+
+                    // ① 核心断言：窗体外框不超出工作区（用户能看见标题栏和右下角）
+                    Check(string.Format("{0} @ {1} 不超屏（{2}×{3} ≤ {4}×{5}）",
+                            label, names[i], f.Width, f.Height, wa.Width, wa.Height),
+                        f.Width <= wa.Width && f.Height <= wa.Height);
+
+                    // ② 缩放不该被压到低于下限（0.80×设计）——那说明 MinimumSize 钳位或
+                    //    ClampToScreen 误伤，用户会看到"字挤成一团"。
+                    //    例外：设计尺寸本身就超出工作区（DeveloperModeForm 设计高 1032），
+                    //    此时下限自动放宽到"工作区可用尺寸"，由页内 AutoScroll 兜底。
+                    float floorW = Math.Min(UiLayout.MinScale * design.Width - 2f, wa.Width * 0.96f - 2f);
+                    float floorH = Math.Min(UiLayout.MinScale * design.Height - 2f, wa.Height * 0.96f - 2f);
+                    Check(string.Format("{0} @ {1} 不低于缩放下限（{2}×{3} ≥ {4:F0}×{5:F0}）",
+                            label, names[i], f.ClientSize.Width, f.ClientSize.Height, floorW, floorH),
+                        f.ClientSize.Width >= floorW && f.ClientSize.Height >= floorH);
+
+                    // ③ 窗体必须落在工作区左上角起点之后（CenterInWorkingArea 不得产生负坐标）
+                    Check(string.Format("{0} @ {1} 位置不为负（{2},{3}）",
+                            label, names[i], f.Left, f.Top),
+                        f.Left >= wa.X && f.Top >= wa.Y);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Check(label + " 屏幕适配检查不应抛异常 (异常:" + ex.GetType().Name + " " + ex.Message + ")", false);
+        }
+    }
+
+    /// <summary>
+    /// 把窗体还原到设计尺寸比例（V2.18.42 探针辅助）。
+    /// <para>构造期 `FitDialog` 已按本机屏幕缩放过，探针要测别的档位必须先还原，
+    /// 否则第二次 `Scale` 是"在已缩放的基础上再乘一次"，比例会错。</para>
+    /// </summary>
+    private static void RestoreToDesign(Form f, Size design)
+    {
+        try
+        {
+            f.MinimumSize = Size.Empty;
+            float cur = design.Width > 0 ? (float)f.ClientSize.Width / design.Width : 1f;
+            if (cur <= 0f) cur = 1f;
+            if (Math.Abs(cur - 1f) > 0.02f)
+                f.Scale(new SizeF(1f / cur, 1f / cur));
+            // 纠正 Scale 的累计舍入误差（这是"设计基准"，必须是精确值）
+            f.ClientSize = design;
+            Application.DoEvents();
+        }
+        catch { }
     }
 
     // ─────────── ⑩ 标题栏下拉菜单 DropdownMenu（V2.18.24）───────────
@@ -712,6 +830,19 @@ internal static class UiProbe
                 Check("V2.18.34 22 窗不出纵向滚动条", !pnlGeo.VerticalScroll.Visible);
 
                 // 30 窗（6×5，5 行×74=370 > 298）：格子保底 74 高 + 滚动，绝不降级成单行细条
+                // 【V2.18.42 屏幕适配】FitDialog 会按屏幕把窗体等比放大（1920×1080 上 ×1.25），
+                // 内部绝对定位控件（含 pnlMatrix 820×300）也会一起放大 → 矩阵可视高变大后
+                // 30 窗也能铺下——那是大屏下的**正确**行为，但"30 窗必须滚动"这条断言测的是
+                // **设计尺寸**（860×438）下的布局口径。故先还原到 1.0 比例再断言：
+                // 设计 ClientSize = 860×438（860×406 + MakeFormRound 补的 32px 自绘标题栏）。
+                float appliedScale = geoForm.ClientSize.Width / 860f;
+                if (Math.Abs(appliedScale - 1f) > 0.02f)
+                {
+                    geoForm.MinimumSize = Size.Empty;
+                    geoForm.Scale(new SizeF(1f / appliedScale, 1f / appliedScale));
+                }
+                geoForm.ClientSize = new Size(860, 438);
+                Application.DoEvents();
                 Call(geoForm, "AddWindows", 8);
                 Application.DoEvents();
                 using (var bmpCompact = new Bitmap(Math.Max(1, geoForm.Width), Math.Max(1, geoForm.Height)))
@@ -1733,6 +1864,45 @@ internal static class UiProbe
             Check("V2.18.40 全屏毛玻璃缓存图原样贴满（像素=缓存图色）",
                 frostPainted && frostPixel.ToArgb() == Color.FromArgb(12, 34, 56).ToArgb());
 
+            // ⑦ V1.8.2 / V2.18.45：毛玻璃默认按需刷新（修"背景一直闪 + 截图时弹窗消失"）。
+            //    V1.8.1 每 300ms 重截一帧、且把"模糊 ~95ms"也包在 WDA 捕获排除作用域里：
+            //    ① 窗口约 1/3 时间对截图工具不可见（两层弹窗叠加时几乎必丢，用户截图只能截到下一层）；
+            //    ② 两层毛玻璃各自轮询、只排除自己 → 互相把对方截进背景，帧帧都不同 = 背景一直闪。
+            //    V1.8.2 默认关闭周期刷新，只保留"打开首帧 + 最小化恢复补一帧"（WDA 只在补帧的
+            //    ~10ms 内生效）；宿主显式 LiveRefresh=true 才恢复周期模式。以下四条锁住这个默认口径。
+            Check("V2.18.45 毛玻璃默认按需刷新（LiveRefresh=false）", !form.LiveRefresh);
+            Check("V2.18.45 未显示时不跑周期刷新（LiveRefreshActive=false）", !form.LiveRefreshActive);
+            bool liveRefreshSafe = true;
+            try { form.RefreshLiveFrameNow(); } catch { liveRefreshSafe = false; }
+            Check("V2.18.45 未显示时 RefreshLiveFrameNow 安全（被 Visible 闸门拦下、不抛）",
+                liveRefreshSafe);
+
+            // 进程级共享排除表：句柄创建即登记、Dispose 即注销（句柄重建替换旧值）。
+            // 多层毛玻璃即使宿主显式开启周期刷新，也截到同一张干净底层，不再互相驱动。
+            var sharedField = typeof(KxFrostForm).GetField("SharedExcludeHandles",
+                BindingFlags.Static | BindingFlags.NonPublic);
+            Check("V2.18.45 进程级共享排除表存在", sharedField != null);
+
+            IntPtr frostHandle = form.Handle;          // 强制建句柄 → 触发 OnHandleCreated 登记
+            var sharedHandles = sharedField?.GetValue(null) as List<IntPtr>;
+            Check("V2.18.45 遮罩句柄已登记进共享排除表",
+                sharedHandles != null && sharedHandles.Contains(frostHandle));
+
+            using (var tempFrost = new KxFrostForm())
+            {
+                IntPtr tempHandle = tempFrost.Handle;
+                bool tempRegistered = sharedHandles != null && sharedHandles.Contains(tempHandle);
+                tempFrost.Dispose();
+                bool tempRemoved = sharedHandles == null || !sharedHandles.Contains(tempHandle);
+                Check("V2.18.45 遮罩 Dispose 后从共享表注销", tempRegistered && tempRemoved);
+            }
+
+            // 最小化恢复补帧必须走"边沿判定"（_wasMinimized），否则默认模式下每次 Resize
+            // （构造/布局/DPI 变化）都会白截一帧全屏——旧写法 _liveActive==false 恒成立。
+            Check("V2.18.45 Resize 补帧走最小化恢复边沿（_wasMinimized 存在）",
+                typeof(KxFrostForm).GetField("_wasMinimized",
+                    BindingFlags.Instance | BindingFlags.NonPublic) != null);
+
             // Z-order：悬浮控件必须在 400×400 转盘之上（Controls.Add 默认加到最底部，
             // 后加的按钮会被转盘盖住——V2.18.38 实拍"确定按钮凭空消失"的根因）
             int idxWheel = form.Controls.GetChildIndex(wheel);
@@ -2303,6 +2473,49 @@ internal static class UiProbe
             frm.Show();
             Application.DoEvents();
             Check("V2.18.40 Show 后 SN 框句柄已创建（占位提示可生效）", txtSn.IsHandleCreated);
+
+            // ── V2.18.43：筛选条壳几何 + 按钮配色 回归锚点 ──────────────────────
+            // 【事故一】UiLayout.FitDialog 放大 1.25 倍后，SN 输入框外面的 KxPillShell
+            // 被"外部 Control.Scale 放大一次 + tb.Resize 回调按放大后坐标再写一次"
+            // 双重放大，从应在 (558,14,248,24) 跑到 (701,18,305,25)，把右边【查询】
+            // 【导出 Excel】整个盖住（浅灰壳底压蓝按钮，肉眼只见极淡轮廓）。
+            // 修法 = 壳几何只由 tb 当前尺寸推导（ShellInsetFor，幂等）+ KxPillShell
+            // 重写 GetScaledBounds 不参与外部 Scale。
+            // 【事故二】ReportForm 用代码建按钮时只设 Accent 未设 BackColor，
+            // UiRound.StyleButtons 按 BackColor 语义标记把它们全判成"次按钮"、刷成
+            // 灰底深字，与筛选条同色像"消失了"。修法 = 建按钮同时把 BackColor 设成品牌蓝。
+            // 这里把两条都锁死：壳只包自己的输入框、不得与按钮相交；按钮必须保持主按钮。
+            var filterShells = filterPanel.Controls.Cast<Control>()
+                .Where(c => c.GetType().Name == "KxPillShell").ToList();
+            Check("V2.18.43 筛选条壳已创建（SN 输入框有胶囊外壳）", filterShells.Count >= 1);
+            bool shellOverlap = filterShells.Any(sh =>
+                sh.Bounds.IntersectsWith(btnQuery.Bounds) || sh.Bounds.IntersectsWith(btnExport.Bounds));
+            Check("V2.18.43 壳几何不得盖住查询/导出按钮（双重放大回归）", !shellOverlap);
+            // 幂等性：壳宽高必须严格 ≈ 目标输入框 + 固定内缩（内缩只由 tb 高度推导）
+            bool shellFits = true;
+            foreach (Control sh in filterShells)
+            {
+                TextBox targetTb = null;
+                foreach (Control c in filterPanel.Controls)
+                {
+                    TextBox tb2 = c as TextBox;
+                    if (tb2 != null && tb2.Left >= sh.Left && tb2.Right <= sh.Right) { targetTb = tb2; break; }
+                }
+                if (targetTb == null) continue;
+                int inset = Math.Max(3, (Math.Max(1, targetTb.Height) + 4) / 2 + 2);
+                if (Math.Abs(sh.Width - (targetTb.Width + inset * 2)) > 2) shellFits = false;
+                if (Math.Abs(sh.Height - (targetTb.Height + 4)) > 2) shellFits = false;
+            }
+            Check("V2.18.43 壳尺寸严格由输入框尺寸推导（幂等，不随 Scale 二次放大）", shellFits);
+            // 品牌蓝判据与 UiRound.IsBrandBlue 同口径（±18 容差，深色主题下也成立）
+            Func<Color, bool> isBrandBlue = c =>
+                Math.Abs(c.R - 52) <= 18 && Math.Abs(c.G - 152) <= 18 && Math.Abs(c.B - 219) <= 18;
+            Check("V2.18.43 查询按钮保持品牌蓝主按钮（BackColor 语义标记）", isBrandBlue(btnQuery.BackColor));
+            Check("V2.18.43 导出按钮保持品牌蓝主按钮（BackColor 语义标记）", isBrandBlue(btnExport.BackColor));
+            var accentProp = btnQuery.GetType().GetProperty("Accent");
+            Color accentVal = accentProp == null ? Color.Empty : (Color)accentProp.GetValue(btnQuery, null);
+            Check("V2.18.43 查询按钮 Accent 未被 StyleButtons 改成次按钮灰", isBrandBlue(accentVal));
+
             try { btnQuery.PerformClick(); Application.DoEvents(); Check("未启用时点查询不崩", true); }
             catch (Exception ex) { Check("未启用时点查询不崩 (异常:" + ex.GetType().Name + ")", false); }
 

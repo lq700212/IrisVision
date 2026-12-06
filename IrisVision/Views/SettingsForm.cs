@@ -113,6 +113,10 @@ namespace IrisVision.Views
             ApplyTheme();                   // V2.16.2 深色模式：打开瞬间按当前主题上色（模态期间主题不变，无需订阅事件）
             // V2.18.13：弹窗圆角化（本窗无自绘横幅标题栏 → 自动补一条蓝色标题栏+关闭钮）。
             UiRound.MakeFormRound(this);
+            // V2.18.42 屏幕适配：设置页内容宽 960（表格/输入框按此排布），
+            // 1366×768 工控机工作区只有 ~728 高，必须按比例缩到放得下；
+            // pnlScroll 已 AutoScroll=true，再小也能滚动查看全部项。
+            UiLayout.FitDialog(this);
         }
 
         /// <summary>把现有配置值填充到控件（配置来源是上层传来的 _cfg 实例）。</summary>

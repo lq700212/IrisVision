@@ -109,6 +109,8 @@ namespace IrisVision.Views
             ApplyTheme();    // V2.16.2 深色模式：打开瞬间按当前主题上色（模态期间主题不变，无需订阅事件）
             // V2.18.13：弹窗圆角化（已有蓝色横幅标题栏，补标题栏会自动跳过）。
             UiRound.MakeFormRound(this);
+            // V2.18.42 屏幕适配：按所在屏工作区等比缩放 + 居中（MakeFormRound 之后调用）。
+            UiLayout.FitDialog(this);
         }
 
         /// <summary>
