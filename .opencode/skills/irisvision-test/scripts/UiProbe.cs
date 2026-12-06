@@ -95,6 +95,7 @@ internal static class UiProbe
         TestPillButtonFontOwnership();
         TestDropdownMenu();
         TestScreenFit();
+        TestNumericUpDownShellAndDevModeGrid();
     }
 
     // ─────────── ⑪ 屏幕适配：真实弹窗 × 四档工作区（V2.18.42）───────────
@@ -135,7 +136,7 @@ internal static class UiProbe
 
         // 设计尺寸 = Designer.cs ClientSize + 32（MakeFormRound 补的自绘标题栏）
         CheckOneFit("系统配置", new Size(960, 732), () => new SettingsForm(cfg, "U171"), areas, names);
-        CheckOneFit("开发者模式", new Size(820, 1032),
+        CheckOneFit("开发者模式", new Size(840, 1032),
             () => new DeveloperModeForm(null, null, null, null, null, null, "", new AppConfig(), null), areas, names);
         CheckOneFit("S7 中转配置", new Size(760, 574), () => new S7RelayConfigForm(new S7RelayConfig()), areas, names);
         CheckOneFit("存图目录结构", new Size(624, 698), () => new DirTreeEditForm(new ImageConfig()), areas, names);
@@ -212,6 +213,154 @@ internal static class UiProbe
             Application.DoEvents();
         }
         catch { }
+    }
+
+    // ─────────── ⑫ 数字框左侧边框 + 开发者模式表格自适应（V1.8.3 / V2.18.46）───────────
+    /// <summary>
+    /// ① **NumericUpDown 内部编辑框不得套壳**（V1.8.3）。用户实拍"数字框左侧边框被遮挡"：
+    ///    `KxPillInputConverter.ApplyAll` 递归进了 NumericUpDown 内部那个系统编辑框
+    ///    （UpDownEdit 也是 TextBox 子类），套上的白底圆角壳 `Left = tb.Left - inset`
+    ///    会伸出父控件左边界十几像素，把 NumericUpDown 自绘的左竖线整条盖白。
+    ///    平时不显形（9pt 时 Edit 只有 13px 高、被"太小不套"挡掉），
+    ///    `UiLayout.FitDialog` 放大 1.25 后 Edit 涨到 21px 就必现——所以这里在**真实窗体**
+    ///    上查（经过 FitDialog 的窗格才是中招状态），另在 TestRunner ㉖ 组用 14pt 字体
+    ///    在内存控件上锁死同一口径。
+    /// ② **开发者模式账号表/两页布局**（V2.18.46）：DataGridView 列宽是像素、不随
+    ///    Control.Scale 缩放，736 宽的表在 0.8 倍窗口里 4 列合计仍 720 → 横向滚动条，
+    ///    还吃掉一行高度（第二个账号被切一半）；同时分组 768+左偏移 8 超出 TabPage 可视宽
+    ///    → 页1 底部再出横向滚动条。本组锁住：列宽 Fill、三个内置账号一屏放下、
+    ///    两页最右控件都在可视区内。
+    /// </summary>
+    private static void TestNumericUpDownShellAndDevModeGrid()
+    {
+        Console.WriteLine();
+        Console.WriteLine("── ⑫ 数字框左侧边框不被套壳遮挡 + 开发者模式表格自适应（V1.8.3 / V2.18.46）──");
+
+        // ① 系统配置页：三个 NumericUpDown（行/列/PLC 端口）内部都不得长壳
+        try
+        {
+            var cfg = new AppConfig();
+            using (var f = new SettingsForm(cfg, "U171"))
+            {
+                f.Show();
+                Application.DoEvents();
+                Application.DoEvents();
+                foreach (var name in new[] { "nudRows", "nudCols", "nudPlcPort" })
+                {
+                    var nud = GetField(f, name) as NumericUpDown;
+                    if (nud == null) { Check("系统配置 " + name + " 存在", false); continue; }
+                    bool shellInside = false;
+                    foreach (Control c in nud.Controls)
+                        if (c.GetType().Name == "KxPillShell") shellInside = true;
+                    Check("系统配置 " + name + " 内部无圆角壳（左侧边框完整）", !shellInside);
+                }
+                f.Hide();
+            }
+        }
+        catch (Exception ex)
+        {
+            Check("系统配置数字框检查不应抛异常 (异常:" + ex.GetType().Name + " " + ex.Message + ")", false);
+        }
+
+        // ② 开发者模式：账号表列宽自适应 + 3 行可见 + 两页不出横向滚动条
+        try
+        {
+            using (var f = new DeveloperModeForm(null, null, null, null, null, null,
+                "", new AppConfig(), null))
+            {
+                f.Show();
+                Application.DoEvents();
+                Application.DoEvents();
+
+                var grid = GetField(f, "dgvAccounts") as DataGridView;
+                if (grid == null) Check("开发者模式 dgvAccounts 存在", false);
+                else
+                {
+                    Eq("账号表列宽自适应 = Fill（缩放后不溢出不横向滚动）",
+                        DataGridViewAutoSizeColumnsMode.Fill, grid.AutoSizeColumnsMode);
+                    int headerH = grid.ColumnHeadersVisible ? grid.ColumnHeadersHeight : 0;
+                    Check(string.Format("账号表一屏容纳内置 3 个账号（表头{0}+3行{1} ≤ 表高{2}）",
+                            headerH, grid.RowTemplate.Height * 3, grid.Height),
+                        headerH + grid.RowTemplate.Height * 3 <= grid.Height);
+                    Check("账号表无横向滚动条（列宽合计 ≤ 可视宽）",
+                        TotalColumnWidth(grid) <= grid.ClientSize.Width);
+                    Eq("账号表列数 = 4", 4, grid.Columns.Count);
+                }
+
+                var tabs = GetField(f, "tabMain") as TabControl;
+                if (tabs == null) Check("开发者模式 tabMain 存在", false);
+                else
+                {
+                    for (int i = 0; i < tabs.TabPages.Count; i++)
+                    {
+                        var page = tabs.TabPages[i];
+                        int maxRight = 0;
+                        string widest = "";
+                        foreach (Control g in page.Controls)
+                        {
+                            int r = g.Left + g.Width;
+                            if (r > maxRight) { maxRight = r; widest = g.Name; }
+                        }
+                        Check(string.Format("页{0} 最右控件不出可视区（{1} 右缘 {2} ≤ 可视 {3}）",
+                                i + 1, widest, maxRight, page.ClientSize.Width),
+                            maxRight <= page.ClientSize.Width);
+                        Check(string.Format("页{0} 无横向滚动条", i + 1), !page.HorizontalScroll.Visible);
+                    }
+                }
+                f.Hide();
+            }
+        }
+        catch (Exception ex)
+        {
+            Check("开发者模式布局检查不应抛异常 (异常:" + ex.GetType().Name + " " + ex.Message + ")", false);
+        }
+
+        // ③ 产品型号配置：表格列宽 Fill 铺满（V2.18.47）
+        //    用户实拍"列表没有充满整个区域"——固定列宽 56+128+200=384 不随 Control.Scale
+        //    缩放，FitDialog 放大 1.25 后表宽 480、列宽仍 384 → 右侧 96px 白条。
+        try
+        {
+            var models = new List<ModelIndexItem>
+            {
+                new ModelIndexItem { ModelName = "Z121", ModelIndex = 1 },
+                new ModelIndexItem { ModelName = "U171", ModelIndex = 2 },
+            };
+            using (var f = new ModelIndexEditForm(models))
+            {
+                f.Show();
+                Application.DoEvents();
+                Application.DoEvents();
+
+                var grid = GetField(f, "grid") as DataGridView;
+                if (grid == null) Check("产品型号配置 grid 存在", false);
+                else
+                {
+                    Eq("产品型号配置列宽自适应 = Fill（缩放后仍铺满整表）",
+                        DataGridViewAutoSizeColumnsMode.Fill, grid.AutoSizeColumnsMode);
+                    int total = TotalColumnWidth(grid);
+                    Check(string.Format("产品型号配置列宽合计铺满表格（{0} ≥ 可视宽 {1} - 6）",
+                            total, grid.ClientSize.Width),
+                        total >= grid.ClientSize.Width - 6);
+                    Check(string.Format("产品型号配置表格右缘不出窗体（{0} ≤ {1} - 8）",
+                            grid.Right, f.ClientSize.Width),
+                        grid.Right <= f.ClientSize.Width - 8);
+                }
+                f.Hide();
+            }
+        }
+        catch (Exception ex)
+        {
+            Check("产品型号配置表格检查不应抛异常 (异常:" + ex.GetType().Name + " " + ex.Message + ")", false);
+        }
+    }
+
+    /// <summary>数据表所有列宽合计（V2.18.46 探针辅助：DataGridView 不暴露 HorizontalScroll，
+    /// 用"列宽合计 vs 可视宽"判断会不会出横向滚动条）。</summary>
+    private static int TotalColumnWidth(DataGridView grid)
+    {
+        int total = 0;
+        foreach (DataGridViewColumn col in grid.Columns) total += col.Width;
+        return total;
     }
 
     // ─────────── ⑩ 标题栏下拉菜单 DropdownMenu（V2.18.24）───────────

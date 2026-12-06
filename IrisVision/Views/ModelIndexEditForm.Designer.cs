@@ -20,6 +20,8 @@ namespace IrisVision.Views
     ///   │                                              │
     ///   │ [btnCancel 取 消]          [btnOk 确 定]    │
     ///   └──────────────────────────────────────────────┘
+    ///   表格列宽（V2.18.47）：`AutoSizeColumnsMode=Fill`，三列按 56:128:200 权重
+    ///   分满整表宽（不再写死像素——固定列宽不随窗体缩放，放大后会留出一条白边）。
     ///   对齐规则（V2.14.14，同 SerialInputForm）：
     ///     · 确定按钮【右】、取消按钮【左】；
     ///     · 取消左边缘与表格左边缘对齐、确定右边缘与表格右边缘对齐（两边按钮都贴表格边缘）。
@@ -97,6 +99,14 @@ namespace IrisVision.Views
             // 
             this.grid.AllowUserToAddRows = false;
             this.grid.AllowUserToDeleteRows = true;
+            // 【列宽自适应 Fill（V2.18.47）】表宽由"三列固定像素相加"改为"按权重分满整个表格宽"。
+            // 为什么必须改：`UiLayout.FitDialog` 用 `Control.Scale` 等比放大窗体，
+            // 但 **DataGridView 的列宽是像素值、不随 Control.Scale 缩放**——
+            // 设计时 56+128+200=384 正好等于表宽 384，放大 1.25 后表宽变 480、
+            // 列宽仍 384 → 表格右侧多出 96px 白条（用户实拍"列表没有充满整个区域、不好看"）。
+            // Fill 模式按三列 FillWeight 比例重新分配整表宽度，放缩/改字号都自动铺满；
+            // 小屏（0.8 倍，表宽≈307）也靠 FillWeight 自动收窄，不出横向滚动条。
+            this.grid.AutoSizeColumnsMode = System.Windows.Forms.DataGridViewAutoSizeColumnsMode.Fill;
             this.grid.BackgroundColor = System.Drawing.Color.White;
             this.grid.BorderStyle = System.Windows.Forms.BorderStyle.FixedSingle;
             this.grid.ColumnHeadersDefaultCellStyle.Alignment = System.Windows.Forms.DataGridViewContentAlignment.MiddleCenter;
@@ -121,24 +131,31 @@ namespace IrisVision.Views
             //   · 表头文字"选中"，单元格居中；
             //   · 只作"删除前标记"用，不参与确定写回（OnOk 只收集序号+型号名）；
             //   · 另支持单选删除：鼠标/方向键选中行后点 btnDelete 或按 Delete 键。
+            //   · **V2.18.47 起列宽走 Fill 权重**（56:128:200 ≈ 原设计比例）：
+            //     不再写死 Width——固定像素列宽不随窗体缩放，会留白/挤出横向滚动条。
+            //     MinimumWidth 只防"缩到 0.8 倍时表头文字被截"，仍小于小屏下的实际可用宽。
             // 
             this.colSel.HeaderText = "选中";
             this.colSel.Name = "colSel";
-            this.colSel.Width = 56;
+            this.colSel.FillWeight = 56F;
+            this.colSel.MinimumWidth = 44;
             // 
             // colIndex
             // 序号列：该型号在 PLC 40007 里对应的序号（0~65535，0=不写序号）。
             // 
             this.colIndex.HeaderText = "序号";
             this.colIndex.Name = "colIndex";
-            this.colIndex.Width = 128;
+            this.colIndex.FillWeight = 128F;
+            this.colIndex.MinimumWidth = 56;
             // 
             // colModel
             // 型号名称列：与 AppConfig.ProductModel/ProductModels 对应（如 "Z121"）。
+            // 占比最大（型号名最长，如 "Z121"/"U171"，还可能填自定义名称）。
             // 
             this.colModel.HeaderText = "型号名称";
             this.colModel.Name = "colModel";
-            this.colModel.Width = 200;
+            this.colModel.FillWeight = 200F;
+            this.colModel.MinimumWidth = 80;
             // 
             // btnOk
             // 确定按钮（蓝色主按钮，对齐 LoginForm.btnLogin/SerialInputForm.btnOk）：

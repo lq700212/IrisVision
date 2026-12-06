@@ -3591,6 +3591,52 @@ internal static class TestRunner
             Check("ComboBox 未被套壳（保持原引用）", f.Controls.Contains(cmb));
         }
 
+        Group("㉖ V1.8.3 NumericUpDown 内部编辑框不套壳（修'数字框左侧边框被遮挡'）");
+
+        // 【为什么单列一组】V1.8.2 之前 KxPillInputConverter 会递归进 NumericUpDown
+        // 内部的系统编辑框（UpDownEdit 也是 TextBox 子类），给它套上白底圆角壳：
+        // 壳的 Left = tb.Left - inset，会伸到 NumericUpDown 左边界以外十几像素，
+        // 把父控件自己画的**左竖线整条盖成白色**（用户实拍："这个控件左侧边框被遮挡了"）。
+        // 平时看不见，是因为默认 9pt 时 UpDownEdit 只有 13px 高、被"太小不套"挡掉；
+        // 一旦 UiLayout.FitDialog / 高 DPI 放大，Edit 高度涨到 ≥16 就立刻中招。
+        // 这里用 14pt 字体把 Edit 撑到 24px，稳定复现高风险场景。
+        using (var f2 = new Form { Width = 400, Height = 200 })
+        {
+            var nud = new NumericUpDown
+            {
+                Location = new Point(20, 20),
+                Size = new Size(120, 32),
+                Font = new Font("Microsoft YaHei", 14F),
+                Maximum = 100,
+                Value = 7
+            };
+            f2.Controls.Add(nud);
+
+            Control edit = null;
+            foreach (Control c in nud.Controls)
+                if (c.GetType().Name.IndexOf("UpDownEdit", StringComparison.Ordinal) >= 0) edit = c;
+            Check("内部编辑框已进入套壳阈值（高度≥16，覆盖高风险场景）",
+                edit != null && edit.Height >= 16);
+
+            var innerBefore = new List<Control>();
+            foreach (Control c in nud.Controls) innerBefore.Add(c);
+
+            int shellCount = 0;
+            foreach (Control c in f2.Controls) if (c.GetType().Name == "KxPillShell") shellCount++;
+            // 套壳数量只算窗体直接子级（NumericUpDown 内部不该再长壳）
+            int applied2 = Kaleidoscope.UI.WinForms.KxPillInputConverter.ApplyAll(f2);
+
+            bool shellInside = false;
+            foreach (Control c in nud.Controls)
+                if (c.GetType().Name == "KxPillShell") shellInside = true;
+            Check("NumericUpDown 内部没有 KxPillShell 白壳（左侧边框不被盖）", !shellInside);
+            Eq("NumericUpDown 子控件数量不变（没被塞壳）", innerBefore.Count, nud.Controls.Count);
+            Check("NumericUpDown 自身 Region 为 null（系统边框保持原样）", nud.Region == null);
+            Eq("NumericUpDown 数值不被套壳改动", 7m, nud.Value);
+            Eq("窗体里的 NumericUpDown 也不是套壳对象（applied 不含它）", 0, applied2);
+            Eq("窗体直接子级仍然只有 NumericUpDown", 1, f2.Controls.Count);
+        }
+
         Group("㉖ V2.18.13 圆角形状自动分档（Auto 档：宽扁/大块 → 圆角矩形，不裁成椭圆）");
 
         // 【为什么需要这组】胶囊 = 两端半圆，只适合"接近方形或短扁条"的控件。

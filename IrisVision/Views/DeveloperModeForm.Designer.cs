@@ -172,7 +172,7 @@ namespace IrisVision.Views
             this.grpAccount.ForeColor = System.Drawing.Color.FromArgb(((int)(((byte)(52)))), ((int)(((byte)(73)))), ((int)(((byte)(94)))));
             this.grpAccount.Location = new System.Drawing.Point(8, 12);
             this.grpAccount.Name = "grpAccount";
-            this.grpAccount.Size = new System.Drawing.Size(768, 156);
+            this.grpAccount.Size = new System.Drawing.Size(768, 228);
             this.grpAccount.TabIndex = 10;
             this.grpAccount.TabStop = false;
             this.grpAccount.Text = "账号管理";
@@ -182,7 +182,7 @@ namespace IrisVision.Views
             this.lblAccAccount.AutoSize = true;
             this.lblAccAccount.Font = new System.Drawing.Font("微软雅黑", 10F, System.Drawing.FontStyle.Bold);
             this.lblAccAccount.ForeColor = System.Drawing.Color.FromArgb(((int)(((byte)(39)))), ((int)(((byte)(174)))), ((int)(((byte)(96)))));
-            this.lblAccAccount.Location = new System.Drawing.Point(110, 124);
+            this.lblAccAccount.Location = new System.Drawing.Point(110, 196);
             this.lblAccAccount.Name = "lblAccAccount";
             this.lblAccAccount.Size = new System.Drawing.Size(79, 19);
             this.lblAccAccount.TabIndex = 2;
@@ -193,7 +193,7 @@ namespace IrisVision.Views
             this.lblAccTip.AutoSize = true;
             this.lblAccTip.Font = new System.Drawing.Font("微软雅黑", 10F);
             this.lblAccTip.ForeColor = System.Drawing.Color.FromArgb(((int)(((byte)(52)))), ((int)(((byte)(73)))), ((int)(((byte)(94)))));
-            this.lblAccTip.Location = new System.Drawing.Point(24, 124);
+            this.lblAccTip.Location = new System.Drawing.Point(24, 196);
             this.lblAccTip.Name = "lblAccTip";
             this.lblAccTip.Size = new System.Drawing.Size(68, 20);
             this.lblAccTip.TabIndex = 1;
@@ -206,7 +206,7 @@ namespace IrisVision.Views
             this.btnChangePwd.FlatStyle = System.Windows.Forms.FlatStyle.Flat;
             this.btnChangePwd.Font = new System.Drawing.Font("微软雅黑", 10F);
             this.btnChangePwd.ForeColor = System.Drawing.Color.White;
-            this.btnChangePwd.Location = new System.Drawing.Point(634, 118);
+            this.btnChangePwd.Location = new System.Drawing.Point(634, 190);
             this.btnChangePwd.Name = "btnChangePwd";
             this.btnChangePwd.Size = new System.Drawing.Size(118, 32);
             this.btnChangePwd.TabIndex = 7;
@@ -217,7 +217,7 @@ namespace IrisVision.Views
             // txtNewPwd2
             // 
             this.txtNewPwd2.Font = new System.Drawing.Font("微软雅黑", 10F);
-            this.txtNewPwd2.Location = new System.Drawing.Point(520, 121);
+            this.txtNewPwd2.Location = new System.Drawing.Point(520, 193);
             this.txtNewPwd2.Name = "txtNewPwd2";
             this.txtNewPwd2.PasswordChar = '●';
             this.txtNewPwd2.Size = new System.Drawing.Size(100, 25);
@@ -226,7 +226,7 @@ namespace IrisVision.Views
             // txtNewPwd
             // 
             this.txtNewPwd.Font = new System.Drawing.Font("微软雅黑", 10F);
-            this.txtNewPwd.Location = new System.Drawing.Point(315, 121);
+            this.txtNewPwd.Location = new System.Drawing.Point(315, 193);
             this.txtNewPwd.Name = "txtNewPwd";
             this.txtNewPwd.PasswordChar = '●';
             this.txtNewPwd.Size = new System.Drawing.Size(110, 25);
@@ -237,7 +237,7 @@ namespace IrisVision.Views
             this.lblNewPwd2.AutoSize = true;
             this.lblNewPwd2.Font = new System.Drawing.Font("微软雅黑", 10F);
             this.lblNewPwd2.ForeColor = System.Drawing.Color.FromArgb(((int)(((byte)(52)))), ((int)(((byte)(73)))), ((int)(((byte)(94)))));
-            this.lblNewPwd2.Location = new System.Drawing.Point(440, 124);
+            this.lblNewPwd2.Location = new System.Drawing.Point(440, 196);
             this.lblNewPwd2.Name = "lblNewPwd2";
             this.lblNewPwd2.Size = new System.Drawing.Size(68, 20);
             this.lblNewPwd2.TabIndex = 5;
@@ -248,7 +248,7 @@ namespace IrisVision.Views
             this.lblNewPwd.AutoSize = true;
             this.lblNewPwd.Font = new System.Drawing.Font("微软雅黑", 10F);
             this.lblNewPwd.ForeColor = System.Drawing.Color.FromArgb(((int)(((byte)(52)))), ((int)(((byte)(73)))), ((int)(((byte)(94)))));
-            this.lblNewPwd.Location = new System.Drawing.Point(235, 124);
+            this.lblNewPwd.Location = new System.Drawing.Point(235, 196);
             this.lblNewPwd.Name = "lblNewPwd";
             this.lblNewPwd.Size = new System.Drawing.Size(54, 20);
             this.lblNewPwd.TabIndex = 3;
@@ -260,6 +260,13 @@ namespace IrisVision.Views
             this.dgvAccounts.AllowUserToDeleteRows = false;
             this.dgvAccounts.AllowUserToResizeRows = false;
             this.dgvAccounts.BackgroundColor = System.Drawing.Color.White;
+            // 【V2.18.46】列宽自适应（Fill）：账号表是固定 4 列的小表，不需要横向滚动。
+            // 【为什么必须改】DataGridView 的**列宽是像素值、不随 Control.Scale 缩放**
+            // （WinForms 只缩放控件本身，列宽是纯数据）；本窗 UiLayout.FitDialog 在
+            // 1366×768 工控机上会缩到 0.8 倍，表格控件变窄（736→589）而 4 列总宽仍是
+            // 720 → 立刻出现横向滚动条，还吃掉一行高度（截图上第二个账号被滚动条切一半）。
+            // Fill 档按 FillWeight 比例分配可用宽度，任何缩放档都不会溢出。
+            this.dgvAccounts.AutoSizeColumnsMode = System.Windows.Forms.DataGridViewAutoSizeColumnsMode.Fill;
             this.dgvAccounts.ColumnHeadersHeightSizeMode = System.Windows.Forms.DataGridViewColumnHeadersHeightSizeMode.AutoSize;
             this.dgvAccounts.Columns.AddRange(new System.Windows.Forms.DataGridViewColumn[] {
             this.colAccUser,
@@ -273,7 +280,10 @@ namespace IrisVision.Views
             this.dgvAccounts.RowHeadersVisible = false;
             this.dgvAccounts.RowTemplate.Height = 23;
             this.dgvAccounts.SelectionMode = System.Windows.Forms.DataGridViewSelectionMode.FullRowSelect;
-            this.dgvAccounts.Size = new System.Drawing.Size(736, 78);
+            // 【V2.18.46】高度 78 → 150：内置三个账号（admin / dev / operator）原本只能
+            // 看到 2 行，第三个要靠滚轮翻，操作员会误以为"账号丢了"。加高后一屏可见 5 行，
+            // 只加了本组高度、其余分组整体下移 72px（tabHmi.AutoScroll 兜底，不影响小屏）。
+            this.dgvAccounts.Size = new System.Drawing.Size(736, 150);
             this.dgvAccounts.TabIndex = 0;
             // 
             // colAccUser
@@ -282,6 +292,8 @@ namespace IrisVision.Views
             this.colAccUser.Name = "colAccUser";
             this.colAccUser.ReadOnly = true;
             this.colAccUser.Width = 180;
+            this.colAccUser.FillWeight = 32F;
+            this.colAccUser.MinimumWidth = 70;
             // 
             // colAccRole
             // 
@@ -289,12 +301,16 @@ namespace IrisVision.Views
             this.colAccRole.Name = "colAccRole";
             this.colAccRole.ReadOnly = true;
             this.colAccRole.Width = 160;
+            this.colAccRole.FillWeight = 24F;
+            this.colAccRole.MinimumWidth = 70;
             // 
             // colAccEnabled
             // 
             this.colAccEnabled.HeaderText = "启用";
             this.colAccEnabled.Name = "colAccEnabled";
             this.colAccEnabled.ReadOnly = true;
+            this.colAccEnabled.FillWeight = 16F;
+            this.colAccEnabled.MinimumWidth = 50;
             // 
             // colAccPwd
             // 
@@ -302,6 +318,8 @@ namespace IrisVision.Views
             this.colAccPwd.Name = "colAccPwd";
             this.colAccPwd.ReadOnly = true;
             this.colAccPwd.Width = 280;
+            this.colAccPwd.FillWeight = 28F;
+            this.colAccPwd.MinimumWidth = 70;
             // 
             // grpCamera
             // 
@@ -318,7 +336,7 @@ namespace IrisVision.Views
             this.grpCamera.Controls.Add(this.lblTestImagePath);
             this.grpCamera.Font = new System.Drawing.Font("微软雅黑", 10F, System.Drawing.FontStyle.Bold);
             this.grpCamera.ForeColor = System.Drawing.Color.FromArgb(((int)(((byte)(52)))), ((int)(((byte)(73)))), ((int)(((byte)(94)))));
-            this.grpCamera.Location = new System.Drawing.Point(8, 170);
+            this.grpCamera.Location = new System.Drawing.Point(8, 242);
             this.grpCamera.Name = "grpCamera";
             this.grpCamera.Size = new System.Drawing.Size(768, 212);
             this.grpCamera.TabIndex = 0;
@@ -474,7 +492,7 @@ namespace IrisVision.Views
             this.grpScanner.Controls.Add(this.cmbScanner);
             this.grpScanner.Font = new System.Drawing.Font("微软雅黑", 10F, System.Drawing.FontStyle.Bold);
             this.grpScanner.ForeColor = System.Drawing.Color.FromArgb(((int)(((byte)(52)))), ((int)(((byte)(73)))), ((int)(((byte)(94)))));
-            this.grpScanner.Location = new System.Drawing.Point(8, 383);
+            this.grpScanner.Location = new System.Drawing.Point(8, 455);
             this.grpScanner.Name = "grpScanner";
             this.grpScanner.Size = new System.Drawing.Size(768, 128);
             this.grpScanner.TabIndex = 2;
@@ -573,7 +591,7 @@ namespace IrisVision.Views
             this.grpPlc.Controls.Add(this.lblPlcState);
             this.grpPlc.Font = new System.Drawing.Font("微软雅黑", 10F, System.Drawing.FontStyle.Bold);
             this.grpPlc.ForeColor = System.Drawing.Color.FromArgb(((int)(((byte)(52)))), ((int)(((byte)(73)))), ((int)(((byte)(94)))));
-            this.grpPlc.Location = new System.Drawing.Point(8, 512);
+            this.grpPlc.Location = new System.Drawing.Point(8, 584);
             this.grpPlc.Name = "grpPlc";
             this.grpPlc.Size = new System.Drawing.Size(768, 320);
             this.grpPlc.TabIndex = 1;
@@ -913,7 +931,7 @@ namespace IrisVision.Views
             this.tabMain.Location = new System.Drawing.Point(12, 10);
             this.tabMain.Name = "tabMain";
             this.tabMain.SelectedIndex = 0;
-            this.tabMain.Size = new System.Drawing.Size(796, 828);
+            this.tabMain.Size = new System.Drawing.Size(816, 828);
             this.tabMain.TabIndex = 0;
             // 
             // tabHmi（页1：原有的账号/相机/扫码枪/汇川 PLC 测试，坐标保持原值）
@@ -926,7 +944,7 @@ namespace IrisVision.Views
             this.tabHmi.Location = new System.Drawing.Point(4, 30);
             this.tabHmi.Name = "tabHmi";
             this.tabHmi.Padding = new System.Windows.Forms.Padding(3);
-            this.tabHmi.Size = new System.Drawing.Size(788, 794);
+            this.tabHmi.Size = new System.Drawing.Size(808, 794);
             this.tabHmi.TabIndex = 0;
             this.tabHmi.Text = "汇川 PLC / 设备";
             this.tabHmi.UseVisualStyleBackColor = true;
@@ -945,7 +963,7 @@ namespace IrisVision.Views
             this.tabS7.Location = new System.Drawing.Point(4, 30);
             this.tabS7.Name = "tabS7";
             this.tabS7.Padding = new System.Windows.Forms.Padding(3);
-            this.tabS7.Size = new System.Drawing.Size(788, 794);
+            this.tabS7.Size = new System.Drawing.Size(808, 794);
             this.tabS7.TabIndex = 1;
             this.tabS7.Text = "西门子 PLC（MES 中转）";
             this.tabS7.UseVisualStyleBackColor = true;
@@ -1320,7 +1338,7 @@ namespace IrisVision.Views
             // 
             this.AutoScaleDimensions = new System.Drawing.SizeF(8F, 19F);
             this.AutoScaleMode = System.Windows.Forms.AutoScaleMode.Font;
-            this.ClientSize = new System.Drawing.Size(820, 1000);
+            this.ClientSize = new System.Drawing.Size(840, 1000);
             this.Controls.Add(this.tabMain);
             this.Controls.Add(this.grpLog);
             this.Font = new System.Drawing.Font("微软雅黑", 10F);

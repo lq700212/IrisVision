@@ -252,7 +252,20 @@ public static class DocShot
         }
 
         if (lbl != null)
-            lbl.Text = "共 6 件（最多显示 2000 件）；库：Config\\report.db";
+        {
+            // 【V2.18.46】上限数字必须取真实配置（report.maxRows），绝不能写死 ——
+            // 培训文档的截图要和现场界面对照，写死的数字和程序对不上会被当成 bug
+            // （实际配置 5000，图上却写"最多显示 2000 件"）。
+            int maxRows = 5000;
+            try
+            {
+                var rep = t.GetField("_report", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)?.GetValue(report);
+                var prop = rep?.GetType().GetProperty("MaxRows");
+                if (prop != null) maxRows = Convert.ToInt32(prop.GetValue(rep, null));
+            }
+            catch { }
+            lbl.Text = $"共 6 件（最多显示 {maxRows} 件）；库：Config\\report.db";
+        }
     }
 
     // 演示件图：自带"演示图片"字样，经生产 LoadThumbnailSafe 解码进内存。
