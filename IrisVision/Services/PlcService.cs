@@ -367,7 +367,7 @@ namespace IrisVision.Services
         /// 时更新并立即写型号区。从站建站成功（EnsureConnected）时也会用本字段把当前型号写进型号区，
         /// 让 PLC 在不触发扫码流程的情况下也能读到当前型号（见 EnsureConnected 内建站即写逻辑）。
         /// </summary>
-        /// <param name="model">当前产品型号（如 "U171"），为空则建站即写跳过（不覆盖 PLC 侧型号区）</param>
+        /// <param name="model">当前产品型号（如 "U171-A"），为空则建站即写跳过（不覆盖 PLC 侧型号区）</param>
         public void SetCurrentModel(string model)
         {
             _currentModel = model ?? "";
@@ -376,12 +376,12 @@ namespace IrisVision.Services
         /// <summary>
         /// 写产品型号（V2.14.13 协议升级）：
         ///   ① 型号序号 → `ProductModelIndexAddress`（默认索引 7 = 协议 40007）：按型号名查
-        ///      `_cfg.ModelIndexes` 映射表得序号（默认 Z121=1、U171=2），型号没配序号写 0；
+        ///      `_cfg.ModelIndexes` 映射表得序号（默认 Z121-A/B/C=1、U171-A=2），型号没配序号写 0；
         ///   ② 型号 ASCII 字符串 → `ProductModelAddress` 起（默认索引 8 = 协议 40008，连续
         ///      ProductModelLen 个寄存器），编码规则见 `PackAsciiToRegisters`（V2.15.17 抽公共）。
         /// 型号为空时序号与型号区都写 0（PLC 读到空型号），不崩。
         /// </summary>
-        /// <param name="model">产品型号（如 "Z121"），超长自动截断</param>
+        /// <param name="model">产品型号（如 "Z121-A"），超长自动截断</param>
         /// <returns>从站就绪(true)/未就绪(false)</returns>
         public bool WriteProductModel(string model)
         {

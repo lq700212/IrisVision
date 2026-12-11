@@ -12,7 +12,7 @@ namespace IrisVision.Views
     /// 用表格维护"型号名称 ↔ PLC 序号(40007)"的映射关系（PlcConfig.ModelIndexes）。
     ///
     /// 【为什么用弹窗】
-    ///   型号序号与型号名称是一对多的关系（现场默认 Z121=1、U171=2，还可能要加新型号），
+    ///   型号序号与型号名称是一对多的关系（现场默认 Z121-A/B/C=1、U171-A=2，还可能要加新型号），
     ///   在设置窗体单行摆一个 NumericUpDown 只能改"当前选中型号"的序号，加新型号/批量调整
     ///   很不直观。改为独立弹窗 + 两列表格（序号、型号名称），前几行默认预载当前已有型号与序号，
     ///   可增删行、可改任意行的序号与名称，确定统一写回配置。
@@ -25,6 +25,12 @@ namespace IrisVision.Views
     /// 【持久化】本窗体只改内存中的 _cfg.Plc.ModelIndexes 引用；真正写盘在设置窗体点
     ///   【保存】（OnSave → ConfigStore.Save → appconfig.json 的 plc.modelIndexes），
     ///   软件重启后 ConfigStore.Load 自动重新加载显示（见 ConfigStore.EnsureModelIndexes）。
+    ///
+    /// 【V2.18.49 删除型号真正生效】弹窗确定后设置窗体立即调
+    ///   <see cref="ConfigStore.SyncProductModelsFromIndexes"/> 把型号候选列表同步为映射表内容，
+    ///   并对"被删掉的当前型号"回落为表中第一个。缺这一步时候选列表仍留着被删型号，
+    ///   保存/加载时 EnsureModelIndexes 会按候选把它补回映射表（现场表现为"怎么删都删不掉"）。
+    ///   另：OnOk 拦截"全部删光"（至少保留一个型号），否则 ApplyDefaults 会播回默认四型号。
     ///
     /// 【交互】
     ///   - 打开即预载当前映射（LoadFromConfig）；
@@ -196,6 +202,13 @@ namespace IrisVision.Views
         /// 统一删除："选中"列勾选的行优先，无勾选则退当前选中的行（单选/多选）。
         /// 一律跳过新行（IsNewRow），从后往前删防索引错乱。返回是否删掉至少一行。
         /// 按钮（BtnDelete_Click）与 Delete 键（Grid_KeyDown）共用，确保行为一致。
+        /// <para>
+        /// 【V2.18.49 勾选值必须读 EditedFormattedValue】DataGridViewCheckBoxCell 点一下只是
+        /// 把单元格**切进编辑态**（IsCurrentCellDirty=true），`Cell.Value` 要等 EndEdit 才更新；
+        /// 用户勾完立刻点【删除选中】时若按钮抢在提交之前触发 Click，读 `Value` 拿到的还是 null/false
+        /// ——现场表现就是"明明勾了、点删除没反应"。`EditedFormattedValue` 优先取编辑态里的最新
+        /// 输入、无编辑时回退 Value，是读取复选框/文本格的统一安全入口（OnOk 同理）。
+        /// </para>
         /// </summary>
         private bool DeleteRows()
         {
@@ -205,7 +218,7 @@ namespace IrisVision.Views
             foreach (DataGridViewRow row in grid.Rows)
             {
                 if (row.IsNewRow) continue;
-                if (row.Cells["colSel"]?.Value is bool selected && selected)
+                if (IsCellChecked(ReadCellValue(row.Cells["colSel"])))
                     toRemove.Add(row);
             }
 
@@ -230,6 +243,46 @@ namespace IrisVision.Views
         }
 
         /// <summary>
+        /// 读取单元格"最新值"（V2.18.49）：单元格仍在编辑态时优先取 <see cref="DataGridViewCell.EditedFormattedValue"/>
+        /// （用户刚点选/刚键入、尚未 EndEdit 的内容），否则取 <see cref="DataGridViewCell.Value"/>。
+        /// <para>
+        /// 【为什么要统一入口】DataGridView 的复选框点一下只把单元格切进编辑态，`Value` 要等 EndEdit
+        /// 才更新；直接读 `Value` 会在"勾完立刻点按钮"时拿到旧值（漏勾/漏删的根因）。
+        /// 删除判据（DeleteRows）与确定收集（OnOk）共用本方法，禁止各处各写一套。
+        /// </para>
+        /// </summary>
+        private static object ReadCellValue(DataGridViewCell cell)
+        {
+            if (cell == null) return null;
+            try
+            {
+                // IsInEditMode=true 时 EditedFormattedValue 才是"用户当前看到的值"。
+                return cell.IsInEditMode ? cell.EditedFormattedValue : cell.Value;
+            }
+            catch
+            {
+                // 单元格正在切换编辑态等极端时序下可能抛异常：回退 Value，绝不因读值崩界面。
+                return cell.Value;
+            }
+        }
+
+        /// <summary>
+        /// 判断"选中"列的值是否算勾选（V2.18.49）。
+        /// <para>
+        /// 【为什么不直接 `is bool`】同一格在不同时序返回的类型不一致：常态 `Value` 是 `bool`，
+        /// 编辑态 `EditedFormattedValue` 可能被 DataGridViewCheckBoxCell 格式化成字符串 "True"/"False"
+        /// （取决于 TrueValue/FalseValue 与格式化路径）。只认 `is bool` 会把编辑态的勾选判成未勾选，
+        /// 又回到"勾了删不掉"的老毛病。这里 bool 与字符串两种形态都认，其余一律视为未勾选。
+        /// </para>
+        /// </summary>
+        private static bool IsCellChecked(object raw)
+        {
+            if (raw == null || raw == DBNull.Value) return false;
+            if (raw is bool b) return b;
+            return string.Equals(Convert.ToString(raw), "True", StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
         /// 确定按钮：收集表格 → 校验 → 整体写回目标列表并关闭。
         /// 表格三列：colSel(选中，仅删除用不写回) / colIndex(序号) / colModel(型号名)。
         /// 校验规则：① 型号名称不能为空（空白行视为"空行"，跳过不写、不报错）；
@@ -245,8 +298,8 @@ namespace IrisVision.Views
             {
                 if (row.IsNewRow) continue;   // 跳过末尾"* 新行"占位行
 
-                object idxObj = row.Cells["colIndex"]?.Value;
-                object nameObj = row.Cells["colModel"]?.Value;
+                object idxObj = ReadCellValue(row.Cells["colIndex"]);
+                object nameObj = ReadCellValue(row.Cells["colModel"]);
                 string name = nameObj?.ToString()?.Trim() ?? "";
                 if (string.IsNullOrEmpty(name))
                     continue;                 // 型号名空的整行忽略（等同没写这行）
@@ -271,6 +324,19 @@ namespace IrisVision.Views
                     return;
                 }
                 result.Add(new ModelIndexItem { ModelName = name, ModelIndex = idx });
+            }
+
+            // 【V2.18.49】不允许删光所有型号：型号是主界面窗口矩阵/点位程序号/PLC 40007 的根，
+            // 空映射表会触发 ApplyDefaults 的默认四型号兜底（用户刚删的型号"全体复活"），
+            // 也让窗口数塌成 1。这里当场拦下，提示保留至少一行。
+            if (result.Count == 0)
+            {
+                MessageBox.Show(this, I18n.T(
+                    "至少保留一个产品型号（全部删除会让设备无法识别型号），请先新增/保留一行。",
+                    "Keep at least one product model. Deleting all models leaves the machine unable to identify the product."),
+                    I18n.T("产品型号配置", "Model Config"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                DialogResult = DialogResult.None;   // 撤销默认 OK，留在窗体
+                return;
             }
 
             // 校验通过：整体赋回目标列表（先清空再加，避免残留旧行）。

@@ -77,9 +77,21 @@ function Test-MainWindowMaximize([System.Diagnostics.Process]$proc, [int]$round)
 
     # ④ 点【还原】必须回到明显更小的窗口（V2.18.44 的核心诉求：
     #    旧版 Normal Bounds=工作区，即使放开按钮点还原也没有视觉变化）。
+    # 【V2.18.51 加固】固定等 700ms 不够稳：进程刚启动的忙期/系统动画偶发把
+    # SC_RESTORE 吞掉（2026-12-11 第二轮冒烟实测一次假红：第一轮通过、第二轮
+    # "点还原后仍是最大化"）。改为轮询状态真正切换，最多重发 3 次（约 4.5s）。
     [SmokeWin32]::SendMessage($h, 0x0112, [IntPtr]0xF120, [IntPtr]::Zero) | Out-Null  # WM_SYSCOMMAND / SC_RESTORE
-    Start-Sleep -Milliseconds 700
-    if ([SmokeWin32]::IsZoomed($h)) {
+    $restored = $false
+    for ($try = 1; $try -le 3; $try++) {
+        $deadline = (Get-Date).AddMilliseconds(1500)
+        while ((Get-Date) -lt $deadline) {
+            Start-Sleep -Milliseconds 100
+            if (-not [SmokeWin32]::IsZoomed($h)) { $restored = $true; break }
+        }
+        if ($restored) { break }
+        [SmokeWin32]::SendMessage($h, 0x0112, [IntPtr]0xF120, [IntPtr]::Zero) | Out-Null
+    }
+    if (-not $restored) {
         Write-Host ("[SMOKE-FAIL] 第 {0} 轮点【还原】后仍是最大化状态" -f $round)
         return $false
     }
@@ -99,9 +111,18 @@ function Test-MainWindowMaximize([System.Diagnostics.Process]$proc, [int]$round)
     Write-Host ("  点【还原】回到窗口化尺寸 {0}×{1}（工作区 {2}×{3}）" -f $rw, $rh, ($work.Right - $work.Left), ($work.Bottom - $work.Top))
 
     # ⑤ 再点【最大化】必须能回到最大化（按钮是双向的，不是一次性）。
-    [SmokeWin32]::SendMessage($h, 0x0112, [IntPtr]0xF030, [IntPtr]::Zero) | Out-Null  # SC_MAXIMIZE
-    Start-Sleep -Milliseconds 700
-    if (-not [SmokeWin32]::IsZoomed($h)) {
+    # 【V2.18.51 加固】同 ④：轮询 + 最多重发 3 次，消除忙期吞消息的偶发假红。
+    $maxed = $false
+    for ($try = 1; $try -le 3; $try++) {
+        [SmokeWin32]::SendMessage($h, 0x0112, [IntPtr]0xF030, [IntPtr]::Zero) | Out-Null  # SC_MAXIMIZE
+        $deadline = (Get-Date).AddMilliseconds(1500)
+        while ((Get-Date) -lt $deadline) {
+            Start-Sleep -Milliseconds 100
+            if ([SmokeWin32]::IsZoomed($h)) { $maxed = $true; break }
+        }
+        if ($maxed) { break }
+    }
+    if (-not $maxed) {
         Write-Host ("[SMOKE-FAIL] 第 {0} 轮还原后再点【最大化】失败" -f $round)
         return $false
     }

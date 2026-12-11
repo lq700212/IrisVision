@@ -1459,7 +1459,7 @@ namespace IrisVision.Views
 
         /// <summary>写产品型号（V2.14.13，写 40007=型号序号 + 40008~40012=型号 ASCII）：把 txtModel
         /// 内容（≤10 字符）写入型号区供 PLC 主站读取；序号按 plc.modelIndexes 映射自动带出（默认
-        /// Z121=1、U171=2，型号没配序号写 0）。</summary>
+        /// Z121-A/B/C=1、U171-A=2，型号没配序号写 0）。</summary>
         private void BtnWriteModel_Click(object sender, EventArgs e)
         {
             if (!EnsurePlc()) return;

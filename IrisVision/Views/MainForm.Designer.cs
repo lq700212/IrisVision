@@ -26,7 +26,7 @@ namespace IrisVision.Views
     /// 说明：
     ///   - 标题栏面板 pnlTitleBar：Dock=Top，FixedHeight=48；内部字段用绝对坐标，
     ///     运行时由 MainForm.InitTitleBarRuntime/RelayoutTitleBar 按"显示开关"紧凑重排。
-    ///   - 产品型号（cmbModel，V2.8 可选下拉）：候选恒预置 U171/Z121（配置候选去重合并），
+    ///   - 产品型号（cmbModel，V2.8 可选下拉）：候选恒预置 U171-A/Z121-A/Z121-B/Z121-C（配置候选去重合并），
     ///     操作员在标题栏直接下拉切换当前生产型号，切换即生效（重建协调器按新型号查相机映射表 +
     ///     写盘持久化），与系统配置窗体 PLC 区"产品型号"是同一个值。
     ///   - lblProductPrefix 的文案与各信息字段的 Visible 由 Display 配置控制（运行时设置）。
@@ -335,7 +335,8 @@ namespace IrisVision.Views
             // 
             // 产品型号下拉（V2.8）：操作员在标题栏直接选当前生产型号，切换即生效（重建协调器
             // 按新型号查相机映射表切程序 + 写盘持久化）。候选初始在 InitModelCombo 运行时填充，
-            // 恒预置 U171/Z121（与配置 ProductModels 去重合并），
+            // 来源 = 配置 ProductModels（唯一权威是"产品型号配置…"弹窗维护的映射表；
+            // V2.18.49 起不再恒并入预置型号，删除的型号不会残留），
             // DropDownList 只能从清单选。
             // 运行坐标由 RelayoutTitleBar 按标题栏整行重排，这里只是设计器初始参照。
             this.cmbModel.DropDownStyle = System.Windows.Forms.ComboBoxStyle.DropDownList;

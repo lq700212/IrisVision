@@ -15,7 +15,7 @@ namespace IrisVision.Views
     ///   │  ┌─────────┬───────┬──────────────────────┐  │
     ///   │  │ 选中(□) │ 序号  │ 型号名称（全居中）     │  │
     ///   │  ├─────────┼───────┼──────────────────────┤  │
-    ///   │  │  ☑/□    │   2   │   U171                │  │
+    ///   │  │  ☑/□    │   2   │   U171-A              │  │
     ///   │  └─────────┴───────┴──────────────────────┘  │
     ///   │                                              │
     ///   │ [btnCancel 取 消]          [btnOk 确 定]    │
@@ -149,8 +149,8 @@ namespace IrisVision.Views
             this.colIndex.MinimumWidth = 56;
             // 
             // colModel
-            // 型号名称列：与 AppConfig.ProductModel/ProductModels 对应（如 "Z121"）。
-            // 占比最大（型号名最长，如 "Z121"/"U171"，还可能填自定义名称）。
+            // 型号名称列：与 AppConfig.ProductModel/ProductModels 对应（如 "Z121-A"）。
+            // 占比最大（型号名最长，如 "Z121-A"/"U171-A"，还可能填自定义名称）。
             // 
             this.colModel.HeaderText = "型号名称";
             this.colModel.Name = "colModel";

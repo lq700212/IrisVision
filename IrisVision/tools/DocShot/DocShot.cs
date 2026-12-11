@@ -212,12 +212,12 @@ public static class DocShot
         // 件级：时间 / SN / 型号 / 上相机 / 下相机 / 总结果 / 点位数 / OK / NG / 耗时(ms)
         var pieces = new[]
         {
-            new object[] { "2026-12-01 08:12:03", "U171-20261201-0001", "U171", "OK", "OK", "OK", 21, 21, 0, 18432 },
-            new object[] { "2026-12-01 08:13:27", "U171-20261201-0002", "U171", "OK", "OK", "OK", 21, 21, 0, 17905 },
-            new object[] { "2026-12-01 08:14:51", "U171-20261201-0003", "U171", "NG", "OK", "NG", 21, 20, 1, 19118 },
-            new object[] { "2026-12-01 08:16:02", "U171-20261201-0004", "U171", "OK", "OK", "OK", 21, 21, 0, 18077 },
-            new object[] { "2026-12-01 08:17:35", "U171-20261201-0005", "U171", "OK", "OK", "OK", 21, 21, 0, 18641 },
-            new object[] { "2026-12-01 08:19:08", "Z121-20261201-0006", "Z121", "OK", "NG", "NG", 21, 20, 1, 18352 }
+            new object[] { "2026-12-01 08:12:03", "U171-20261201-0001", "U171-A", "OK", "OK", "OK", 21, 21, 0, 18432 },
+            new object[] { "2026-12-01 08:13:27", "U171-20261201-0002", "U171-A", "OK", "OK", "OK", 21, 21, 0, 17905 },
+            new object[] { "2026-12-01 08:14:51", "U171-20261201-0003", "U171-A", "NG", "OK", "NG", 21, 20, 1, 19118 },
+            new object[] { "2026-12-01 08:16:02", "U171-20261201-0004", "U171-A", "OK", "OK", "OK", 21, 21, 0, 18077 },
+            new object[] { "2026-12-01 08:17:35", "U171-20261201-0005", "U171-A", "OK", "OK", "OK", 21, 21, 0, 18641 },
+            new object[] { "2026-12-01 08:19:08", "Z121-20261201-0006", "Z121-A", "OK", "NG", "NG", 21, 20, 1, 18352 }
         };
         g1.Rows.Clear();
         foreach (var p in pieces)
@@ -343,9 +343,9 @@ public static class DocShot
                 new List<int>(clone.Display.WindowStationMap ?? new List<int>()),
                 clone.Display.Rows, clone.Display.Columns, clone.Cameras,
                 new List<bool>(clone.Display.WindowEnabled ?? new List<bool>()),
-                models, clone.Display.AutoFit, clone.ProductModel ?? "U171",
+                models, clone.Display.AutoFit, clone.ProductModel ?? "U171-A",
                 clone.Display.WindowPointMaps, m => { }), "windowpoint");
-            Shoot(new SettingsForm(clone, clone.ProductModel ?? "U171"), "settings");
+            Shoot(new SettingsForm(clone, clone.ProductModel ?? "U171-A"), "settings");
             Shoot(new DeveloperModeForm(null, new List<KeyenceIV4Camera>(),
                 new List<IScanner>(), new List<ScanConfig>(), null,
                 new List<CameraConfig>(), demoSn, clone, null), "devmode");

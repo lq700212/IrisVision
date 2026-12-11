@@ -31,8 +31,8 @@ namespace IrisVision.Utils
         /// 由首次点保存时写）。文件存在则反序列化后同样走一遍"空段兜底"。
         /// 【V2.12.3 修复窗口塌缩】首次运行无配置文件时此前直接 new AppConfig() 返回，
         /// Cameras 是空列表 → 主界面窗口总数 = 相机点位和 = 0 → 塌成 1 个窗口。
-        /// 现在统一走 ApplyDefaults：补默认两台相机 + 默认型号 U171（非空型号才能按点位
-        /// 表算出对应窗口数，U171 → 上 18 点 + 下 4 点 = 22 个窗口）。
+        /// 现在统一走 ApplyDefaults：补默认两台相机 + 默认型号 U171-A（非空型号才能按点位
+        /// 表算出对应窗口数，U171-A → 上 17 点 + 下 4 点 = 21 个窗口）。
         /// </summary>
         public static Models.AppConfig Load()
         {
@@ -61,7 +61,7 @@ namespace IrisVision.Utils
 
         /// <summary>
         /// 空段兜底 + 数组对齐（加载与保存共用）：
-        ///   - Cameras/ProductModels/Scanners 缺省或为空 → 现场默认值（两台相机、三型号）；
+        ///   - Cameras/ProductModels/Scanners 缺省或为空 → 现场默认值（两台相机、四型号）；
         ///   - Display/Image/Security 为 null → 模型默认实例；
         ///   - WindowStationMap/WindowEnabled 按窗口总数对齐；归档目录补 {相机} 层。
         /// 反序列化时 Newtonsoft 对"属性已有实例的集合"是复用并 Add 而非整值替换，
@@ -74,6 +74,14 @@ namespace IrisVision.Utils
             // 初始化器已改为空列表（避免 Newtonsoft 反序列化时向已存在实例 Add 而叠成 4 台），
             // json 没写相机时必须在此补上默认两台现场相机。
             if (cfg.Cameras == null || cfg.Cameras.Count == 0) cfg.Cameras = Models.CameraConfig.DefaultCameras();
+            // V2.18.48：旧型号 "Z121" 拆分为 Z121-A/B/C —— 现场旧配置自动迁移
+            // （相机点位表、型号候选/当前型号、PLC 序号、窗口↔点位映射），见方法注释。
+            // 必须在 ProductModels 兜底与 EnsureModelIndexes 之前执行：否则旧 Z121 条目会被
+            // "反向回流"重新加回候选列表，迁移等于白做。
+            MigrateZ121Split(cfg);
+            // V2.18.48：旧型号 "U171" 更名为 "U171-A"（客户侧现在只有 U171-A 这一款），
+            // 同上必须在 ProductModels 兜底与 EnsureModelIndexes 之前执行。
+            MigrateU171Rename(cfg);
             // V2.13.8：扫码枪空列表也兜底一台现场默认 TCP 扫码枪（此前只兜底 null、空列表时
             // 主界面/测试窗体【完全没有扫码枪】——表现为"扫码枪状态未连接/测试页找不到选项"，
             // 即使扫码枪网络可达（Test-NetConnection 通）也不会接入）。与 Cameras 空列表兜底
@@ -91,11 +99,11 @@ namespace IrisVision.Utils
                         TriggerCommand = "LON"
                     }
                 };
-            // 产品型号候选列表（V2.8）：null/空时用现场默认型号（U171/Z121），
+            // 产品型号候选列表（V2.8）：null/空时用现场默认型号（U171-A/Z121-A/B/C），
             // 保证设置窗体"产品型号"下拉与"窗口/点位配置"的型号下拉有候选可点。
             if (cfg.ProductModels == null || cfg.ProductModels.Count == 0)
                 cfg.ProductModels = Models.AppConfig.DefaultProductModels();
-            // V2.14.13：型号→PLC 序号映射兜底（默认 Z121=1、U171=2），
+            // V2.14.13：型号→PLC 序号映射兜底（默认 Z121-A/B/C=1、U171-A=2），
             // 保证 40007 型号序号寄存器有值可写；同时把候选型号/当前型号里"没配序号"的补一份
             // 默认映射（避免新增型号后 40007 恒写 0 现场排查困难）。补的序号从当前最大序号+1 递增。
             if (cfg.Plc.ModelIndexes == null || cfg.Plc.ModelIndexes.Count == 0)
@@ -197,24 +205,348 @@ namespace IrisVision.Utils
         }
 
         /// <summary>
-        /// V2.14.13：把"型号→PLC 序号"映射表补齐到覆盖所有候选型号与当前型号。
+        /// 【V2.18.48】旧产品型号 "Z121" 拆分为 "Z121-A / Z121-B / Z121-C" 的配置自动迁移。
+        ///
+        /// 【为什么需要】旧版本三个产品共用一张 "Z121" 的"点位→相机程序号"表；换型方案后
+        /// 上相机在点位 7/8 上三个型号不同（A=19/20、B=30/30、C=31/20），必须按型号分表。
+        /// 现场机器上已有的 Config\appconfig.json 保存的是旧表（DefaultCameras 只影响
+        /// "无配置文件/缺 cameras 段"），不迁移就会出现"升级后选不到新品牌/仍按旧程序拍"。
+        ///
+        /// 【迁移哪些东西】（全部就地改；迁移完不再含 Z121，第二次调用直接返回，幂等）
+        ///   ① 每台相机的 ModelStationPrograms：删掉 Z121 表，按默认相机中同 ID/同名/同序
+        ///      相机的预置表补 Z121-A/B/C 三张（已有同名表不覆盖，保留现场手工调整）；
+        ///   ② ProductModels 候选列表：原位置把 Z121 换成 Z121-A/B/C（保持下拉顺序）；
+        ///   ③ 当前型号 ProductModel：Z121 → Z121-A（A 是基准分支，与旧表点位完全一致）；
+        ///   ④ Plc.ModelIndexes：Z121 条目改名为 Z121-A 并沿用原序号，再补 B/C 同序号
+        ///      （客户已确认 PLC 不区分三者，三者共用旧 Z121 的序号，PLC 梯形图零改动）；
+        ///   ⑤ Display.WindowPointMaps：把旧 Z121 的窗口↔点位映射（含 ExtraWindows）
+        ///      深拷贝给 A/B/C —— 三个型号点位号完全相同（1~18 + 1~3），现场手工拖拽过的
+        ///      布局、额外窗口必须原样保留，不能重置成默认铺排。
+        ///
+        /// 【为什么用深拷贝】WindowPointItem 是可变引用类型；若三个型号共享同一批对象，
+        /// 编辑 A 的窗口点位会连带改掉 B/C（WindowPointForm 编辑副本的同一红线）。
+        /// </summary>
+        private static void MigrateZ121Split(Models.AppConfig cfg)
+        {
+            const string LegacyModel = "Z121";
+            string[] splitModels = { "Z121-A", "Z121-B", "Z121-C" };
+            bool migrated = false;
+
+            // ① 相机"点位→程序号"表
+            var defaultCameras = Models.CameraConfig.DefaultCameras();
+            if (cfg.Cameras != null)
+            {
+                for (int i = 0; i < cfg.Cameras.Count; i++)
+                {
+                    var cam = cfg.Cameras[i];
+                    var table = cam?.ModelStationPrograms;
+                    if (table == null) continue;
+                    int legacyAt = table.FindIndex(x => x != null
+                        && string.Equals((x.ModelName ?? "").Trim(), LegacyModel, StringComparison.OrdinalIgnoreCase));
+                    if (legacyAt < 0) continue;
+
+                    table.RemoveAt(legacyAt);
+                    var donor = FindDefaultCamera(defaultCameras, cam, i);
+                    int insertAt = legacyAt;
+                    foreach (var name in splitModels)
+                    {
+                        // 现场若已手工加了同名表，保留现场版本，不覆盖
+                        if (table.Any(x => x != null && string.Equals((x.ModelName ?? "").Trim(), name,
+                                StringComparison.OrdinalIgnoreCase)))
+                            continue;
+                        if (donor == null) continue;
+                        table.Insert(insertAt++, new Models.ModelStationPrograms
+                        {
+                            ModelName = name,
+                            Programs = CloneStationPrograms(donor.ProgramsFor(name))
+                        });
+                    }
+                    migrated = true;
+                }
+            }
+
+            // ② 型号候选列表（原位置替换，保持下拉顺序不变）
+            var models = cfg.ProductModels;
+            if (models != null)
+            {
+                int at = models.FindIndex(m => string.Equals((m ?? "").Trim(), LegacyModel,
+                    StringComparison.OrdinalIgnoreCase));
+                if (at >= 0)
+                {
+                    models.RemoveAt(at);
+                    int insertAt = at;
+                    foreach (var name in splitModels)
+                    {
+                        if (models.Any(m => string.Equals((m ?? "").Trim(), name, StringComparison.OrdinalIgnoreCase)))
+                            continue;
+                        models.Insert(insertAt++, name);
+                    }
+                    migrated = true;
+                }
+            }
+
+            // ③ 当前型号
+            if (string.Equals((cfg.ProductModel ?? "").Trim(), LegacyModel, StringComparison.OrdinalIgnoreCase))
+            {
+                cfg.ProductModel = "Z121-A";
+                migrated = true;
+            }
+
+            // ④ PLC 型号序号（空安全：json 手改成 plc: null 时不能在这里崩）
+            var indexes = cfg.Plc?.ModelIndexes;
+            if (indexes != null)
+            {
+                int at = indexes.FindIndex(x => x != null && string.Equals((x.ModelName ?? "").Trim(),
+                    LegacyModel, StringComparison.OrdinalIgnoreCase));
+                if (at >= 0)
+                {
+                    int legacyIndexNo = indexes[at].ModelIndex;
+                    indexes.RemoveAt(at);
+                    int insertAt = at;
+                    foreach (var name in splitModels)
+                    {
+                        if (indexes.Any(x => x != null && string.Equals((x.ModelName ?? "").Trim(), name,
+                                StringComparison.OrdinalIgnoreCase)))
+                            continue;
+                        indexes.Insert(insertAt++, new Models.ModelIndexItem
+                        {
+                            ModelName = name,
+                            ModelIndex = legacyIndexNo
+                        });
+                    }
+                    migrated = true;
+                }
+            }
+
+            // ⑤ 窗口↔点位映射（按型号分表，深拷贝防 Z121-A/B/C 三个分支型号共享引用）
+            var maps = cfg.Display?.WindowPointMaps;
+            if (maps != null)
+            {
+                int at = maps.FindIndex(x => x != null && string.Equals((x.ModelName ?? "").Trim(),
+                    LegacyModel, StringComparison.OrdinalIgnoreCase));
+                if (at >= 0)
+                {
+                    var legacy = maps[at];
+                    maps.RemoveAt(at);
+                    int insertAt = at;
+                    foreach (var name in splitModels)
+                    {
+                        if (maps.Any(x => x != null && string.Equals((x.ModelName ?? "").Trim(), name,
+                                StringComparison.OrdinalIgnoreCase)))
+                            continue;
+                        maps.Insert(insertAt++, CloneWindowPointMap(legacy, name));
+                    }
+                    migrated = true;
+                }
+            }
+
+            if (migrated)
+                LogHelper.Info("配置迁移（V2.18.48）：旧型号 Z121 已拆分为 Z121-A/B/C，"
+                    + "相机点位表/型号候选/PLC 序号/窗口点位映射均已自动迁移（旧 Z121 映射已删除）。");
+        }
+
+        /// <summary>
+        /// 【V2.18.48】旧产品型号 "U171" 更名为 "U171-A" 的配置自动迁移。
+        ///
+        /// 【为什么需要】客户侧现在只有 U171-A 这一款，而旧版本配置里保存的是 "U171"。
+        /// 型号名必须和默认相机预置表（DefaultCameras 里的 "U171-A"）对上，否则切型号时
+        /// 查不到点位表 → 回退相机默认表（可能为空）→ 窗口数塌缩、触发时不切程序。
+        ///
+        /// 【迁移哪些东西】（全部就地改；迁移完不再含 U171，第二次调用直接跳过，幂等）
+        ///   ① 每台相机的 ModelStationPrograms：删掉 U171 表，按默认相机中同 ID/同名/同序
+        ///      相机的预置表补 U171-A（含客户最新定稿：上相机点位 5/6 由 P002 改 P004）；
+        ///   ② ProductModels 候选列表：原位置把 U171 换成 U171-A（保持下拉顺序）；
+        ///   ③ 当前型号 ProductModel：U171 → U171-A；
+        ///   ④ Plc.ModelIndexes：U171 条目改名 U171-A，序号沿用（默认 2 不变）；
+        ///   ⑤ Display.WindowPointMaps：U171 表改名 U171-A —— 点位集合未变（上 1~17 + 下 1~4），
+        ///      只需改名即可保留现场手工拖拽过的窗口布局。
+        /// </summary>
+        private static void MigrateU171Rename(Models.AppConfig cfg)
+        {
+            const string LegacyModel = "U171";
+            const string NewModel = "U171-A";
+            bool migrated = false;
+
+            // ① 相机"点位→程序号"表（用默认相机的新表替换，点位 5/6 的修正随之生效）
+            var defaultCameras = Models.CameraConfig.DefaultCameras();
+            if (cfg.Cameras != null)
+            {
+                for (int i = 0; i < cfg.Cameras.Count; i++)
+                {
+                    var cam = cfg.Cameras[i];
+                    var table = cam?.ModelStationPrograms;
+                    if (table == null) continue;
+                    int legacyAt = table.FindIndex(x => x != null
+                        && string.Equals((x.ModelName ?? "").Trim(), LegacyModel, StringComparison.OrdinalIgnoreCase));
+                    if (legacyAt < 0) continue;
+
+                    table.RemoveAt(legacyAt);
+                    // 现场若已手工加了 U171-A 表，保留现场版本，不覆盖
+                    if (!table.Any(x => x != null && string.Equals((x.ModelName ?? "").Trim(), NewModel,
+                            StringComparison.OrdinalIgnoreCase)))
+                    {
+                        var donor = FindDefaultCamera(defaultCameras, cam, i);
+                        if (donor != null)
+                            table.Insert(legacyAt, new Models.ModelStationPrograms
+                            {
+                                ModelName = NewModel,
+                                Programs = CloneStationPrograms(donor.ProgramsFor(NewModel))
+                            });
+                    }
+                    migrated = true;
+                }
+            }
+
+            // ② 型号候选列表（原位置替换，保持下拉顺序不变）
+            var models = cfg.ProductModels;
+            if (models != null)
+            {
+                int at = models.FindIndex(m => string.Equals((m ?? "").Trim(), LegacyModel,
+                    StringComparison.OrdinalIgnoreCase));
+                if (at >= 0)
+                {
+                    bool exists = models.Any(m => string.Equals((m ?? "").Trim(), NewModel,
+                        StringComparison.OrdinalIgnoreCase));
+                    if (exists) models.RemoveAt(at);
+                    else models[at] = NewModel;
+                    migrated = true;
+                }
+            }
+
+            // ③ 当前型号
+            if (string.Equals((cfg.ProductModel ?? "").Trim(), LegacyModel, StringComparison.OrdinalIgnoreCase))
+            {
+                cfg.ProductModel = NewModel;
+                migrated = true;
+            }
+
+            // ④ PLC 型号序号（空安全：json 手改成 plc: null 时不能在这里崩）
+            var indexes = cfg.Plc?.ModelIndexes;
+            if (indexes != null)
+            {
+                int at = indexes.FindIndex(x => x != null && string.Equals((x.ModelName ?? "").Trim(),
+                    LegacyModel, StringComparison.OrdinalIgnoreCase));
+                if (at >= 0)
+                {
+                    bool exists = indexes.Any(x => x != null && string.Equals((x.ModelName ?? "").Trim(),
+                        NewModel, StringComparison.OrdinalIgnoreCase));
+                    if (exists) indexes.RemoveAt(at);
+                    else indexes[at].ModelName = NewModel;
+                    migrated = true;
+                }
+            }
+
+            // ⑤ 窗口↔点位映射（点位集合未变，直接改名保留现场布局）
+            var maps = cfg.Display?.WindowPointMaps;
+            if (maps != null)
+            {
+                int at = maps.FindIndex(x => x != null && string.Equals((x.ModelName ?? "").Trim(),
+                    LegacyModel, StringComparison.OrdinalIgnoreCase));
+                if (at >= 0)
+                {
+                    bool exists = maps.Any(x => x != null && string.Equals((x.ModelName ?? "").Trim(),
+                        NewModel, StringComparison.OrdinalIgnoreCase));
+                    if (exists) maps.RemoveAt(at);
+                    else maps[at].ModelName = NewModel;
+                    migrated = true;
+                }
+            }
+
+            if (migrated)
+                LogHelper.Info("配置迁移（V2.18.48）：旧型号 U171 已更名为 U171-A，"
+                    + "相机点位表/型号候选/当前型号/PLC 序号/窗口点位映射均已自动迁移（旧 U171 映射已删除）。");
+        }
+
+        /// <summary>
+        /// 迁移辅助：在默认相机列表里找"与现场相机对应"的那台（用于取 Z121-A/B/C 的预置表）。
+        /// 匹配优先级：CameraId 相同 &gt; 名称相同 &gt; 列表下标相同。找不到返回 null
+        /// （该相机不补新表，只删旧 Z121 表——它本来就没有对应的默认映射）。
+        /// </summary>
+        private static Models.CameraConfig FindDefaultCamera(
+            List<Models.CameraConfig> defaults, Models.CameraConfig cam, int index)
+        {
+            if (defaults == null || defaults.Count == 0 || cam == null) return null;
+            if (cam.CameraId > 0)
+            {
+                foreach (var d in defaults)
+                    if (d != null && d.CameraId == cam.CameraId) return d;
+            }
+            if (!string.IsNullOrWhiteSpace(cam.Name))
+            {
+                foreach (var d in defaults)
+                    if (d != null && string.Equals((d.Name ?? "").Trim(), cam.Name.Trim(),
+                            StringComparison.OrdinalIgnoreCase))
+                        return d;
+            }
+            return index >= 0 && index < defaults.Count ? defaults[index] : null;
+        }
+
+        /// <summary>迁移辅助：深拷贝一张"点位→程序号"表（防迁移后的配置与默认实例共享列表/条目）。</summary>
+        private static List<Models.StationProgramItem> CloneStationPrograms(
+            List<Models.StationProgramItem> src)
+        {
+            var dst = new List<Models.StationProgramItem>();
+            if (src == null) return dst;
+            foreach (var it in src)
+                dst.Add(it == null ? null : new Models.StationProgramItem
+                {
+                    StationNo = it.StationNo,
+                    ProgramNo = it.ProgramNo
+                });
+            return dst;
+        }
+
+        /// <summary>迁移辅助：深拷贝"窗口↔点位映射"表并换成新型号名（Points 条目逐条克隆）。</summary>
+        private static Models.ModelWindowPointMap CloneWindowPointMap(
+            Models.ModelWindowPointMap src, string newModelName)
+        {
+            var copy = new Models.ModelWindowPointMap
+            {
+                ModelName = newModelName,
+                ExtraWindows = src.ExtraWindows,
+                Points = new List<Models.WindowPointItem>()
+            };
+            if (src.Points != null)
+                foreach (var p in src.Points)
+                    copy.Points.Add(p == null ? null : new Models.WindowPointItem
+                    {
+                        CameraId = p.CameraId,
+                        StationNo = p.StationNo
+                    });
+            return copy;
+        }
+
+        /// <summary>
+        /// V2.14.13/V2.14.24：把"型号→PLC 序号"映射表与型号候选列表对齐。
+        /// <para>
         /// 背景：PLC 40007 传的是型号序号（不是型号字符串），WriteProductModel 按型号名查
-        /// `PlcConfig.ModelIndexes`；若某型号（尤其用户在"产品型号配置…"弹窗新增的型号）没配序号，
-        /// 40007 会恒写 0、PLC 分不清型号。故加载/保存时自动把候选型号（ProductModels ∪ 当前
-        /// ProductModel）里缺失的补一条默认映射，序号取"当前最大序号 + 1"（保证不冲突）。
-        /// 已配置的映射保持用户值，只补缺失项，不覆盖。
-        /// V2.14.24：反向回流——`ModelIndexes` 是型号集合的【唯一权威入口】（设置页已删"产品型号"
-        /// 下拉，见 SettingsForm），把映射表里用户新增的型号名并回 ProductModels（候选列表），
-        /// 保证新增型号在主界面标题栏型号下拉 / 窗口点位配置的型号下拉里可选可用。双向闭环：
-        /// ProductModels → 补序号映射，ModelIndexes → 补候选集合。
+        /// <c>PlcConfig.ModelIndexes</c>；若某型号（尤其用户在"产品型号配置…"弹窗新增的型号）没配
+        /// 序号，40007 会恒写 0、PLC 分不清型号。故加载/保存时自动把候选型号
+        /// （ProductModels ∪ 当前 ProductModel）里缺失的补一条默认映射，序号取"当前最大序号 + 1"
+        /// （保证不冲突）。已配置的映射保持用户值，只补缺失项、不覆盖。
+        /// </para>
+        /// <para>
+        /// V2.14.24 反向回流：映射表里用户新增的型号名并回 ProductModels（候选列表），
+        /// 保证新增型号在主界面标题栏型号下拉 / 窗口点位配置的型号下拉里可选可用。
+        /// </para>
+        /// <para>
+        /// 【V2.18.49 红线：预置型号不再参与"补号"】旧实现把 <see cref="AppConfig.DefaultProductModels"/>
+        /// 也并入补号集合，导致现场在"产品型号配置…"弹窗里删除的型号（如 daf / Z121-A）**保存后被
+        /// 自动补回**——用户反复删除、回到弹窗又出现，表现为"型号删除不生效"。
+        /// 预置四型号只是"首次启动/空配置"的默认值（见 <see cref="ApplyDefaults"/> 对
+        /// ProductModels 为空时的播种），**不是每次强制保留的保留名单**：
+        /// 用户删除后，ProductModels/ModelIndexes 里就不该再有它，保存/加载都不许复活。
+        /// 因此本方法只补"配置里明确存在"的型号（ProductModels ∪ 当前 ProductModel），
+        /// 绝不回头读 DefaultProductModels。
+        /// </para>
         /// </summary>
         private static void EnsureModelIndexes(Models.AppConfig cfg)
         {
             var map = cfg.Plc?.ModelIndexes ?? (cfg.Plc.ModelIndexes = new List<Models.ModelIndexItem>());
-            // 收集所有候选型号：预置（DefaultProductModels）∪ 配置候选 ∪ 当前型号，去重、忽略空
+            // 收集所有候选型号：配置候选 ∪ 当前型号，去重、忽略空。
+            // 【V2.18.49】不再并入 DefaultProductModels——那是"首次默认"，不是保留名单，
+            // 否则用户在型号配置弹窗删除的型号会被无条件补回（"删不掉"的根因）。
             var allModels = new List<string>();
-            foreach (var m in Models.AppConfig.DefaultProductModels())
-                if (!string.IsNullOrWhiteSpace(m)) allModels.Add(m.Trim());
             foreach (var m in cfg.ProductModels ?? new List<string>())
                 if (!string.IsNullOrWhiteSpace(m) && !allModels.Contains(m.Trim())) allModels.Add(m.Trim());
             if (!string.IsNullOrWhiteSpace(cfg.ProductModel) && !allModels.Contains(cfg.ProductModel.Trim()))
@@ -239,6 +571,54 @@ namespace IrisVision.Utils
                 if (!models.Any(x => string.Equals(x, name, StringComparison.OrdinalIgnoreCase)))
                     models.Add(name);
             }
+        }
+
+        /// <summary>
+        /// 【V2.18.49】型号映射表 → 候选列表同步 + 当前型号有效性修正（纯内存，不改磁盘）。
+        /// <para>
+        /// 【为什么需要】`PlcConfig.ModelIndexes` 是型号集合的**唯一权威入口**（设置页/弹窗只维护它），
+        /// 而 `ProductModels` 是主界面/点位配置型号下拉的候选来源。用户在"产品型号配置…"弹窗里
+        /// 删除型号时，弹窗只改映射表；若不同步候选列表，保存/加载时 <see cref="EnsureModelIndexes"/>
+        /// 会按 `ProductModels` 把该型号补回映射表——现场表现就是"删除型号不生效、回到弹窗又出现"。
+        /// </para>
+        /// <para>
+        /// 【同步规则】映射表非空时，`ProductModels` 直接重建为映射表里的型号名（保持表格顺序、
+        /// 忽略空名、忽略大小写去重）。映射表为空说明配置异常/尚未初始化，此时不动候选列表，
+        /// 交由 <see cref="ApplyDefaults"/> 的空表兜底处理（避免把用户候选清空后无型号可选）。
+        /// </para>
+        /// <para>
+        /// 【当前型号】若传入的当前型号仍存在于映射表，原样返回；已被用户删除则回落为映射表第一个
+        /// 型号——绝不能返回一个已删除/空型号，否则 SettingsForm 保存时又会把它塞回候选列表、
+        /// EnsureModelIndexes 再次补号，删除会再次失效。
+        /// </para>
+        /// </summary>
+        /// <param name="cfg">目标配置（就地修改 ProductModels）。</param>
+        /// <param name="currentModel">调用方当前选中的型号（可为 null/空）。</param>
+        /// <returns>保证有效的当前型号（映射表为空且入参为空时返回原值/空串）。</returns>
+        public static string SyncProductModelsFromIndexes(Models.AppConfig cfg, string currentModel)
+        {
+            if (cfg == null) return currentModel;
+
+            // ① 从映射表提取型号名（保持表格顺序、去空、忽略大小写去重）。
+            var names = new List<string>();
+            foreach (var item in cfg.Plc?.ModelIndexes ?? new List<Models.ModelIndexItem>())
+            {
+                if (item == null || string.IsNullOrWhiteSpace(item.ModelName)) continue;
+                string name = item.ModelName.Trim();
+                if (!names.Any(x => string.Equals(x, name, StringComparison.OrdinalIgnoreCase)))
+                    names.Add(name);
+            }
+
+            // ② 同步候选列表：映射表非空才重建（空表=异常，保留原候选交 ApplyDefaults 兜底）。
+            if (names.Count > 0)
+                cfg.ProductModels = new List<string>(names);
+
+            // ③ 当前型号必须落在候选里：被删除时回落第一个，绝不让它"复活"。
+            string cur = (currentModel ?? "").Trim();
+            if (names.Count > 0
+                && !names.Any(x => string.Equals(x, cur, StringComparison.OrdinalIgnoreCase)))
+                cur = names[0];
+            return cur;
         }
 
         /// <summary>

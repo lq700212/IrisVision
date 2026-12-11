@@ -823,7 +823,7 @@ namespace IrisVision.Views
             this.txtModel.Name = "txtModel";
             this.txtModel.Size = new System.Drawing.Size(170, 25);
             this.txtModel.TabIndex = 16;
-            this.txtModel.Text = "Z1212";
+            this.txtModel.Text = "Z121-A";
             // 
             // btnWriteModel
             // 

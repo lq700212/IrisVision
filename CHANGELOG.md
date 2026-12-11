@@ -1,5 +1,210 @@
 # 版本改动记录
 
+## V2.18.51（2026-12-11）登录框文字垂直居中真正修复（V2.18.50 取错了"自然高度"）
+
+> 用户第二次实拍："还是没有上下居中对齐，你看看账号密码的输入框"。
+> V2.18.50 把文本框缩到"FixedSingle 自然高 25px"并在壳内居中（框与壳上下 10/10），
+> 但**文字在文本框内部仍偏上**：单行 TextBox 文字恒定顶部对齐，文字真实高度是
+> `BorderStyle=None` 的 **18px**，框比字高 7px → 空白全堆在文字下方。
+
+### 改动范围
+
+1. **库 V1.8.6（`KxPillInputConverter`）**
+   - `tb.BorderStyle = BorderStyle.None` 上移到取自然高**之前**，随后
+     `naturalTextHeight = tb.PreferredHeight`（实测 10pt 雅黑 = 18px = `Font.Height`）；
+   - 居中阈值 `+4` → `+8`：None 自然高 18，普通 25px 单行框（25 < 26）继续走旧几何，
+     零回归；
+   - `Kaleidoscope.UI.WinForms.csproj` 版本 1.8.5 → 1.8.6（远程 V1.8.4/V1.8.5 已被
+     KxRoundPath/KxTitleBar 占用，本修复改号 V1.8.6，两轮合并为一个版本）。
+2. **UiProbe ⑭ 组**：新增"文本区高 ≤ 字体高 + 6"断言（1.25 倍缩放后 22 ≤ 24；
+   V2.18.50 口径的 31 会被当场抓出），组头注释同步两轮口径。
+3. **登录窗体布局**：坐标与 V2.18.50 相同，未再调整。
+4. **冒烟脚本加固（`smoke.ps1`）**：主窗体【还原】/【最大化】判定由"发一次
+   `SC_RESTORE`/`SC_MAXIMIZE` + 固定等 700ms"改为**轮询窗口状态 + 最多重发 3 次**
+   （共约 4.5s）——实测第二轮偶发"点还原后仍是最大化"假红（第一轮同链路通过），
+   根因是进程启动忙期/系统动画把系统命令消息吞掉；产品代码无需改动。
+5. **合并库 V1.8.4 带来的"双重平移"修复（`Utils/UiRound.RoundPath`）**：库 V1.8.4 起
+   `KxRoundPath.InnerPath/RoundRectPath` 已按 `rect.X/Y` 平移路径（内部 TranslateTo），
+   而宿主自 V2.18.21 起在 `RoundPath` 返回后又补过一次平移——两处都平移就是**双重偏移**：
+   点位方块、下拉悬停高亮、拖拽幽灵会被画到两倍坐标处。本次删除宿主那次补平移
+   （直接转发库结果），`TranslatePathTo` 注释改为"只给库入口不收矩形的场景用"；
+   `RoundStrokePath(Rectangle,…)` 因库 `StrokePath` 只收宽高、必须继续由宿主补平移。
+   `UiProbe` 新增 ⑮ 组 5 条包围盒断言（非零矩形/胶囊/描边/零偏移/库裸入口）锁死。
+
+### 为什么
+
+- `PreferredHeight` 是"刚好装下文字"的高度，比它高的部分全部堆在文字下方；
+- FixedSingle 的 25px 含边框与内边距，是"控件自然高"、不是"文字高"，两者混用
+  就会让文本区永远多出 7px 空白。
+
+### 验证
+
+- 真实窗体实拍（1.25 倍）：壳 `(141,28,298,42)`、文本框 `(164,38,252,22)`，
+  **上下留白 10/10**；截图目检 "dev" 在胶囊正中；
+- 壳底 → 复选框 19px、复选框 → 按钮顶 17px（视觉均匀）；
+- `irisvision-test run-all` 全绿（构建 + 用例 + UI 交互 + 两轮冒烟）；
+- UiProbe ⑮ 组 5 条圆角路径包围盒断言全 PASS（锁死宿主/库双重平移）。
+
+## V2.18.50（2026-12-11）登录窗体输入框文字垂直居中 + "记住密码"上下间距调匀
+
+> 用户实拍两张登录窗体截图：① 用户名框里 "dev" 贴着上边框（框加高到 34px 后文字没跟着居中）；
+> ② "记住密码"离上方密码框近、离下方【登录】按钮远，看着"间距不对"。
+> 根因是 V2.18.49 "输入框加高"的收尾没做：**WinForms 单行 TextBox 的文字恒定顶部对齐**
+> （实验坐实），把框拉高只会让文字留在上面；复选框是 AutoSize（字体不随 `UiLayout.FitDialog`
+> 缩放），位置要按缩放后的屏上视觉重新算。
+
+### 改动范围
+
+1. **库侧 V1.8.6（第一轮）：文本框在壳内垂直居中（`KxPillInputConverter`）**
+   - `ApplyShell` 不再让 TextBox 撑满壳高，而是只保留**字体自然高度**
+     （`tb.PreferredHeight`）；⚠️ 本轮取值口径有误（在 `BorderStyle=None` **之前**取，
+     FixedSingle 的 10pt 雅黑 = 25px，比真实字高多 7px），已被 V2.18.51 修正为
+     "改 None 之后再取"；位置 `textTop = (壳高 - 文本高) / 2`。
+   - `centerText` 判定：`!Multiline && Dock != Fill && 框高 >= 自然高 + 4`
+     （阈值 V2.18.51 起改 +8）。
+     **多行框必须排除**（开发者模式日志区：`PreferredHeight` 对多行框只返回单行高，
+     按它居中会把日志压成一行）；**`Dock=Fill` 的框也排除**（尺寸由容器决定，改了会被布局
+     改回去，壳再按"被拉高的框"反推就会撑出面板）。
+   - `KxPillShell` 新增三个基准 `BaseTextBoxHeight / BaseHeight / BaseInset`，
+     `SyncShellBounds` 按 `s = 文本高 / 自然高` 反推壳高与内缩——`UiLayout.FitDialog`
+     反复缩放仍幂等、不双重放大（V1.8.1 口径不变）。
+   - 普通单行框（≈25px、未加高）`centerText=false`，几何与旧版逐像素一致（零回归）。
+2. **登录窗体重排（`LoginForm.Designer.cs`）**
+   - 登录面板：用户名 y=22 / 密码 y=68 / **记住密码 y=117** / 按钮行 y=149（登录）、151（修改密码）。
+     屏上（1.25 倍）密码框壳底 → 复选框 19px、复选框 → 按钮顶 17px，差 2px。
+   - 改密码面板：三行 14/60/106（行距 46 = 34 框 + 12 净距）、提示 y=146、按钮行 168/170。
+   - 两面板内容最低点 206 < 面板可视高 232，底部余量充足，不裁切。
+3. **回归锚点改口径（`UiProbe` ⑭ 组）**
+   - 删除"框高 ≥32""壳高 = 框高 + 4"（已被新口径推翻）；
+   - 新增：壳不缩水（≥ 文本区高 + 8）、文字在壳内上下/左右留白差 ≤2px、
+     "记住密码"上下间距差 ≤6px。
+
+### 为什么这么做
+
+- **不能靠内边距让单行 TextBox 文字居中**：文字绘制原点由系统固定，`Padding` /
+  `EM_SETRECT` 对单行框无效（实验坐实）。唯一可靠做法 = "框只占自然高度 + 外壳承担设计高度"。
+- **壳高不能被文本框带着缩**：V2.18.49 的"壳高 = 框高 + 4"依赖框被显式加高；框改回自然高度
+  （25）后壳会跟着缩到 29，视觉上又回到"输入框太矮"的老问题。故壳高固定取宿主设计值
+  （34×scale），文本框在壳内居中。
+
+### 验证
+
+- MSBuild Debug 构建通过（`IrisVision -> bin\Debug\IrisVision.exe`）。
+- `irisvision-test run-all` 全绿（耗时 48.8s）：构建 + TestRunner（1078 条）+ UI 交互
+  （**547** 条，⑭ 组 15 条全 PASS）+ 两轮进程冒烟。
+- 真实窗体实拍（1920×1080、FitDialog 1.25 倍）：文字在壳内上下留白 5/6px、左右 24/24px；
+  密码框壳底 → 复选框 19px、复选框 → 按钮 17px；链接按钮常态边缘全白（无描边/无底色）。
+
+## V2.18.49（2026-12-11）修"产品型号删除不生效"＋登录窗体输入框加高/链接按钮去杂色
+
+> 现场两个反馈：①【产品型号配置…】勾选 Z121-A 点【删除选中】，弹窗里删了、保存后又出现；
+> ② 登录窗体输入框太矮（25px）看着局促，【修改密码】/【返回登录】按钮边缘有一圈发花的灰边。
+
+### 改动范围
+
+1. **型号删除真正生效（`ConfigStore` + `ModelIndexEditForm` + `SettingsForm` + `MainForm`）**
+   - **数据层根因**：`ConfigStore.EnsureModelIndexes` 每次加载/保存都会把
+     `DefaultProductModels()` 四个预置型号**无条件补回**映射表；`SettingsForm.OnSave` 又把
+     `_currentModel` 追加回 `ProductModels`——两层叠加让用户删掉的型号"复活"。
+   - **口径定稿**：**`PlcConfig.ModelIndexes` 是型号集合唯一权威**；`ProductModels` 由映射表
+     同步重建；`DefaultProductModels()` 只作首次启动/空配置默认值，**不是保留名单**。
+   - `EnsureModelIndexes` 移除 `DefaultProductModels()` 补号，只补"配置里明确存在"的型号
+     （`ProductModels` ∪ 当前型号）。
+   - 新增 `ConfigStore.SyncProductModelsFromIndexes(cfg, currentModel)`：映射表 → `ProductModels`
+     重建（保持表格顺序、去空、忽略大小写去重）；当前型号被删时回落映射表第一个；
+     映射表为空时不动候选（交 `ApplyDefaults` 空表兜底）。
+   - `SettingsForm`：型号配置弹窗确定回调与保存前各调一次 Sync；删除"把 `_currentModel`
+     追加进 `ProductModels`"的旧逻辑；WindowPointForm 型号候选不再 `Union` 预置型号。
+   - `MainForm.InitModelCombo`：主界面标题栏型号下拉候选只取 `_config.ProductModels` + 当前型号。
+   - **UI 层**：`ModelIndexEditForm` 删除判据改读 `ReadCellValue`（编辑态优先
+     `EditedFormattedValue`，异常回退 `Value`），新增 `IsCellChecked` 兼容 bool/字符串两种勾选
+     形态；`OnOk` 收集值同用 `ReadCellValue`（禁止各处各写一套）。
+   - **防呆**：弹窗点确定至少保留一个型号——全删会让 `ApplyDefaults` 的空表兜底把预置型号
+     播种回来，又变成"删光后全体复活"。
+
+2. **登录窗体输入框加高（`LoginForm.Designer.cs`）**
+   - 五个输入框（用户名/密码/原密码/新密码/确认密码）`AutoSize=false` + 显式 **34px** 高
+     （单行 TextBox 默认 `AutoSize=true`，设计器写 34 会被字体压回 25）。
+   - 两个面板按加高后的框逐行重排：登录面板 用户名 y=22 / 密码 y=68 / 记住密码 y=108 /
+     按钮行 y≈144；改密码面板 原密码 y=18 / 新密码 y=58 / 确认 y=98 / 提示 y=138 /
+     按钮行 y≈160；标签 y = 输入框顶 + 7~8 保持垂直居中，底部余量 ≥30px 不裁切。
+   - 圆角外壳由 `KxPillInputConverter` 自动跟随（**V2.18.49 当时**为"壳高 = 框高 + 4"；
+     V2.18.50 已推翻：框只占字体自然高度、壳保持设计高、文字在壳内垂直居中）。
+
+3. **链接按钮去杂色（`UiRound` + `LoginForm`）**
+   - **根因**：`UiRound.StyleButtons` 把没有语义标记的 `KxPillButton` 当"次按钮"刷成浅灰胶囊
+     + 1px 灰描边，就是【修改密码】【返回登录】边缘那圈发花色。
+   - `UiRound` 新增 `LinkButtonTag` 语义标记 + `StyleOnePillButton` 链接档：常态底取主题
+     `Surface`（与父面板同色、视觉等同无底；**必须是实色**——`KxPillButton.OnPaintBackground`
+     是空实现，`Color.Transparent` 会露出双缓冲缓冲区的脏色）、`BorderWidth=0`、品牌蓝字、
+     极淡蓝悬停/按下底（浅/深主题各一套）。
+   - 两个按钮 Designer 里 `Tag = UiRound.LinkButtonTag`；`ApplyLanguage` 按文字实测宽度收缩
+     （`KxPillButton` 文字恒**居中**绘制、`TextAlign` 无效，按钮宽 100 时文字会飘在中间）。
+   - 为什么用 Tag 语义标记而不是窗体里手设颜色：`StyleButtons` 在构造末尾/换肤/Shown 都会
+     幂等重刷，手设颜色会被下一次刷新覆盖。
+
+### 验证
+
+- MSBuild Debug 构建通过（`IrisVision -> bin\Debug\IrisVision.exe`）。
+- `irisvision-test run-all` 全绿（构建 + 回归用例 + UI 交互 + 两轮进程冒烟）。
+  - TestRunner：更新 `EnsureModelIndexes` 断言（预置型号不再补回），新增
+    `SyncProductModelsFromIndexes` 四条（候选同步 / 当前型号保留 / 删除当前型号回落 /
+    空表不动候选）。
+  - UiProbe ③：补"编辑态勾选后立刻删除"真实点击路径（反射
+    `DataGridView.OnCellContentClick`，断言 `EditedFormattedValue=True`、`Value=False` 时
+    仍能删除勾选行，并用"勾选非默认选中行"区分"按勾选删"与"按选中行删"）。
+  - UiProbe ⑭（新增）：登录窗体 11 条锚点——五框 `AutoSize=false` / 高 ≥32 / 外壳高 =
+    框高 + 4 / 链接按钮 Tag、`BorderWidth=0`、`Surface` 底、品牌蓝字 / 提示行不压按钮。
+
+## V2.18.48（2026-12-11）客户换型：U171 更名 U171-A、Z121 拆分为 Z121-A/B/C（含旧配置自动迁移）
+
+> 客户下发改型方案：产品侧 **U171 只保留 U171-A 一款**；**Z121 按上相机程序差异拆成
+> Z121-A / Z121-B / Z121-C 三个型号**（下相机三者完全相同）。型号名是"相机点位表 →
+> 程序号"与"窗口↔点位映射"的查表键，改名/拆分必须连默认映射、PLC 型号序号、现场旧配置
+> 一起处理，否则切型号查不到表 → 窗口数塌缩、触发前不切程序（拍出无意义图）。
+
+### 改动范围
+
+1. **型号体系（`AppConfig`）**
+   - `ProductModel` 默认值 `"U171"` → `"U171-A"`；
+   - `DefaultProductModels()` 改为 `U171-A / Z121-A / Z121-B / Z121-C`（旧 `U171`/`Z121` 删除）；
+   - `DefaultModelIndexes()`：Z121-A/B/C **共用旧 Z121 的序号 1**（客户确认 PLC 不区分三者，
+     梯形图零改动）、U171-A 沿用序号 2。
+2. **默认相机点位表（`CameraConfig.DefaultCameras`）**
+   - 上相机 U171-A（17 条）：**点位 5/6 由 P002 改为 P004**（客户最新定稿），其余 15 条与旧
+     U171 表逐项一致（点1→P000、点2→P001、点3/4→P002、点7→P003、点8→P005、点9→P006、
+     点10→P008、点11→P009、点12/13/15/16→P010、点14→P011、点17→P012）；
+   - 上相机 Z121-A/B/C（各 18 条）：A=旧 Z121 原表（点7→P019、点8→P020）；
+     B 仅点7/8 改为 P030/P030；C 仅点7/8 改为 P031/P020；其余 16 条三者相同；
+   - 下相机 U171-A 保持 1~4→P000~P003；Z121-A/B/C 均为 1~3→P005~P007（三者相同）。
+3. **现场旧配置自动迁移（`ConfigStore.ApplyDefaults`，加载/保存共用，幂等）**
+   - `MigrateZ121Split`：删除相机旧 `Z121` 表并按默认相机补 A/B/C 三张；
+     型号候选原位置替换、当前型号 `Z121→Z121-A`、PLC 序号改名并补 B/C 同号；
+     `WindowPointMaps` 旧 Z121 表（含 `ExtraWindows` 与手工拖拽布局）**深拷贝**给 A/B/C
+     （三个型号不共享 `WindowPointItem` 引用，编辑一个不会连带改另外两个）。
+   - `MigrateU171Rename`：删除相机旧 `U171` 表并按默认相机补 `U171-A`（自动带入点位 5/6
+     新程序号）；型号候选/当前型号/PLC 序号原位改名；`WindowPointMaps` **直接改名**保留现场
+     窗口布局（点位集合未变）。
+   - 两个迁移均排在 `ProductModels` 兜底与 `EnsureModelIndexes` **之前**（否则旧名会被兜底
+     逻辑"反向回流"回候选列表）；现场已手工建同名新表时保留现场版本；自定义型号（如 `daf`）
+     的候选/序号不动。
+4. **注释/界面文案**：主窗体/设置页/开发者模式/型号配置弹窗中旧型号示例统一为
+   `U171-A`/`Z121-A`（含 S7 测试页默认型号框 `Z121-A`），DocShot 培训配图模拟数据同步。
+5. **文档同步**：`README.md`、`docs/IrisVision.md`（含第八部分版本记录）、`AGENTS.md` 同步
+   新型号体系；操作员手册、客户技术手册、上位机 PLC 通信接口定义文档中的型号表述
+   （候选列表、窗口总数、`40007` 序号示例与 ASCII 编码示例）一并更新，两份手册 PDF 重新生成。
+
+### 验证
+
+- MSBuild Debug 构建通过（`IrisVision -> bin\Debug\IrisVision.exe`）。
+- `irisvision-test run-all` 全绿：构建 + 回归用例 + UI 交互探针 + 两轮进程冒烟。
+  - TestRunner ③ 补"默认候选=四型号 / 序号 Z121-A/B/C=1、U171-A=2"断言；
+    ⑥ 补 U171-A 点位 5/6→P004 锚点；⑱ 新增旧配置迁移用例（Z121 拆三型号保留额外窗口
+    与手工布局、A/B/C 深拷贝不共享引用、U171 改名带入新程序号、`daf` 不受影响、二次迁移幂等）。
+  - UiProbe 型号下拉/程序号/增加窗口等用例按新型号名同步。
+- 开发机 `bin\Debug\Config\appconfig.json`（旧 `U171`/`Z121` + 自定义 `daf`）启动后
+  自动迁移：候选项为新四型号、`daf` 序号与点位不动、旧型号表/映射无残留。
+
 ## V2.18.47（2026-12-06）产品型号配置表格列宽铺满（修"列表没有充满整个区域"）
 
 > 用户实拍"产品型号配置"弹窗：表格三列只占表宽的左 80%，右侧留出一条白带，

@@ -95,7 +95,9 @@ internal static class UiProbe
         TestPillButtonFontOwnership();
         TestDropdownMenu();
         TestScreenFit();
+        TestLoginFormLayout();
         TestNumericUpDownShellAndDevModeGrid();
+        TestRoundPathDoubleShift();
     }
 
     // ─────────── ⑪ 屏幕适配：真实弹窗 × 四档工作区（V2.18.42）───────────
@@ -135,7 +137,7 @@ internal static class UiProbe
         var cfg = new AppConfig();
 
         // 设计尺寸 = Designer.cs ClientSize + 32（MakeFormRound 补的自绘标题栏）
-        CheckOneFit("系统配置", new Size(960, 732), () => new SettingsForm(cfg, "U171"), areas, names);
+        CheckOneFit("系统配置", new Size(960, 732), () => new SettingsForm(cfg, "U171-A"), areas, names);
         CheckOneFit("开发者模式", new Size(840, 1032),
             () => new DeveloperModeForm(null, null, null, null, null, null, "", new AppConfig(), null), areas, names);
         CheckOneFit("S7 中转配置", new Size(760, 574), () => new S7RelayConfigForm(new S7RelayConfig()), areas, names);
@@ -145,6 +147,163 @@ internal static class UiProbe
         CheckOneFit("账号登录", new Size(380, 288), () => new LoginForm(cfg), areas, names);
         CheckOneFit("人工补录", new Size(400, 208), () => new SerialInputForm(null), areas, names);
         CheckOneFit("软件授权", new Size(400, 352), () => new ActivationForm(), areas, names);
+    }
+
+    // ─────────── ⑭ 登录窗体：输入框文字居中 + 行间距 + 链接按钮无胶囊底（V2.18.50）───────────
+    /// <summary>
+    /// 登录窗体现场反馈的回归锚点（V2.18.49 起，V2.18.50 改口径）：
+    ///
+    /// **① 输入框文字偏上（V2.18.50 首修 → V2.18.51 二修，用户两次实拍）**：
+    /// WinForms 单行 `TextBox` 的文字**恒定顶部对齐**（实测坐实），把框加高到 34 只会让文字
+    /// 留在上面。V2.18.50 把文本框缩到"FixedSingle 自然高 25px"，但文字真实高度是
+    /// `BorderStyle=None` 的 **18px**——框比字高 7px，空白全堆在文字下方，**文字仍然偏上**
+    /// （用户第二次实拍"dev 还是贴着上边"坐实）。V2.18.51 改为**先去掉边框再取
+    /// `PreferredHeight`（18px）**，框高 = 字高，文字填满文本框。探针锁：五个输入框
+    /// `AutoSize=false`、**文本区高 ≤ 字体高+6**、文本区在壳内上下/左右留白差 ≤2px。
+    ///
+    /// **② 行间距不匀（V2.18.50 修复，用户实拍"记住密码上下不对称"）**：
+    /// 密码框壳 → 复选框、复选框 → 按钮行两段净距必须接近（设计值 19/17，缩放后
+    /// 实测 25/17 的原始坐标差 ≤6px）。`CheckBox` 是 AutoSize + 固定字体，`Control.Scale`
+    /// 只缩放坐标不缩放字高，所以断言要按缩放后坐标算、留 6px 容差。
+    ///
+    /// **③ 链接按钮边缘杂色（V2.18.49 修复）**：`btnChangePwd`/`btnBack` 是纯文字链接，
+    /// 没有语义标记的 `KxPillButton` 会被当"次按钮"刷成浅灰胶囊底 + 1px 灰描边。
+    /// 修复口径 = `Tag = UiRound.LinkButtonTag` → 底色取主题 `Surface`（视觉等同无底）、
+    /// `BorderWidth=0`、品牌蓝字。
+    ///
+    /// 另锁改密码面板的垂直排布：提示行底边必须在按钮行顶边之上（AutoSize 宽 ~200px 与
+    /// 右下按钮水平重叠，纵向一旦贴边就会压字）。
+    ///
+    /// 【红线】纯内存 `AppConfig` + 真实窗体，不落盘、不连设备；`LoginForm` 构造会
+    /// `UserStore.EnsureSeeded` 播种账号表（幂等，测试机已有则不改）。
+    /// </summary>
+    private static void TestLoginFormLayout()
+    {
+        Console.WriteLine();
+        Console.WriteLine("── ⑭ 登录窗体：文字居中 + 行间距 + 链接按钮（V2.18.51）──");
+
+        try
+        {
+            var cfg = new AppConfig();
+            using (var f = new LoginForm(cfg))
+            {
+                f.StartPosition = FormStartPosition.Manual;
+                f.Location = new Point(-3000, -3000);
+                f.Show();
+                Application.DoEvents();
+
+                var boxes = new[]
+                {
+                    f.Controls.Find("txtUser", true).FirstOrDefault() as TextBox,
+                    f.Controls.Find("txtPwd", true).FirstOrDefault() as TextBox,
+                    f.Controls.Find("txtOldPwd", true).FirstOrDefault() as TextBox,
+                    f.Controls.Find("txtNewPwd", true).FirstOrDefault() as TextBox,
+                    f.Controls.Find("txtNewPwd2", true).FirstOrDefault() as TextBox,
+                };
+                Check("五个输入框全部存在", boxes.All(t => t != null));
+                Check("输入框 AutoSize 已关闭（否则显式高度被字体压回自然高）",
+                    boxes.Where(t => t != null).All(t => !t.AutoSize));
+                // 【V2.18.51 新增】文本框高度必须等于"文字真实高度"（BorderStyle=None 的
+                // PreferredHeight = Font.Height，10pt 雅黑 96DPI = 18px；1.25 倍缩放后 22px）。
+                // V2.18.50 曾误取 FixedSingle 的 25px（缩放后 31px）→ 框比字高 7px、
+                // 文字顶部对齐 → 下方一片空白，看起来仍偏上。Font.Height 不随 Control.Scale
+                // 变化，所以 +6 容差能稳定区分两版口径、又不会因 DPI 差异误报。
+                Check("文本区高≈字体自然高（≤字体高+6，防止框内下方留白把文字顶偏）",
+                    boxes.All(t => t != null && t.Height <= t.Font.Height + 6));
+
+                // 【V2.18.50 口径】单行 TextBox 的文字恒定顶部对齐（实测坐实），所以新做法是
+                // "文本框只占字体自然高度、在壳内垂直居中"，壳保持宿主设计高度（34×scale）。
+                // 断言三件事：① 壳没缩水；② 文字上下留白对称；③ 左右留白对称（壳的自绘圆角区
+                // 必须避开文本框的不透明矩形，见 KxPillInputConverter 的 sideInset）。
+                var shellUser = FindPillShell(boxes[0]);
+                var shellPwd = FindPillShell(boxes[1]);
+                Check("用户名框已套圆角外壳（MakeFormRound 生效）", shellUser != null);
+                Check("密码框已套圆角外壳", shellPwd != null);
+
+                if (shellUser != null && boxes[0] != null && shellPwd != null && boxes[1] != null)
+                {
+                    Check("外壳保持设计高度（不缩水：壳高 ≥ 文本区高 + 8）",
+                        shellUser.Height >= boxes[0].Height + 8
+                        && shellPwd.Height >= boxes[1].Height + 8);
+
+                    int userTopGap = boxes[0].Top - shellUser.Top;
+                    int userBottomGap = shellUser.Bottom - boxes[0].Bottom;
+                    int pwdTopGap = boxes[1].Top - shellPwd.Top;
+                    int pwdBottomGap = shellPwd.Bottom - boxes[1].Bottom;
+                    Check("用户名文字在壳内垂直居中（上下留白差 ≤2px，实测 "
+                          + userTopGap + "/" + userBottomGap + "）",
+                        Math.Abs(userTopGap - userBottomGap) <= 2);
+                    Check("密码文字在壳内垂直居中（上下留白差 ≤2px，实测 "
+                          + pwdTopGap + "/" + pwdBottomGap + "）",
+                        Math.Abs(pwdTopGap - pwdBottomGap) <= 2);
+
+                    Check("用户名文字在壳内水平居中（左右留白差 ≤2px，实测 "
+                          + (boxes[0].Left - shellUser.Left) + "/" + (shellUser.Right - boxes[0].Right) + "）",
+                        Math.Abs((boxes[0].Left - shellUser.Left)
+                                 - (shellUser.Right - boxes[0].Right)) <= 2);
+                }
+
+                var btnChange = f.Controls.Find("btnChangePwd", true).FirstOrDefault() as KxPillButton;
+                var btnBack = f.Controls.Find("btnBack", true).FirstOrDefault() as KxPillButton;
+                Check("两个链接按钮存在且是 KxPillButton", btnChange != null && btnBack != null);
+                Check("链接按钮已打语义标记 Tag=UiRound.LinkButtonTag（换肤后仍能还原链接观感）",
+                    btnChange != null && btnBack != null
+                    && Convert.ToString(btnChange.Tag) == UiRound.LinkButtonTag
+                    && Convert.ToString(btnBack.Tag) == UiRound.LinkButtonTag);
+                Check("链接按钮 BorderWidth=0（无 1px 灰描边 = 现场“边缘杂色”）",
+                    btnChange != null && btnBack != null
+                    && btnChange.BorderWidth == 0 && btnBack.BorderWidth == 0);
+                Check("链接按钮常态底=主题 Surface（不再是次按钮浅灰胶囊底）",
+                    btnChange != null && btnBack != null
+                    && btnChange.Accent.ToArgb() == AppTheme.Surface.ToArgb()
+                    && btnBack.Accent.ToArgb() == AppTheme.Surface.ToArgb());
+                Check("链接按钮文字=品牌蓝",
+                    btnChange != null && btnBack != null
+                    && btnChange.ForeColor.ToArgb() == AppTheme.PrimaryBlue.ToArgb()
+                    && btnBack.ForeColor.ToArgb() == AppTheme.PrimaryBlue.ToArgb());
+
+                // 【V2.18.50】登录面板三段节奏：密码框壳底 → 复选框 → 按钮行顶必须接近。
+                // CheckBox 是 AutoSize + 9.5pt，Control.Scale 只缩放坐标不缩放字高，
+                // 所以屏上两段净距天然会差 2px 左右；6px 容差足够抓"贴着密码框"这类回归。
+                var chk = f.Controls.Find("chkRemember", true).FirstOrDefault() as Control;
+                var btnLogin = f.Controls.Find("btnLogin", true).FirstOrDefault() as Control;
+                if (shellPwd != null && chk != null && btnLogin != null)
+                {
+                    int gapAbove = chk.Top - shellPwd.Bottom;
+                    int gapBelow = btnLogin.Top - chk.Bottom;
+                    Check("记住密码上下间距接近（上 " + gapAbove + " / 下 " + gapBelow
+                          + "，差 ≤6px）", Math.Abs(gapAbove - gapBelow) <= 6);
+                }
+
+                // 排布：提示行与右下【保存修改】水平重叠，纵向必须留净空隙（V2.18.49 重排）。
+                var hint = f.Controls.Find("lblPwdHint", true).FirstOrDefault() as Label;
+                var btnSave = f.Controls.Find("btnSavePwd", true).FirstOrDefault() as Control;
+                Check("改密码提示行底部不压【保存修改】（hint.Bottom ≤ btnSave.Top）",
+                    hint != null && btnSave != null && hint.Bottom <= btnSave.Top);
+            }
+        }
+        catch (Exception ex)
+        {
+            Check("登录窗体布局探针（异常：" + ex.GetType().Name + " " + ex.Message + "）", false);
+        }
+    }
+
+    /// <summary>
+    /// 沿父链找 `KxPillShell` 外壳（V2.18.49）。
+    /// <para>`KxPillInputConverter.ApplyShell` 把外壳插到 TextBox 的父容器里、Z 序紧贴其上，
+    /// 不挂在 TextBox 的 Controls 上，所以只能反向从父容器按"TargetTextBox == 目标"找。</para>
+    /// </summary>
+    private static Control FindPillShell(Control textBox)
+    {
+        if (textBox == null || textBox.Parent == null) return null;
+        foreach (Control c in textBox.Parent.Controls)
+        {
+            if (c == null || c == textBox) continue;
+            PropertyInfo tp = c.GetType().GetProperty("TargetTextBox",
+                BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+            if (tp != null && ReferenceEquals(tp.GetValue(c, null), textBox)) return c;
+        }
+        return null;
     }
 
     /// <summary>
@@ -240,7 +399,7 @@ internal static class UiProbe
         try
         {
             var cfg = new AppConfig();
-            using (var f = new SettingsForm(cfg, "U171"))
+            using (var f = new SettingsForm(cfg, "U171-A"))
             {
                 f.Show();
                 Application.DoEvents();
@@ -322,8 +481,8 @@ internal static class UiProbe
         {
             var models = new List<ModelIndexItem>
             {
-                new ModelIndexItem { ModelName = "Z121", ModelIndex = 1 },
-                new ModelIndexItem { ModelName = "U171", ModelIndex = 2 },
+                new ModelIndexItem { ModelName = "Z121-A", ModelIndex = 1 },
+                new ModelIndexItem { ModelName = "U171-A", ModelIndex = 2 },
             };
             using (var f = new ModelIndexEditForm(models))
             {
@@ -574,7 +733,7 @@ internal static class UiProbe
         Console.WriteLine("── ⑥ 设置窗体：S7 中转入口 + 弹窗预载 + 自绘下拉观感锚点 ──");
 
         var cfg = new AppConfig();
-        using (var f = new SettingsForm(cfg, "U171"))
+        using (var f = new SettingsForm(cfg, "U171-A"))
         {
             f.StartPosition = FormStartPosition.Manual;
             f.Location = new Point(-3000, -3000);
@@ -708,13 +867,13 @@ internal static class UiProbe
                 CameraId = 1, Name = "上相机", IpAddress = "19.87.6.213",
                 ModelStationPrograms = new List<ModelStationPrograms>
                 {
-                    new ModelStationPrograms { ModelName = "U171", Programs = new List<StationProgramItem>
+                    new ModelStationPrograms { ModelName = "U171-A", Programs = new List<StationProgramItem>
                     {
                         new StationProgramItem { StationNo = 1, ProgramNo = 0 },    // P0 是合法程序，必须与"未配"区分
                         new StationProgramItem { StationNo = 2, ProgramNo = 7 },
                         // 点位 3 故意不配 → 界面应显示"未配"
                     } },
-                    new ModelStationPrograms { ModelName = "Z121", Programs = new List<StationProgramItem>
+                    new ModelStationPrograms { ModelName = "Z121-A", Programs = new List<StationProgramItem>
                     {
                         new StationProgramItem { StationNo = 1, ProgramNo = 3 },
                         new StationProgramItem { StationNo = 2, ProgramNo = -1 },   // 显式"不切换"
@@ -726,7 +885,7 @@ internal static class UiProbe
                 CameraId = 2, Name = "下相机", IpAddress = "19.87.6.212",
                 ModelStationPrograms = new List<ModelStationPrograms>
                 {
-                    new ModelStationPrograms { ModelName = "U171", Programs = new List<StationProgramItem>
+                    new ModelStationPrograms { ModelName = "U171-A", Programs = new List<StationProgramItem>
                     {
                         new StationProgramItem { StationNo = 1, ProgramNo = 2 },
                         // 老配置残留的异常值：程序号 200 越界（>127）
@@ -739,7 +898,7 @@ internal static class UiProbe
         var form = new WindowPointForm(
             new List<int> { 1, 2, 3, 4 }, 2, 2, cams,
             new List<bool> { true, true, true, true },
-            new List<string> { "U171", "Z121" }, false, "U171", new List<ModelWindowPointMap>());
+            new List<string> { "U171-A", "Z121-A" }, false, "U171-A", new List<ModelWindowPointMap>());
         // 放到屏幕外：探针要真实 Show（格子控件必须有句柄才能绘制/登记命中区），但不打断用户
         form.StartPosition = FormStartPosition.Manual;
         form.Location = new Point(-3000, -3000);
@@ -799,7 +958,7 @@ internal static class UiProbe
                 && new Rectangle(Point.Empty, c00.Size).Contains(c00.ProgramBadgeBounds));
 
             // ── ④ 未配置点位：显示"未配"而不是 P0（否则现场会误切到 P000）──
-            // 把窗3 点位改成"上相机·点位3"（该点位在 U171 表里没配）
+            // 把窗3 点位改成"上相机·点位3"（该点位在 U171-A 表里没配）
             var map = (List<WindowPointItem>)Call(form, "_windowEditMap");
             map[2] = new WindowPointItem { CameraId = 1, StationNo = 3 };
             Call(form, "RefreshCells");
@@ -893,7 +1052,7 @@ internal static class UiProbe
             Call(form, "SetProgramNo", 1, 2, -1);
             var edits = (List<Dictionary<string, List<StationProgramItem>>>)GetField(form, "_programEdits");
             Check("V2.18.36 不切换 = 保留点位行（ProgramNo=-1，不再删行）",
-                edits[0]["U171"].Any(x => x.StationNo == 2 && x.ProgramNo == -1));
+                edits[0]["U171-A"].Any(x => x.StationNo == 2 && x.ProgramNo == -1));
             Call(form, "SetProgramNo", 1, 2, 7);   // 还原成初始值，下面验写回
 
             // ── ⑦ 点确定：写回 CameraConfig.ModelStationPrograms（同实例引用）──
@@ -902,8 +1061,8 @@ internal static class UiProbe
             var saved = new StringBuilder();
             foreach (var p in cams[0].ModelStationPrograms[0].Programs)
                 saved.Append("[").Append(p.StationNo).Append("→").Append(p.ProgramNo).Append("]");
-            Console.WriteLine("    写回上相机U171表: " + saved);
-            Eq("点确定写回 U171 表（点位1→0 / 2→7）", "[1→0][2→7]", saved.ToString());
+            Console.WriteLine("    写回上相机U171-A表: " + saved);
+            Eq("点确定写回 U171-A 表（点位1→0 / 2→7）", "[1→0][2→7]", saved.ToString());
 
             // ── ⑦-b V2.18.32【增加窗口】+ ExtraWindows 写回（用户需求）──
             // 按钮/数量框必须真实存在；点一次给当前型号追加 N 个空窗口（Points 尾部 null），
@@ -926,7 +1085,7 @@ internal static class UiProbe
             typeof(WindowPointForm).GetMethod("OnOk", BindingFlags.NonPublic | BindingFlags.Instance)
                 .Invoke(form, null);
             var mapsTarget = (List<ModelWindowPointMap>)GetField(form, "_windowPointMapsTarget");
-            var u171map = mapsTarget.First(x => string.Equals(x.ModelName, "U171", StringComparison.OrdinalIgnoreCase));
+            var u171map = mapsTarget.First(x => string.Equals(x.ModelName, "U171-A", StringComparison.OrdinalIgnoreCase));
             Eq("V2.18.32 ExtraWindows 写回 2", 2, u171map.ExtraWindows);
             Eq("V2.18.32 Points 长度同步", winAfter, u171map.Points.Count);
 
@@ -941,7 +1100,7 @@ internal static class UiProbe
             using (var geoForm = new WindowPointForm(
                 new List<int> { 1, 2, 3, 4 }, 1, 1, cams,
                 new List<bool> { true, true, true, true },
-                new List<string> { "U171", "Z121" }, true, "U171", new List<ModelWindowPointMap>()))
+                new List<string> { "U171-A", "Z121-A" }, true, "U171-A", new List<ModelWindowPointMap>()))
             {
                 geoForm.StartPosition = FormStartPosition.Manual;
                 geoForm.Location = new Point(-3000, -3000);
@@ -1043,7 +1202,7 @@ internal static class UiProbe
             };
             using (var mf = new WindowPointForm(
                 new List<int> { 1 }, 1, 1, newModelCams,
-                new List<bool> { true }, new List<string> { "U171", "daf" }, true, "daf",
+                new List<bool> { true }, new List<string> { "U171-A", "daf" }, true, "daf",
                 new List<ModelWindowPointMap>()))
             {
                 mf.StartPosition = FormStartPosition.Manual;
@@ -1105,15 +1264,15 @@ internal static class UiProbe
                 mf.Close();
             }
 
-            // ── ⑧ 型号下拉切 Z121 → 矩阵按 Z121 点位表重建、程序号跟着换表 ──
+            // ── ⑧ 型号下拉切 Z121-A → 矩阵按 Z121-A 点位表重建、程序号跟着换表 ──
             var cmbM = (Kaleidoscope.UI.WinForms.KxPillComboBox)form.Controls.Find("cmbModel", true)[0];
-            cmbM.SelectedItem = "Z121";
+            cmbM.SelectedItem = "Z121-A";
             Application.DoEvents();
-            Eq("切 Z121 后·上相机点位1 → P3（换表生效）",
+            Eq("切 Z121-A 后·上相机点位1 → P3（换表生效）",
                 3, (int)Call(form, "ResolveProgramNo", 1, 1));
-            cmbM.SelectedItem = "U171";
+            cmbM.SelectedItem = "U171-A";
             Application.DoEvents();
-            Eq("切回 U171 后·上相机点位1 → P0", 0, (int)Call(form, "ResolveProgramNo", 1, 1));
+            Eq("切回 U171-A 后·上相机点位1 → P0", 0, (int)Call(form, "ResolveProgramNo", 1, 1));
         }
         finally
         {
@@ -1145,13 +1304,13 @@ internal static class UiProbe
                 CameraId = 1, Name = "上相机", IpAddress = "19.87.6.213",
                 ModelStationPrograms = new List<ModelStationPrograms>
                 {
-                    new ModelStationPrograms { ModelName = "U171", Programs = new List<StationProgramItem>
+                    new ModelStationPrograms { ModelName = "U171-A", Programs = new List<StationProgramItem>
                     {
                         new StationProgramItem { StationNo = 1, ProgramNo = -1 },
                         new StationProgramItem { StationNo = 2, ProgramNo = 7 },
                         new StationProgramItem { StationNo = 3, ProgramNo = -1 },
                     } },
-                    new ModelStationPrograms { ModelName = "Z121", Programs = new List<StationProgramItem>
+                    new ModelStationPrograms { ModelName = "Z121-A", Programs = new List<StationProgramItem>
                     {
                         new StationProgramItem { StationNo = 1, ProgramNo = 3 },
                         new StationProgramItem { StationNo = 2, ProgramNo = -1 },
@@ -1163,7 +1322,7 @@ internal static class UiProbe
                 CameraId = 2, Name = "下相机", IpAddress = "19.87.6.212",
                 ModelStationPrograms = new List<ModelStationPrograms>
                 {
-                    new ModelStationPrograms { ModelName = "U171", Programs = new List<StationProgramItem>
+                    new ModelStationPrograms { ModelName = "U171-A", Programs = new List<StationProgramItem>
                     {
                         new StationProgramItem { StationNo = 1, ProgramNo = 2 },
                         new StationProgramItem { StationNo = 9, ProgramNo = 200 },
@@ -1178,7 +1337,7 @@ internal static class UiProbe
         var form = new WindowPointForm(
             new List<int> { 1, 2, 3, 4 }, 2, 2, cams,
             new List<bool> { true, true, true, true },
-            new List<string> { "U171", "Z121" }, false, "U171", new List<ModelWindowPointMap>());
+            new List<string> { "U171-A", "Z121-A" }, false, "U171-A", new List<ModelWindowPointMap>());
         form.StartPosition = FormStartPosition.Manual;
         form.Location = new Point(-3000, -3000);
         form.Show();
@@ -1527,7 +1686,7 @@ internal static class UiProbe
                 t.GetMethod("FlushProgramGrid", BindingFlags.NonPublic | BindingFlags.Instance) == null);
 
             // —— 程序号查表 / 写回（V2.18.25 取代表格 Flush 逻辑）——
-            // ProbeCameras：上相机 U171 点位1→-1、2→7、3→-1；下相机 U171 点位1→2、9→200(越界)
+            // ProbeCameras：上相机 U171-A 点位1→-1、2→7、3→-1；下相机 U171-A 点位1→2、9→200(越界)
             Eq("查表：上相机点位2→P7", 7, (int)Call(form, "ResolveProgramNo", 1, 2));
             Eq("查表：上相机点位1未配置→-1", -1, (int)Call(form, "ResolveProgramNo", 1, 1));
             Eq("查表：下相机点位1→P2", 2, (int)Call(form, "ResolveProgramNo", 2, 1));
@@ -1543,15 +1702,15 @@ internal static class UiProbe
             Call(form, "SetProgramNo", 1, 2, -1);
             Eq("SetProgramNo 改不切换→-1", -1, (int)Call(form, "ResolveProgramNo", 1, 2));
             var edits = (List<Dictionary<string, List<StationProgramItem>>>)GetField(form, "_programEdits");
-            var upU171 = edits[0]["U171"];
+            var upU171 = edits[0]["U171-A"];
             Check("V2.18.36 不切换=保留点位行（ProgramNo=-1，不再删行）",
                 upU171.Any(x => x.StationNo == 2 && x.ProgramNo == -1));
             Call(form, "SetProgramNo", 1, 2, 7);   // 还原，后续用例按原配置走
 
             // —— 型号下拉：取代原"相机+型号"双下拉（V2.18.25）——
             var cmbM = (Kaleidoscope.UI.WinForms.KxPillComboBox)form.Controls.Find("cmbModel", true)[0];
-            Check("型号下拉存在且列 U171/Z121", cmbM.Items.Contains("U171") && cmbM.Items.Contains("Z121"));
-            Check("型号下拉默认选中当前矩阵型号 U171", Convert.ToString(cmbM.SelectedItem) == "U171");
+            Check("型号下拉存在且列 U171-A/Z121-A", cmbM.Items.Contains("U171-A") && cmbM.Items.Contains("Z121-A"));
+            Check("型号下拉默认选中当前矩阵型号 U171-A", Convert.ToString(cmbM.SelectedItem) == "U171-A");
             Check("V2.18.25 相机下拉已删除", form.Controls.Find("cmbCamera", true).Length == 0);
 
             // ─────────── V2.18.28：右上角禁用/启用圆钮（底部按钮已删）───────────
@@ -1674,7 +1833,7 @@ internal static class UiProbe
             }
         };
 
-        var form = new PointWheelForm(12, "U171", cams, 2, 10,
+        var form = new PointWheelForm(12, "U171-A", cams, 2, 10,
             (camId, st) => st % 5,
             (camId, st) => st == 3
                 ? new PointWheelStationInfo(PointWheelStationKind.InOtherWindow, 4, "")
@@ -2299,7 +2458,7 @@ internal static class UiProbe
     {
         Console.WriteLine();
         Console.WriteLine("── ③ 产品型号配置窗：预载 + 深拷贝隔离 + 确定写回 + DeleteRows ──");
-        var target = new List<ModelIndexItem> { new ModelIndexItem { ModelName = "U171", ModelIndex = 2 } };
+        var target = new List<ModelIndexItem> { new ModelIndexItem { ModelName = "U171-A", ModelIndex = 2 } };
         var form = new ModelIndexEditForm(target);
         form.StartPosition = FormStartPosition.Manual;
         form.Location = new Point(-3000, -3000);
@@ -2309,13 +2468,13 @@ internal static class UiProbe
         {
             var grid = (DataGridView)form.Controls.Find("grid", true)[0];
             Eq("打开预载1行", 1, grid.Rows.Count);
-            Eq("预载型号", "U171", Convert.ToString(grid.Rows[0].Cells["colModel"].Value));
+            Eq("预载型号", "U171-A", Convert.ToString(grid.Rows[0].Cells["colModel"].Value));
             Eq("预载序号", "2", Convert.ToString(grid.Rows[0].Cells["colIndex"].Value));
 
             // 深拷贝隔离：改表格不点确定，原配置不动
             grid.Rows[0].Cells["colModel"].Value = "XXX";
-            Eq("未确定原配置不动", "U171", target[0].ModelName);
-            grid.Rows[0].Cells["colModel"].Value = "U171";
+            Eq("未确定原配置不动", "U171-A", target[0].ModelName);
+            grid.Rows[0].Cells["colModel"].Value = "U171-A";
             Application.DoEvents();
 
             // BtnAdd_Click：末尾追加空行("",0)
@@ -2330,15 +2489,15 @@ internal static class UiProbe
                 && Convert.ToString(last.Cells["colIndex"].Value) == "0");
 
             // 确定写回：空型号行跳过，合法行整体写回（无弹窗路径）
-            last.Cells["colModel"].Value = "Z121";
+            last.Cells["colModel"].Value = "Z121-A";
             last.Cells["colIndex"].Value = 1;
             grid.Rows.Add(false, 9, "");   // 空型号行 → 写回跳过
             Application.DoEvents();
             form.GetType().GetMethod("OnOk", BindingFlags.NonPublic | BindingFlags.Instance)
                 .Invoke(form, null);
             Eq("确定写回条数（空行跳过）", 2, target.Count);
-            Check("写回含U171:2", target.Any(x => x.ModelName == "U171" && x.ModelIndex == 2));
-            Check("写回含Z121:1", target.Any(x => x.ModelName == "Z121" && x.ModelIndex == 1));
+            Check("写回含U171-A:2", target.Any(x => x.ModelName == "U171-A" && x.ModelIndex == 2));
+            Check("写回含Z121-A:1", target.Any(x => x.ModelName == "Z121-A" && x.ModelIndex == 1));
             Eq("确定 DialogResult=OK", DialogResult.OK, form.DialogResult);
 
             // DeleteRows：优先勾选行（注：失败校验路径会弹窗，本探针只覆盖成功路径）
@@ -2357,6 +2516,10 @@ internal static class UiProbe
                 var g2 = (DataGridView)form2.Controls.Find("grid", true)[0];
                 g2.Rows[0].Cells["colSel"].Value = true;
                 g2.Rows[2].Cells["colSel"].Value = true;
+                // 模拟真实交互：勾完点【删除选中】按钮时，按钮获得焦点 → 表格失焦 → EndEdit 提交。
+                // （打开窗体时 CurrentCell 恒为第 0 行 colSel 且自动处于编辑态，不 EndEdit 的话
+                //   第 0 行的 EditedFormattedValue 仍是被点击前的旧值——这是 DataGridView 的行为，不是 bug）
+                g2.EndEdit();
                 bool del = (bool)form2.GetType().GetMethod("DeleteRows",
                     BindingFlags.NonPublic | BindingFlags.Instance).Invoke(form2, null);
                 Check("勾选两行删两行", del && g2.Rows.Count == 1);
@@ -2374,6 +2537,57 @@ internal static class UiProbe
             {
                 form2.Close();
                 form2.Dispose();
+            }
+
+            // 【V2.18.49 现场根因回归】勾选后**立刻**点删除（单元格还在编辑态、Value 未提交）。
+            // 现场现象："勾了 Z121-A，点【删除选中】行还在"。根因两层：
+            //   ① UI 层：DataGridViewCheckBoxCell 点一下只把单元格切进编辑态（IsCurrentCellDirty），
+            //      Cell.Value 要 EndEdit 才更新，旧代码读 Value 得到旧值 false → 判定"没勾选"；
+            //   ② 数据层：EnsureModelIndexes 按 DefaultProductModels 无条件补号（另一个探针组锁定）。
+            // 这里复现 ① 的**真实点击路径**：把当前单元格设到第 1 行（Z121-A）后，反射调 protected 的
+            // DataGridView.OnCellContentClick —— 与用户鼠标点击勾选框内容走同一条单元格内部逻辑
+            // （勾选结果落在 EditedFormattedValue，Value 仍是 false）。
+            // 断言必须能区分"按勾选删"与"按默认选中行删"：打开窗体默认选中第 0 行（U171-A），
+            // 若实现退回只读 Value / 只删 SelectedRows，删掉的就是 U171-A、剩 Z121-A，本组断言即失败。
+            var form3 = new ModelIndexEditForm(new List<ModelIndexItem>
+            {
+                new ModelIndexItem { ModelName = "U171-A", ModelIndex = 2 },
+                new ModelIndexItem { ModelName = "Z121-A", ModelIndex = 1 },
+            });
+            form3.StartPosition = FormStartPosition.Manual;
+            form3.Location = new Point(-3000, -3000);
+            form3.Show();
+            Application.DoEvents();
+            try
+            {
+                var g3 = (DataGridView)form3.Controls.Find("grid", true)[0];
+                g3.CurrentCell = g3.Rows[1].Cells["colSel"];
+                Application.DoEvents();
+                Check("勾选单元格已进入编辑态（DataGridViewCheckBoxCell 的标准行为）",
+                    g3.IsCurrentCellInEditMode);
+
+                // 模拟用户点击勾选框内容（DataGridView.OnCellContentClick 是 protected，反射调用）。
+                typeof(DataGridView).GetMethod("OnCellContentClick",
+                        BindingFlags.NonPublic | BindingFlags.Instance)
+                    .Invoke(g3, new object[] { new DataGridViewCellEventArgs(0, 1) });
+                Application.DoEvents();
+                Check("点击后编辑态值=已勾选（EditedFormattedValue=True）",
+                    Equals(g3.Rows[1].Cells["colSel"].EditedFormattedValue, true));
+                Check("点击后 Value 仍未提交（False）——旧实现读 Value 会漏删",
+                    Equals(g3.Rows[1].Cells["colSel"].Value, false));
+
+                bool delEdit = (bool)form3.GetType().GetMethod("DeleteRows",
+                    BindingFlags.NonPublic | BindingFlags.Instance).Invoke(form3, null);
+                Check("编辑态未提交时【删除选中】仍生效（删除勾选的 Z121-A）",
+                    delEdit && g3.Rows.Count == 1);
+                if (g3.Rows.Count == 1)
+                    Eq("编辑态删除的是勾选行（剩余 U171-A，而非默认选中的行被删）", "U171-A",
+                        Convert.ToString(g3.Rows[0].Cells["colModel"].Value));
+            }
+            finally
+            {
+                form3.Close();
+                form3.Dispose();
             }
         }
         finally
@@ -2746,6 +2960,68 @@ internal static class UiProbe
         finally
         {
             try { if (!frm.IsDisposed) { frm.Close(); frm.Dispose(); } } catch { }
+        }
+    }
+
+    // ─────────── ⑮ 圆角路径几何：X/Y 只平移一次（库 V1.8.4 双重偏移回归）───────────
+    /// <summary>
+    /// 圆角路径 X/Y 语义回归（库 V1.8.4 合并后新增）。
+    ///
+    /// 【为什么要有这一组】库 V1.8.4 把 `KxRoundPath.InnerPath` / `RoundRectPath` 修成
+    /// "尊重传入矩形的 rect.X/Y"（内部 TranslateTo），但宿主 `UiRound.RoundPath` 在
+    /// V2.18.21 曾因旧库"只按宽高从 (0,0) 起笔、忽略 X/Y"而在返回后补过一次平移——
+    /// 两处都平移就是**双重偏移**：点位方块、下拉悬停高亮、拖拽幽灵会被画到两倍坐标处。
+    ///
+    /// 【本组锁什么】只锁"传进去什么矩形，路径就落在什么位置"——宿主或库任何一侧
+    /// 再改平移逻辑，这里的包围盒断言都会立刻报警。纯几何、无窗体、无设备、毫秒级。
+    /// </summary>
+    private static void TestRoundPathDoubleShift()
+    {
+        Console.WriteLine();
+        Console.WriteLine("── ⑮ 圆角路径几何：X/Y 只平移一次（库 V1.8.4 双重偏移回归）──");
+        try
+        {
+            // ① 宿主导口 RoundPath(rect)：非零偏移 → 包围盒必须就是 rect 本身
+            using (var p = UiRound.RoundPath(new Rectangle(100, 50, 60, 20), false, 6))
+            {
+                RectangleF b = p.GetBounds();
+                Check("RoundPath(100,50,60,20) 左/上边=100/50（双重平移会跑到 200/100）",
+                    Math.Abs(b.Left - 100f) < 1f && Math.Abs(b.Top - 50f) < 1f);
+                Check("RoundPath(100,50,60,20) 宽/高不被平移影响",
+                    Math.Abs(b.Width - 60f) < 1.5f && Math.Abs(b.Height - 20f) < 1.5f);
+            }
+            // ② 胶囊分支同样只平移一次
+            using (var p = UiRound.RoundPath(new Rectangle(40, 70, 80, 24), true))
+            {
+                RectangleF b = p.GetBounds();
+                Check("胶囊 RoundPath(40,70,80,24) 左/上边=40/70",
+                    Math.Abs(b.Left - 40f) < 1f && Math.Abs(b.Top - 70f) < 1f);
+            }
+            // ③ 描边重载：库 StrokePath 只收宽高（从 0,0 起），宿主补平移仍必须保留
+            using (var s = UiRound.RoundStrokePath(new Rectangle(30, 40, 50, 18), true))
+            {
+                RectangleF b = s.GetBounds();
+                Check("RoundStrokePath(30,40,50,18) 从 31,41 起（内缩 1px + 平移一次）",
+                    Math.Abs(b.Left - 31f) < 2f && Math.Abs(b.Top - 41f) < 2f);
+            }
+            // ④ 零偏移矩形不回归（删补平移后不能把"零偏移"也搞坏）
+            using (var p = UiRound.RoundPath(new Rectangle(0, 0, 50, 18), false, 6))
+            {
+                RectangleF b = p.GetBounds();
+                Check("零偏移 RoundPath 仍从 0,0 起笔",
+                    Math.Abs(b.Left) < 1f && Math.Abs(b.Top) < 1f);
+            }
+            // ⑤ 库裸入口直接锁 V1.8.4 修复本体（宿主 UiRound 不再补平移的前提）
+            using (var p = KxRoundPath.RoundRectPath(new Rectangle(10, 20, 30, 40), 4))
+            {
+                RectangleF b = p.GetBounds();
+                Check("库 RoundRectPath(10,20,30,40) 尊重 rect.X/Y（V1.8.4 语义）",
+                    Math.Abs(b.Left - 10f) < 1f && Math.Abs(b.Top - 20f) < 1f);
+            }
+        }
+        catch (Exception ex)
+        {
+            Check("圆角路径几何组不应抛异常 (异常:" + ex.GetType().Name + ")", false);
         }
     }
 }

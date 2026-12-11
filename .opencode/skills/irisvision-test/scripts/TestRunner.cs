@@ -247,7 +247,7 @@ internal static class TestRunner
     {
         Group("③ 配置模型默认值 / 新旧 json 兼容 / ApplyDefaults");
         var cfg = new AppConfig();
-        Eq("顶层 ProductModel 默认 U171", "U171", cfg.ProductModel);
+        Eq("顶层 ProductModel 默认 U171-A", "U171-A", cfg.ProductModel);
         Eq("productModelAddress 默认 8", 8, (int)cfg.Plc.ProductModelAddress);
         Eq("scanResultAddress 默认 4", 4, (int)cfg.Plc.ScanResultAddress);
         Eq("ScanConfig.Mode 默认 Tcp", "Tcp", new ScanConfig().Mode);
@@ -290,8 +290,14 @@ internal static class TestRunner
         bare.ProductModels.Clear();
         bare.Image.SubDirs.Clear();
         InvokePrivateStatic(typeof(ConfigStore), "ApplyDefaults", bare);
-        Check("ApplyDefaults 补型号候选", bare.ProductModels.Contains("U171") || bare.ProductModels.Count > 0);
+        Check("ApplyDefaults 补型号候选", bare.ProductModels.Contains("U171-A") || bare.ProductModels.Count > 0);
+        Eq("ApplyDefaults 默认候选=U171-A/Z121-A/B/C",
+            "U171-A,Z121-A,Z121-B,Z121-C", string.Join(",", bare.ProductModels));
         Check("ApplyDefaults 补序号映射(≥2 条)", bare.Plc.ModelIndexes.Count >= 2);
+        Check("ApplyDefaults 序号 Z121-A/B/C=1、U171-A=2",
+            bare.Plc.ModelIndexes.Count(x => x != null && x.ModelName != null
+                && x.ModelName.StartsWith("Z121-") && x.ModelIndex == 1) == 3
+            && bare.Plc.ModelIndexes.Any(x => x != null && x.ModelName == "U171-A" && x.ModelIndex == 2));
         Check("ApplyDefaults 补存图层级(含{相机})", bare.Image.SubDirs.Any(s => s != null && s.Contains("相机")));
         Check("ApplyDefaults 幂等（二次执行不炸）",
             (InvokePrivateStatic(typeof(ConfigStore), "ApplyDefaults", bare) == null));
@@ -355,40 +361,40 @@ internal static class TestRunner
     private static void TestWindowLayout()
     {
         Group("⑤ 窗口布局统一模型 ResolveLayout / 默认铺排 / 孤儿映射");
-        var cams = CameraConfig.DefaultCameras();          // 上(id2, U171 表17条) + 下(id1, 4条)
-        int totalU171 = DisplayConfig.WindowCountFor(cams, "U171");
-        Eq("U171 窗口总数=21（上17+下4）", 21, totalU171);
+        var cams = CameraConfig.DefaultCameras();          // 上(id2, U171-A 表17条) + 下(id1, 4条)
+        int totalU171 = DisplayConfig.WindowCountFor(cams, "U171-A");
+        Eq("U171-A 窗口总数=21（上17+下4）", 21, totalU171);
 
         // 自适应形状：total=21 → 最优 (rows=3, cols=7)（行列和最小并列时列多者优先）
-        var auto = DisplayConfig.ResolveLayout(cams, "U171", true, 1, 1);
+        var auto = DisplayConfig.ResolveLayout(cams, "U171-A", true, 1, 1);
         Eq("自适应 rows=3", 3, auto.rows);
         Eq("自适应 cols=7", 7, auto.cols);
         Eq("自适应 windowCount=点位数", totalU171, auto.windowCount);
 
         // 自适应边界：无相机 → 1×1
-        var one = DisplayConfig.ResolveLayout(null, "U171", true, 1, 1);
+        var one = DisplayConfig.ResolveLayout(null, "U171-A", true, 1, 1);
         Check("空相机自适应=1×1×1", one.rows == 1 && one.cols == 1 && one.windowCount == 1);
 
         // 非自适：手填 2×7 放不下 21 点位 → 自动补行到 ceil(21/7)=3 → windowCount=21
-        var manual = DisplayConfig.ResolveLayout(cams, "U171", false, 2, 7);
+        var manual = DisplayConfig.ResolveLayout(cams, "U171-A", false, 2, 7);
         Check("非自适补行 3×7=21", manual.rows == 3 && manual.cols == 7 && manual.windowCount == 21);
 
         // 非自适列数钳位上限 7（手填 9 列也压回 7）
-        var clamp = DisplayConfig.ResolveLayout(cams, "U171", false, 3, 9);
+        var clamp = DisplayConfig.ResolveLayout(cams, "U171-A", false, 3, 9);
         Check("手填列钳位 7 且补行", clamp.cols == 7 && clamp.rows == 3 && clamp.windowCount == 21);
 
         // 默认铺排：前 N 个有效条目（前上相机 id2 后下相机 id1）+ 尾部 null 空窗口
-        var map = DisplayConfig.DefaultWindowPointMap(cams, "U171", 28);
+        var map = DisplayConfig.DefaultWindowPointMap(cams, "U171-A", 28);
         Eq("铺排长度=windowCount", 28, map.Count);
         Check("前 21 条目非空", map.Take(21).All(p => p != null));
         Check("尾部 7 个=空窗口(null)", map.Skip(21).All(p => p == null));
         Eq("窗口1=上相机点位1", 1, map[0].StationNo);
         Eq("窗口1 归属上相机 id2", 2, map[0].CameraId);
-        Eq("窗口18=下相机首条", cams[1].ProgramsFor("U171")[0].StationNo, map[17].StationNo);
+        Eq("窗口18=下相机首条", cams[1].ProgramsFor("U171-A")[0].StationNo, map[17].StationNo);
         Eq("窗口18 归属下相机 id1", 1, map[17].CameraId);
 
         // 各相机窗口起始序号（前缀和）：上=1、下=18
-        var starts = DisplayConfig.AutoFitCameraStarts(cams, "U171");
+        var starts = DisplayConfig.AutoFitCameraStarts(cams, "U171-A");
         Check("起始序号=[1,18]", starts.Count == 2 && starts[0] == 1 && starts[1] == 18);
 
         // 孤儿映射校验：合法/孤儿/null 三态
@@ -402,35 +408,35 @@ internal static class TestRunner
         // ResolveWindowPointMap 运行时防御：映射含孤儿 → 自动回退默认铺排（长度对齐 windowCount）
         var badMaps = new List<ModelWindowPointMap>
         {
-            new ModelWindowPointMap { ModelName = "U171", Points = orphan }
+            new ModelWindowPointMap { ModelName = "U171-A", Points = orphan }
         };
-        var resolved = DisplayConfig.ResolveWindowPointMap(cams, "U171", badMaps, 28);
+        var resolved = DisplayConfig.ResolveWindowPointMap(cams, "U171-A", badMaps, 28);
         Eq("坏映射回退默认铺排长度", 28, resolved.Count);
         Check("回退后首窗=上相机点位1", resolved[0] != null && resolved[0].CameraId == 2 && resolved[0].StationNo == 1);
 
         // 大小写不敏感查型号表
-        Eq("u171 小写同表", DisplayConfig.WindowCountFor(cams, "u171"), totalU171);
+        Eq("u171-a 小写同表", DisplayConfig.WindowCountFor(cams, "u171-a"), totalU171);
 
         // ── V2.18.32 额外窗口（WindowPointForm【增加窗口】）：窗口总数 = 点位数 + ExtraWindows ──
         // ① 自适应：总数含额外窗口，形状按总数重新铺排
-        var autoExtra = DisplayConfig.ResolveLayout(cams, "U171", true, 1, 1, 4);
+        var autoExtra = DisplayConfig.ResolveLayout(cams, "U171-A", true, 1, 1, 4);
         Eq("自适应+4窗 count=25", 25, autoExtra.windowCount);
         Check("自适应+4窗 5×5（行列和最小）", autoExtra.rows == 5 && autoExtra.cols == 5);
-        Eq("AutoFitLayout 透传 extra", 25, DisplayConfig.AutoFitLayout(cams, "U171", 4).windowCount);
+        Eq("AutoFitLayout 透传 extra", 25, DisplayConfig.AutoFitLayout(cams, "U171-A", 4).windowCount);
 
         // ② 非自适：max(行×列, 点位数+extra)——旧"行×列空窗口"不缩水、【增加窗口】精确 +N
-        var manual28 = DisplayConfig.ResolveLayout(cams, "U171", false, 4, 7);
+        var manual28 = DisplayConfig.ResolveLayout(cams, "U171-A", false, 4, 7);
         Check("非自适 4×7 保留旧空窗口=28",
             manual28.rows == 4 && manual28.cols == 7 && manual28.windowCount == 28);
-        var manualExtra = DisplayConfig.ResolveLayout(cams, "U171", false, 3, 7, 4);
+        var manualExtra = DisplayConfig.ResolveLayout(cams, "U171-A", false, 3, 7, 4);
         Check("非自适 3×7+4窗=25（补行到 4×7）",
             manualExtra.rows == 4 && manualExtra.cols == 7 && manualExtra.windowCount == 25);
-        var tail = DisplayConfig.ResolveLayout(cams, "U171", false, 2, 5);
+        var tail = DisplayConfig.ResolveLayout(cams, "U171-A", false, 2, 5);
         Check("非自适尾行不满不建窗（补到 5×5 但只 21 窗）",
             tail.rows == 5 && tail.cols == 5 && tail.windowCount == 21);
 
         // ③ ExtraWindowsFor：null/缺表/负数脏值/型号大小写
-        Eq("ExtraWindowsFor null=0", 0, DisplayConfig.ExtraWindowsFor(null, "U171"));
+        Eq("ExtraWindowsFor null=0", 0, DisplayConfig.ExtraWindowsFor(null, "U171-A"));
         var mapsEx = new List<ModelWindowPointMap>
         {
             new ModelWindowPointMap { ModelName = "U171", ExtraWindows = 3 },
@@ -441,7 +447,7 @@ internal static class TestRunner
         Eq("ExtraWindowsFor 缺表=0", 0, DisplayConfig.ExtraWindowsFor(mapsEx, "X1"));
 
         // ④ 默认铺排：额外窗口落在尾部 null（双击可设置点位/程序号）
-        var map25 = DisplayConfig.DefaultWindowPointMap(cams, "U171", 25);
+        var map25 = DisplayConfig.DefaultWindowPointMap(cams, "U171-A", 25);
         Eq("默认铺排 25 长度", 25, map25.Count);
         Check("额外 4 窗=尾部 null", map25.Skip(21).All(p => p == null));
     }
@@ -453,23 +459,26 @@ internal static class TestRunner
         var cams = CameraConfig.DefaultCameras();
         // 协调器最小构造（plc/imageStore/windowEnabled/windowPointMaps 传 null 安全）；
         // Timer 以 Infinite 创建不启动轮询，测完 Dispose。
-        var coord = new ProductionCoordinator(null, null, cams, null, null, "U171", null, 24);
+        var coord = new ProductionCoordinator(null, null, cams, null, null, "U171-A", null, 24);
         try
         {
             var upper = cams[0];   // 上相机
             var lower = cams[1];   // 下相机
-            int upTableCnt = upper.ProgramsFor("U171").Count;
-            Eq("上相机 U171 点位表=17 条", 17, upTableCnt);
-            Eq("下相机 U171 点位表=4 条", 4, lower.ProgramsFor("U171").Count);
+            int upTableCnt = upper.ProgramsFor("U171-A").Count;
+            Eq("上相机 U171-A 点位表=17 条", 17, upTableCnt);
+            Eq("下相机 U171-A 点位表=4 条", 4, lower.ProgramsFor("U171-A").Count);
 
-            // 锚点断言（固化 V2.15.21 现场映射：点位1→P000=0、点位14→P011=11；变更须同步文档）
+            // 锚点断言（固化 V2.15.21/V2.18.48 现场映射：点位1→P000=0、点位14→P011=11）
             Eq("上·点位1→程序0(P000)", 0, (int)InvokePrivateInstance(coord, "ResolveProgramForStation", upper, 1));
             Eq("上·点位14→程序11(P011)", 11, (int)InvokePrivateInstance(coord, "ResolveProgramForStation", upper, 14));
+            // V2.18.48：客户最新定稿——点位 5/6 由 P002 改为 P004
+            Eq("上·点位5→程序4(P004)", 4, (int)InvokePrivateInstance(coord, "ResolveProgramForStation", upper, 5));
+            Eq("上·点位6→程序4(P004)", 4, (int)InvokePrivateInstance(coord, "ResolveProgramForStation", upper, 6));
             // 自洽性：表中每一条都能反查出自己声明的程序号
-            bool selfOk = upper.ProgramsFor("U171")
+            bool selfOk = upper.ProgramsFor("U171-A")
                 .All(it => it != null && (int)InvokePrivateInstance(coord, "ResolveProgramForStation", upper, it.StationNo) == it.ProgramNo);
             Check("上相机全表自洽", selfOk);
-            bool lowOk = lower.ProgramsFor("U171")
+            bool lowOk = lower.ProgramsFor("U171-A")
                 .All(it => it != null && (int)InvokePrivateInstance(coord, "ResolveProgramForStation", lower, it.StationNo) == it.ProgramNo);
             Check("下相机全表自洽", lowOk);
             // 表外点位 → -1（不发 PW 不切换）
@@ -497,7 +506,7 @@ internal static class TestRunner
         var c2 = new CameraConfig { StationPrograms = new List<StationProgramItem> { new StationProgramItem { StationNo = 1, ProgramNo = 5 } } };
         Eq("未知型号回退默认表数量", 1, c2.ProgramsFor("UNKNOWN_X").Count);
         var c3 = new CameraConfig();
-        Check("全空相机 ProgramsFor 非 null", c3.ProgramsFor("U171") != null && c3.ProgramsFor("U171").Count == 0);
+        Check("全空相机 ProgramsFor 非 null", c3.ProgramsFor("U171-A") != null && c3.ProgramsFor("U171-A").Count == 0);
     }
 
     // ───────────────────────── ⑦ 安全（哈希 + DPAPI）─────────────────────────
@@ -1580,7 +1589,7 @@ internal static class TestRunner
             },
             ModelStationPrograms = new List<ModelStationPrograms>
             {
-                new ModelStationPrograms { ModelName = "U171", Programs = new List<StationProgramItem>
+                new ModelStationPrograms { ModelName = "U171-A", Programs = new List<StationProgramItem>
                 {
                     new StationProgramItem { StationNo = 1, ProgramNo = 5 },
                 } },
@@ -1589,7 +1598,7 @@ internal static class TestRunner
         // 构造窗体只为拿到实例方法 ResolveProgramNo（不 Show，无窗口副作用）
         var form = new WindowPointForm(
             new List<int>(), 1, 1, new List<CameraConfig> { cam },
-            new List<bool>(), new List<string> { "U171", "Z121" }, false, "U171",
+            new List<bool>(), new List<string> { "U171-A", "Z121-A" }, false, "U171-A",
             new List<ModelWindowPointMap>());
         try
         {
@@ -1598,7 +1607,7 @@ internal static class TestRunner
                 (int)InvokePrivateInstance(form, "ResolveProgramNo", 1, 9));
             Eq("不存在的相机 → -1", -1, (int)InvokePrivateInstance(form, "ResolveProgramNo", 99, 1));
 
-            // 切型号：Z121 没有表 → 回退默认表（StationPrograms 点位 9 → 42）
+            // 切型号：Z121-A 没有表 → 回退默认表（StationPrograms 点位 9 → 42）
             // 切型号：Z121 没有表 → 回退默认表（StationPrograms 点位 9 → 42）
             // KxPillComboBox 是 Panel 外壳 + 内嵌 ComboBox（库 V1.3.0），对外只暴露
             // Items/SelectedIndex/SelectedItem 三个转发属性；这里用 SelectedIndex 切换最稳。
@@ -1612,17 +1621,17 @@ internal static class TestRunner
                 var contains = items.GetType().GetMethod("Contains");
                 var indexOf = items.GetType().GetMethod("IndexOf");
                 if (contains != null && indexOf != null
-                    && (bool)contains.Invoke(items, new object[] { "Z121" }))
+                    && (bool)contains.Invoke(items, new object[] { "Z121-A" }))
                 {
-                    selIdxProp.SetValue(cmb, (int)indexOf.Invoke(items, new object[] { "Z121" }));
+                    selIdxProp.SetValue(cmb, (int)indexOf.Invoke(items, new object[] { "Z121-A" }));
                     Application.DoEvents();
                     switched = true;
                 }
             }
-            Check("型号下拉可切到 Z121", switched);
+            Check("型号下拉可切到 Z121-A", switched);
             if (switched)
             {
-                Eq("切到没配表的 Z121 → 回退默认表 P42", 42,
+                Eq("切到没配表的 Z121-A → 回退默认表 P42", 42,
                     (int)InvokePrivateInstance(form, "ResolveProgramNo", 1, 9));
             }
         }
@@ -2157,19 +2166,19 @@ internal static class TestRunner
         Group("⑯ 协调器纯函数 CameraLabel/CameraIdFor/IndexOfCamera/FindProgram/IsWindowEnabled/IsTcpImage/FtpDirFor/SetManualSerial/IsNewerThanTrigger/TryResolveActiveWindow/重试/磨合期");
         var cams = CameraConfig.DefaultCameras();   // 上(id2,17条) + 下(id1,4条)
         var coordStore = new ImageStore(new ImageConfig());
-        var coord = new ProductionCoordinator(null, null, cams, coordStore, null, "U171", null, 21);
+        var coord = new ProductionCoordinator(null, null, cams, coordStore, null, "U171-A", null, 21);
         try
         {
             // CameraLabel：名称优先 → 真编号 → 行序；越界兜底
             Eq("Label有名称", "上相机", (string)InvokePrivateInstance(coord, "CameraLabel", 0));
             var nameless = new ProductionCoordinator(null, null,
                 new List<CameraConfig> { new CameraConfig { Name = "", CameraId = 2 } },
-                null, null, "U171", null, 1);
+                null, null, "U171-A", null, 1);
             try { Eq("Label无名用真编号", "相机2", (string)InvokePrivateInstance(nameless, "CameraLabel", 0)); }
             finally { nameless.Dispose(); }
             var noname = new ProductionCoordinator(null, null,
                 new List<CameraConfig> { new CameraConfig { Name = "", CameraId = 0 } },
-                null, null, "U171", null, 1);
+                null, null, "U171-A", null, 1);
             try { Eq("Label无名无号用行序", "相机1", (string)InvokePrivateInstance(noname, "CameraLabel", 0)); }
             finally { noname.Dispose(); }
             Eq("Label越界兜底", "相机100", (string)InvokePrivateInstance(coord, "CameraLabel", 99));
@@ -2207,7 +2216,7 @@ internal static class TestRunner
             // IsWindowEnabled：null/越界默认启用
             Eq("Enabled null→true", true, (bool)InvokePrivateInstance(coord, "IsWindowEnabled", 5));
             var enCoord = new ProductionCoordinator(null, null, cams, null,
-                new List<bool> { true, false }, "U171", null, 21);
+                new List<bool> { true, false }, "U171-A", null, 21);
             try
             {
                 Eq("Enabled[1]=true", true, (bool)InvokePrivateInstance(enCoord, "IsWindowEnabled", 1));
@@ -2233,7 +2242,7 @@ internal static class TestRunner
             Eq("FtpDir配置优先", @"D:\IV存图\2",
                 (string)InvokePrivateInstance(coord, "FtpDirFor", cams[0]));
             var imgStore = new ImageStore(new ImageConfig());
-            var c2 = new ProductionCoordinator(null, null, cams, imgStore, null, "U171", null, 21);
+            var c2 = new ProductionCoordinator(null, null, cams, imgStore, null, "U171-A", null, 21);
             try
             {
                 Eq("FtpDir空回退全局", imgStore.DefaultFtpDir,
@@ -2252,7 +2261,7 @@ internal static class TestRunner
             Eq("Manual原样保存", "  AB123  ", coord.LatestSerialNumber);
 
             // TryResolveActiveWindow：默认铺排反查（上点位3→窗3；下点位3→窗20）；禁用→false；空窗口不命中
-            var winCoord = new ProductionCoordinator(null, null, cams, null, null, "U171", null, 21);
+            var winCoord = new ProductionCoordinator(null, null, cams, null, null, "U171-A", null, 21);
             try
             {
                 var m = winCoord.GetType().GetMethod("TryResolveActiveWindow",
@@ -2273,7 +2282,7 @@ internal static class TestRunner
             var disList = new List<bool>();
             for (int i = 0; i < 21; i++) disList.Add(true);
             disList[2] = false;   // 窗3禁用
-            var disCoord = new ProductionCoordinator(null, null, cams, null, disList, "U171", null, 21);
+            var disCoord = new ProductionCoordinator(null, null, cams, null, disList, "U171-A", null, 21);
             try
             {
                 var m = disCoord.GetType().GetMethod("TryResolveActiveWindow",
@@ -2283,7 +2292,7 @@ internal static class TestRunner
             }
             finally { disCoord.Dispose(); }
             // _windowPointMap=null 极端兜底：退回点位表位置定位，不崩
-            var fbCoord = new ProductionCoordinator(null, null, cams, null, null, "U171", null, 21);
+            var fbCoord = new ProductionCoordinator(null, null, cams, null, null, "U171-A", null, 21);
             try
             {
                 fbCoord.GetType().GetField("_windowPointMap", BindingFlags.NonPublic | BindingFlags.Instance)
@@ -2298,7 +2307,7 @@ internal static class TestRunner
 
             // OnScannerFail 重试：前3次重发LON不置失败，第4次置 _serialErrorSeen
             var fake = new FakeScanner();
-            var scCoord = new ProductionCoordinator(null, null, cams, null, null, "U171", null, 21);
+            var scCoord = new ProductionCoordinator(null, null, cams, null, null, "U171-A", null, 21);
             try
             {
                 scCoord.AttachScanners(new IScanner[] { fake });
@@ -2324,14 +2333,14 @@ internal static class TestRunner
             {
                 new CameraConfig { IpAddress = "10.0.0.1", ResponseTimeoutMs = 5000 }
             };
-            var slowCoord = new ProductionCoordinator(null, null, slowCams, null, null, "U171", null, 1);
+            var slowCoord = new ProductionCoordinator(null, null, slowCams, null, null, "U171-A", null, 1);
             try
             {
                 Eq("磨合期=5000+1000", 6000, (int)slowCoord.GetType()
                     .GetField("_startDrainMs", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(slowCoord));
             }
             finally { slowCoord.Dispose(); }
-            var emptyCoord = new ProductionCoordinator(null, null, new List<CameraConfig>(), null, null, "U171", null, 1);
+            var emptyCoord = new ProductionCoordinator(null, null, new List<CameraConfig>(), null, null, "U171-A", null, 1);
             try
             {
                 Eq("无相机磨合期=2200", 2200, (int)emptyCoord.GetType()
@@ -2392,7 +2401,7 @@ internal static class TestRunner
         try
         {
             // S7/报表都传 null（MainForm 未启用时的真实形态）：交付必须静默成功、不抛异常
-            var deliver = new ProductionCoordinator(plc, null, cams, null, null, "U171", null, 21);
+            var deliver = new ProductionCoordinator(plc, null, cams, null, null, "U171-A", null, 21);
             try
             {
                 InvokePrivateInstance(deliver, "DeliverSerialNumber", "SN1");
@@ -2539,11 +2548,121 @@ internal static class TestRunner
         Eq("下FTP", @"D:\IV存图\1", defs[1].FtpUploadDir);
         Eq("下真编号1", 1, defs[1].CameraId);
         Eq("下请求3/结果6", "3/6", defs[1].PlcRequestAddress + "/" + defs[1].PlcResultAddress);
-        Eq("上U171 17条", 17, defs[0].ProgramsFor("U171").Count);
-        Eq("下U171 4条", 4, defs[1].ProgramsFor("U171").Count);
-        Eq("上Z121 18条", 18, defs[0].ProgramsFor("Z121").Count);
-        Eq("下Z121 3条", 3, defs[1].ProgramsFor("Z121").Count);
-        Eq("上U171点位1→P000", 0, defs[0].ProgramsFor("U171")[0].ProgramNo);
+        Eq("上U171-A 17条", 17, defs[0].ProgramsFor("U171-A").Count);
+        Eq("下U171-A 4条", 4, defs[1].ProgramsFor("U171-A").Count);
+        Eq("上Z121-A 18条", 18, defs[0].ProgramsFor("Z121-A").Count);
+        Eq("上Z121-B 18条", 18, defs[0].ProgramsFor("Z121-B").Count);
+        Eq("上Z121-C 18条", 18, defs[0].ProgramsFor("Z121-C").Count);
+        Eq("下Z121-A/B/C 各3条",
+            3, defs[1].ProgramsFor("Z121-A").Count
+            + (defs[1].ProgramsFor("Z121-B").Count == 3 ? 0 : 100)
+            + (defs[1].ProgramsFor("Z121-C").Count == 3 ? 0 : 100));
+        Eq("旧Z121表已删除", 0, defs[0].ProgramsFor("Z121").Count + defs[1].ProgramsFor("Z121").Count);
+        Eq("上U171-A点位1→P000", 0, defs[0].ProgramsFor("U171-A")[0].ProgramNo);
+        // V2.18.48 客户最新定稿：U171-A 上相机点位 5/6 → P004；Z121 三分支仅点位 7/8 有差异
+        Eq("上U171-A点位5→P004", 4, defs[0].ProgramsFor("U171-A").Find(x => x.StationNo == 5).ProgramNo);
+        Eq("上U171-A点位6→P004", 4, defs[0].ProgramsFor("U171-A").Find(x => x.StationNo == 6).ProgramNo);
+        Eq("上Z121-A点位7→P019", 19, defs[0].ProgramsFor("Z121-A").Find(x => x.StationNo == 7).ProgramNo);
+        Eq("上Z121-B点位7→P030", 30, defs[0].ProgramsFor("Z121-B").Find(x => x.StationNo == 7).ProgramNo);
+        Eq("上Z121-C点位7→P031", 31, defs[0].ProgramsFor("Z121-C").Find(x => x.StationNo == 7).ProgramNo);
+
+        // —— V2.18.48 旧型号迁移：Z121 → Z121-A/B/C、U171 → U171-A（模拟现场旧 appconfig.json）——
+        // 旧配置特征：相机表只有 U171/Z121 两张（U171 点位5 仍为旧程序号 P002）；
+        // 型号候选 [U171,Z121,daf]；当前型号 Z121；序号 Z121=1/U171=2/daf=3；
+        // 窗口映射两张（Z121 带额外窗口 2 + 手工换序，U171 默认布局）。
+        var legacy = new AppConfig
+        {
+            ProductModel = "Z121",
+            ProductModels = new List<string> { "U171", "Z121", "daf" },
+            Cameras = new List<CameraConfig>
+            {
+                new CameraConfig
+                {
+                    Name = "上相机", CameraId = 2, IpAddress = "19.87.6.213",
+                    ModelStationPrograms = new List<ModelStationPrograms>
+                    {
+                        new ModelStationPrograms { ModelName = "U171", Programs = new List<StationProgramItem>
+                        {
+                            new StationProgramItem { StationNo = 1, ProgramNo = 0 },
+                            new StationProgramItem { StationNo = 5, ProgramNo = 2 },  // 旧值：迁移后应变 4
+                        } },
+                        new ModelStationPrograms { ModelName = "Z121", Programs = new List<StationProgramItem>
+                        {
+                            new StationProgramItem { StationNo = 1, ProgramNo = 13 },
+                        } },
+                    }
+                },
+                new CameraConfig
+                {
+                    Name = "下相机", CameraId = 1, IpAddress = "19.87.6.212",
+                    ModelStationPrograms = new List<ModelStationPrograms>
+                    {
+                        new ModelStationPrograms { ModelName = "U171", Programs = new List<StationProgramItem>
+                        { new StationProgramItem { StationNo = 1, ProgramNo = 0 } } },
+                        new ModelStationPrograms { ModelName = "Z121", Programs = new List<StationProgramItem>
+                        { new StationProgramItem { StationNo = 1, ProgramNo = 5 } } },
+                    }
+                }
+            }
+        };
+        legacy.Plc.ModelIndexes = new List<ModelIndexItem>
+        {
+            new ModelIndexItem { ModelName = "Z121", ModelIndex = 1 },
+            new ModelIndexItem { ModelName = "U171", ModelIndex = 2 },
+            new ModelIndexItem { ModelName = "daf", ModelIndex = 3 },
+        };
+        var legacyZ121Pts = new List<WindowPointItem>();
+        for (int i = 1; i <= 18; i++) legacyZ121Pts.Add(new WindowPointItem { CameraId = 2, StationNo = i });
+        for (int i = 1; i <= 3; i++) legacyZ121Pts.Add(new WindowPointItem { CameraId = 1, StationNo = i });
+        legacyZ121Pts.Add(null); legacyZ121Pts.Add(null);   // ExtraWindows=2 → 尾部两个空窗口
+        var tmpLegacy = legacyZ121Pts[0]; legacyZ121Pts[0] = legacyZ121Pts[1]; legacyZ121Pts[1] = tmpLegacy;
+        legacy.Display.WindowPointMaps.Add(new ModelWindowPointMap
+        { ModelName = "Z121", ExtraWindows = 2, Points = legacyZ121Pts });
+        legacy.Display.WindowPointMaps.Add(new ModelWindowPointMap
+        { ModelName = "U171", Points = DisplayConfig.DefaultWindowPointMap(legacy.Cameras, "U171", 21) });
+
+        InvokePrivateStatic(tStore, "ApplyDefaults", legacy);
+        var legacyUp = legacy.Cameras[0];
+        var legacyLow = legacy.Cameras[1];
+        Check("迁移后无旧 Z121/U171 相机表",
+            legacyUp.ModelStationPrograms.All(x => x == null
+                || (!string.Equals(x.ModelName, "Z121", StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(x.ModelName, "U171", StringComparison.OrdinalIgnoreCase)))
+            && legacyLow.ModelStationPrograms.All(x => x == null
+                || (!string.Equals(x.ModelName, "Z121", StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(x.ModelName, "U171", StringComparison.OrdinalIgnoreCase))));
+        Check("迁移补上 U171-A/Z121-A/B/C 相机表",
+            legacyUp.ProgramsFor("U171-A").Count == 17 && legacyUp.ProgramsFor("Z121-A").Count == 18
+            && legacyUp.ProgramsFor("Z121-B").Count == 18 && legacyUp.ProgramsFor("Z121-C").Count == 18
+            && legacyLow.ProgramsFor("U171-A").Count == 4 && legacyLow.ProgramsFor("Z121-A").Count == 3);
+        Eq("迁移按最新定稿修正 U171-A 点位5→P004", 4,
+            legacyUp.ProgramsFor("U171-A").Find(x => x.StationNo == 5).ProgramNo);
+        Eq("迁移后候选顺序=U171-A,Z121-A,B,C,daf",
+            "U171-A,Z121-A,Z121-B,Z121-C,daf", string.Join(",", legacy.ProductModels));
+        Eq("迁移当前型号 Z121→Z121-A", "Z121-A", legacy.ProductModel);
+        Check("迁移序号 Z121-A/B/C 沿用 1",
+            legacy.Plc.ModelIndexes.Count(x => x.ModelName != null && x.ModelName.StartsWith("Z121-")
+                && x.ModelIndex == 1) == 3);
+        Check("迁移序号 U171-A=2",
+            legacy.Plc.ModelIndexes.Any(x => x.ModelName == "U171-A" && x.ModelIndex == 2));
+        Check("迁移序号 daf 保留 3",
+            legacy.Plc.ModelIndexes.Any(x => x.ModelName == "daf" && x.ModelIndex == 3));
+        var legacyMapA = legacy.Display.WindowPointMaps.Find(x => x.ModelName == "Z121-A");
+        var legacyMapB = legacy.Display.WindowPointMaps.Find(x => x.ModelName == "Z121-B");
+        Check("迁移保留 Z121 额外窗口与手工布局",
+            legacyMapA != null && legacyMapA.ExtraWindows == 2 && legacyMapA.Points.Count == 23
+            && legacyMapA.Points[0] != null && legacyMapA.Points[0].StationNo == 2);
+        Check("迁移深拷贝（A/B 不共享 Points 条目）",
+            legacyMapA != null && legacyMapB != null
+            && !ReferenceEquals(legacyMapA.Points[0], legacyMapB.Points[0]));
+        Check("迁移保留 U171-A 映射、旧型号表已删除",
+            legacy.Display.WindowPointMaps.Any(x => x.ModelName == "U171-A")
+            && !legacy.Display.WindowPointMaps.Any(x => x.ModelName == "Z121" || x.ModelName == "U171"));
+        int legacyCamTables = legacy.Cameras.Sum(c => c.ModelStationPrograms.Count);
+        int legacyMaps = legacy.Display.WindowPointMaps.Count;
+        InvokePrivateStatic(tStore, "ApplyDefaults", legacy);
+        Eq("迁移幂等：相机表数不变", legacyCamTables, legacy.Cameras.Sum(c => c.ModelStationPrograms.Count));
+        Eq("迁移幂等：映射表数不变", legacyMaps, legacy.Display.WindowPointMaps.Count);
 
         // —— EnsureCameraIdentity 三遍补号（反射，纯内存）——
         Func<List<CameraConfig>, List<CameraConfig>> ident = list =>
@@ -2621,33 +2740,33 @@ internal static class TestRunner
             InvokePrivateStatic(tStore, "EnsureWindowPointMaps", cfg);
             return cfg;
         };
-        var m1 = new AppConfig { Cameras = CameraConfig.DefaultCameras(), ProductModel = "U171" };
-        m1.ProductModels.Add("U171");
+        var m1 = new AppConfig { Cameras = CameraConfig.DefaultCameras(), ProductModel = "U171-A" };
+        m1.ProductModels.Add("U171-A");
         alignMaps(m1);
-        var m1u = m1.Display.WindowPointMaps.Find(x => x.ModelName == "U171");
+        var m1u = m1.Display.WindowPointMaps.Find(x => x.ModelName == "U171-A");
         Check("缺表补默认(长度=21)", m1u != null && m1u.Points.Count == 21);
         Check("补表首窗=上点位1", m1u.Points[0] != null && m1u.Points[0].CameraId == 2 && m1u.Points[0].StationNo == 1);
-        var m2 = new AppConfig { Cameras = CameraConfig.DefaultCameras(), ProductModel = "U171" };
-        m2.ProductModels.Add("U171");
+        var m2 = new AppConfig { Cameras = CameraConfig.DefaultCameras(), ProductModel = "U171-A" };
+        m2.ProductModels.Add("U171-A");
         m2.Display.WindowPointMaps.Add(new ModelWindowPointMap
         {
-            ModelName = "U171",
+            ModelName = "U171-A",
             Points = new List<WindowPointItem> { new WindowPointItem { CameraId = 2, StationNo = 1 } }
         });
         alignMaps(m2);
         Check("长度错重置", m2.Display.WindowPointMaps[0].Points.Count == 21);
-        var m3 = new AppConfig { Cameras = CameraConfig.DefaultCameras(), ProductModel = "U171" };
-        m3.ProductModels.Add("U171");
+        var m3 = new AppConfig { Cameras = CameraConfig.DefaultCameras(), ProductModel = "U171-A" };
+        m3.ProductModels.Add("U171-A");
         var orphanPts = new List<WindowPointItem>();
         for (int i = 0; i < 21; i++) orphanPts.Add(new WindowPointItem { CameraId = 99, StationNo = 1 });
-        m3.Display.WindowPointMaps.Add(new ModelWindowPointMap { ModelName = "U171", Points = orphanPts });
+        m3.Display.WindowPointMaps.Add(new ModelWindowPointMap { ModelName = "U171-A", Points = orphanPts });
         alignMaps(m3);
         Check("孤儿映射重置", m3.Display.WindowPointMaps[0].Points[0].CameraId == 2);
-        var m4 = new AppConfig { Cameras = CameraConfig.DefaultCameras(), ProductModel = "U171" };
-        m4.ProductModels.Add("U171");
-        var customPts = DisplayConfig.DefaultWindowPointMap(m4.Cameras, "U171", 21);
+        var m4 = new AppConfig { Cameras = CameraConfig.DefaultCameras(), ProductModel = "U171-A" };
+        m4.ProductModels.Add("U171-A");
+        var customPts = DisplayConfig.DefaultWindowPointMap(m4.Cameras, "U171-A", 21);
         var tmpSwap = customPts[0]; customPts[0] = customPts[1]; customPts[1] = tmpSwap;
-        m4.Display.WindowPointMaps.Add(new ModelWindowPointMap { ModelName = "U171", Points = customPts });
+        m4.Display.WindowPointMaps.Add(new ModelWindowPointMap { ModelName = "U171-A", Points = customPts });
         alignMaps(m4);
         Check("合法改序表保留", m4.Display.WindowPointMaps[0].Points[0].StationNo == customPts[0].StationNo
             && m4.Display.WindowPointMaps[0].Points[0].StationNo != 1);
@@ -2660,8 +2779,18 @@ internal static class TestRunner
         e1.ProductModels.AddRange(new[] { "Z121", "U171" });
         e1.ProductModel = "U171";
         InvokePrivateStatic(tStore, "EnsureModelIndexes", e1);
+        // V2.18.49：补号集合 = 配置候选 ∪ 当前型号（不再并入预置四型号）。
+        // 缺映射的 U171 拿到 1+1=2；预置型号 U171-A/Z121-A/B/C 不应被自动补回
+        // （否则用户在"产品型号配置…"弹窗删除的型号保存后又会复活）。
         Check("缺号补U171:2", e1.Plc.ModelIndexes.Any(x =>
             string.Equals(x.ModelName, "U171", StringComparison.OrdinalIgnoreCase) && x.ModelIndex == 2));
+        Check("预置型号不再自动补回", !e1.Plc.ModelIndexes.Any(x =>
+            string.Equals(x.ModelName, "U171-A", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(x.ModelName, "Z121-A", StringComparison.OrdinalIgnoreCase)));
+        Check("候选旧名 U171 补号且不覆盖已有 Z121=1", e1.Plc.ModelIndexes.Any(x =>
+                string.Equals(x.ModelName, "U171", StringComparison.OrdinalIgnoreCase) && x.ModelIndex > 0)
+            && e1.Plc.ModelIndexes.Any(x =>
+                string.Equals(x.ModelName, "Z121", StringComparison.OrdinalIgnoreCase) && x.ModelIndex == 1));
         var e2 = new AppConfig();
         e2.Plc.ModelIndexes.Clear();
         e2.Plc.ModelIndexes.Add(new ModelIndexItem { ModelName = "X9", ModelIndex = 5 });
@@ -2677,8 +2806,44 @@ internal static class TestRunner
         InvokePrivateStatic(tStore, "EnsureModelIndexes", e3);
         Check("空名跳过回流", !e3.ProductModels.Any(x => string.IsNullOrWhiteSpace(x)));
 
+        // —— V2.18.49 SyncProductModelsFromIndexes：删除型号真正生效（现场"删不掉"回归锁）——
+        // 场景：映射表只留 Z121-A/U171-A（用户删了 Z121-B/C、daf），候选列表还是旧的五个。
+        var sm1 = new AppConfig();
+        sm1.Plc.ModelIndexes = new List<ModelIndexItem>
+        {
+            new ModelIndexItem { ModelName = "Z121-A", ModelIndex = 1 },
+            new ModelIndexItem { ModelName = "U171-A", ModelIndex = 2 },
+        };
+        sm1.ProductModels = new List<string> { "Z121-A", "Z121-B", "Z121-C", "U171-A", "daf" };
+        string smCur1 = ConfigStore.SyncProductModelsFromIndexes(sm1, "Z121-A");
+        Eq("删除后候选同步为映射表内容", "Z121-A,U171-A", string.Join(",", sm1.ProductModels));
+        Eq("当前型号仍在映射表→原样保留", "Z121-A", smCur1);
+        // 再跑一遍 EnsureModelIndexes（模拟保存/加载）：被删型号绝不复活。
+        InvokePrivateStatic(tStore, "EnsureModelIndexes", sm1);
+        Check("删除型号保存/加载不复活",
+            !sm1.Plc.ModelIndexes.Any(x => x.ModelName == "daf" || x.ModelName == "Z121-B"
+                                           || x.ModelName == "Z121-C"));
+
+        // 删除的正是当前型号 → 回落映射表第一个（不允许悬空）。
+        var sm2 = new AppConfig();
+        sm2.Plc.ModelIndexes = new List<ModelIndexItem>
+        {
+            new ModelIndexItem { ModelName = "Z121-A", ModelIndex = 1 },
+            new ModelIndexItem { ModelName = "U171-A", ModelIndex = 2 },
+        };
+        sm2.ProductModels = new List<string> { "Z121-A", "U171-A", "daf" };
+        Eq("删除当前型号→回落第一个", "Z121-A", ConfigStore.SyncProductModelsFromIndexes(sm2, "daf"));
+
+        // 映射表为空（异常/未初始化）→ 不动候选，当前型号原样返回（交 ApplyDefaults 兜底）。
+        var sm3 = new AppConfig();
+        sm3.Plc.ModelIndexes.Clear();
+        sm3.ProductModels = new List<string> { "A", "B" };
+        string smCur3 = ConfigStore.SyncProductModelsFromIndexes(sm3, "B");
+        Check("映射表空时不动候选", sm3.ProductModels.Count == 2 && sm3.ProductModels[0] == "A");
+        Eq("映射表空时当前型号原样返回", "B", smCur3);
+
         // —— EnsureStationMap 对齐：缺补 true，多截断 ——
-        var s1 = new AppConfig { Cameras = CameraConfig.DefaultCameras(), ProductModel = "U171" };
+        var s1 = new AppConfig { Cameras = CameraConfig.DefaultCameras(), ProductModel = "U171-A" };
         s1.Display.WindowEnabled.Clear();
         InvokePrivateStatic(tStore, "EnsureStationMap", s1);
         Check("enabled补到21全true", s1.Display.WindowEnabled.Count == 21 && s1.Display.WindowEnabled.All(x => x));
@@ -2707,16 +2872,16 @@ internal static class TestRunner
 
         // —— 布局边界：AutoFitLayout透传 / Starts边界 / DefaultMap边界 / Resolve回退矩阵 / Valid空集 ——
         var lcams = CameraConfig.DefaultCameras();
-        var af = DisplayConfig.AutoFitLayout(lcams, "U171");
-        var rl = DisplayConfig.ResolveLayout(lcams, "U171", true, 1, 1);
+        var af = DisplayConfig.AutoFitLayout(lcams, "U171-A");
+        var rl = DisplayConfig.ResolveLayout(lcams, "U171-A", true, 1, 1);
         Check("AutoFitLayout=ResolveLayout(auto)", af.rows == rl.rows && af.cols == rl.cols && af.windowCount == rl.windowCount);
-        Check("Starts null→空", DisplayConfig.AutoFitCameraStarts(null, "U171").Count == 0);
+        Check("Starts null→空", DisplayConfig.AutoFitCameraStarts(null, "U171-A").Count == 0);
         var startsNull = DisplayConfig.AutoFitCameraStarts(
             new List<CameraConfig> { null, new CameraConfig
             {
                 ModelStationPrograms = new List<ModelStationPrograms>
                 {
-                    new ModelStationPrograms { ModelName = "U171", Programs = new List<StationProgramItem>
+                    new ModelStationPrograms { ModelName = "U171-A", Programs = new List<StationProgramItem>
                     {
                         new StationProgramItem { StationNo = 1, ProgramNo = 0 },
                         new StationProgramItem { StationNo = 2, ProgramNo = 1 },
@@ -2724,11 +2889,11 @@ internal static class TestRunner
                         new StationProgramItem { StationNo = 4, ProgramNo = 3 }
                     } }
                 }
-            } }, "U171");
+            } }, "U171-A");
         Check("Starts含null占位", startsNull.Count == 2 && startsNull[0] == 1 && startsNull[1] == 1);
-        var trunc = DisplayConfig.DefaultWindowPointMap(lcams, "U171", 2);
+        var trunc = DisplayConfig.DefaultWindowPointMap(lcams, "U171-A", 2);
         Check("Map截断2条", trunc.Count == 2 && trunc[0].StationNo == 1);
-        var zero = DisplayConfig.DefaultWindowPointMap(lcams, "U171", 0);
+        var zero = DisplayConfig.DefaultWindowPointMap(lcams, "U171-A", 0);
         Check("Map windowCount=0→1个null", zero.Count == 1 && zero[0] == null);
         var zeroId = DisplayConfig.DefaultWindowPointMap(
             new List<CameraConfig> { new CameraConfig
@@ -2736,31 +2901,31 @@ internal static class TestRunner
                 CameraId = 0,
                 ModelStationPrograms = new List<ModelStationPrograms>
                 {
-                    new ModelStationPrograms { ModelName = "U171", Programs = new List<StationProgramItem>
+                    new ModelStationPrograms { ModelName = "U171-A", Programs = new List<StationProgramItem>
                     {
                         new StationProgramItem { StationNo = 5, ProgramNo = 1 }
                     } }
                 }
-            } }, "U171", 1);
+            } }, "U171-A", 1);
         Check("CameraId0用行序", zeroId.Count == 1 && zeroId[0] != null && zeroId[0].CameraId == 1);
         Check("Map含null相机不崩",
-            DisplayConfig.DefaultWindowPointMap(new List<CameraConfig> { null }, "U171", 1).Count == 1);
-        var rwNull = DisplayConfig.ResolveWindowPointMap(lcams, "U171", null, 21);
+            DisplayConfig.DefaultWindowPointMap(new List<CameraConfig> { null }, "U171-A", 1).Count == 1);
+        var rwNull = DisplayConfig.ResolveWindowPointMap(lcams, "U171-A", null, 21);
         Check("Resolve maps=null→默认", rwNull.Count == 21 && rwNull[0].CameraId == 2);
         var rwEmpty = DisplayConfig.ResolveWindowPointMap(lcams, "", null, 21);
         Check("Resolve空型号→默认", rwEmpty.Count == 21);
         var userMaps = new List<ModelWindowPointMap>
         {
-            new ModelWindowPointMap { ModelName = "u171", Points = DisplayConfig.DefaultWindowPointMap(lcams, "U171", 21) }
+            new ModelWindowPointMap { ModelName = "u171-a", Points = DisplayConfig.DefaultWindowPointMap(lcams, "U171-A", 21) }
         };
         Check("Resolve型号大小写命中用户表",
-            DisplayConfig.ResolveWindowPointMap(lcams, "U171", userMaps, 21)[0].CameraId == 2);
+            DisplayConfig.ResolveWindowPointMap(lcams, "U171-A", userMaps, 21)[0].CameraId == 2);
         var shortMaps = new List<ModelWindowPointMap>
         {
-            new ModelWindowPointMap { ModelName = "U171",
+            new ModelWindowPointMap { ModelName = "U171-A",
                 Points = new List<WindowPointItem> { new WindowPointItem { CameraId = 2, StationNo = 1 } } }
         };
-        Check("Resolve长度错→默认", DisplayConfig.ResolveWindowPointMap(lcams, "U171", shortMaps, 21).Count == 21);
+        Check("Resolve长度错→默认", DisplayConfig.ResolveWindowPointMap(lcams, "U171-A", shortMaps, 21).Count == 21);
         Check("Valid空列表→true", DisplayConfig.PointMapValidForCameras(lcams, new List<WindowPointItem>()));
         Check("Valid cameras=null全null→true",
             DisplayConfig.PointMapValidForCameras(null, new List<WindowPointItem> { null, null }));
@@ -2779,8 +2944,8 @@ internal static class TestRunner
             ModelStationPrograms = new List<ModelStationPrograms>
             {
                 null,
-                new ModelStationPrograms { ModelName = "U171", Programs = null },
-                new ModelStationPrograms { ModelName = "U171", Programs = new List<StationProgramItem>
+                new ModelStationPrograms { ModelName = "U171-A", Programs = null },
+                new ModelStationPrograms { ModelName = "U171-A", Programs = new List<StationProgramItem>
                 {
                     new StationProgramItem { StationNo = 2, ProgramNo = 8 }
                 } }
@@ -2788,7 +2953,7 @@ internal static class TestRunner
         };
         Check("ProgramsFor null→默认", pf.ProgramsFor(null).Count == 1);
         Check("ProgramsFor空白→默认", pf.ProgramsFor("   ").Count == 1);
-        Check("ProgramsFor跳null元命中", pf.ProgramsFor("u171").Count == 1 && pf.ProgramsFor("u171")[0].StationNo == 2);
+        Check("ProgramsFor跳null元命中", pf.ProgramsFor("u171-a").Count == 1 && pf.ProgramsFor("u171-a")[0].StationNo == 2);
 
         // —— 小驼峰键名（混淆豁免根基）：相机/映射/显示关键字段 ——
         // 注意：AppConfig.Cameras 初始化器是空列表（V1.9.9 防4台叠加），相机字段键名需带一台相机才出现

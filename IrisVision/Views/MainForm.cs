@@ -964,9 +964,12 @@ namespace IrisVision.Views
         // ────────────── 产品型号下拉（V2.8）──────────────
         /// <summary>
         /// 填充"产品型号"下拉（V2.8，可重入：构造与设置保存热更都会调用）。
-        /// 候选 = 预置型号（AppConfig.DefaultProductModels）∪ 配置已有型号（_config.ProductModels），
-        /// 去重、忽略空白、当前配置型号不在候选时补进去——保证 appconfig 缺 productModels 字段/
-        /// 为空时标题栏也直接能下拉选 U171/Z121（现场型号写死预置，无需依赖配置文件）。
+        /// 候选 = 配置已有型号（_config.ProductModels），去重、忽略空白、当前配置型号不在候选时
+        /// 补进去——保证 appconfig 缺 productModels 字段/为空时标题栏也能正常显示（ApplyDefaults
+        /// 在加载时已把空候选播种成现场默认四型号）。
+        /// 【V2.18.49 红线】**不再恒并入 DefaultProductModels**：旧实现把预置四型号无条件放在候选
+        /// 最前，用户在产品型号配置弹窗删除的型号会一直出现在主界面下拉里（"删不掉"的另一半根因）。
+        /// 预置型号只是首次启动/空配置的默认值，不是保留名单。
         /// DropDownStyle=DropDownList 只能从清单选（型号只认候选，不乱输）。
         /// 【防误触】填充/选中期间置 _modelComboInit=true，屏蔽 SelectedIndexChanged，
         /// 只有"用户真实选择"才进入 SwitchModel。
@@ -979,13 +982,10 @@ namespace IrisVision.Views
             {
                 cmbModel.Items.Clear();
                 var candidates = new List<string>();
-                // ① 预置三型号优先（用户要求"直接预置"）：即便配置为空也恒可下拉选到
-                foreach (var m in AppConfig.DefaultProductModels())
-                    if (!string.IsNullOrWhiteSpace(m)) candidates.Add(m);
-                // ② 配置里追加的型号（设置页手输保存自动加入的）合进来
+                // ① 配置里的型号候选（唯一来源；空配置已由 ConfigStore.ApplyDefaults 播种默认型号）
                 foreach (var m in _config.ProductModels ?? new List<string>())
                     if (!string.IsNullOrWhiteSpace(m) && !candidates.Contains(m)) candidates.Add(m);
-                // ③ 当前配置型号（_config.ProductModel）不在候选时补上，防下拉空白
+                // ② 当前配置型号（_config.ProductModel）不在候选时补上，防下拉空白
                 string cur = (_config.ProductModel ?? "").Trim();
                 if (cur.Length > 0 && !candidates.Contains(cur)) candidates.Add(cur);
                 foreach (var m in candidates) cmbModel.Items.Add(m);

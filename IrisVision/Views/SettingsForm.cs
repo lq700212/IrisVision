@@ -68,7 +68,7 @@ namespace IrisVision.Views
         //   ① UpdateAutoFitUi 自适应铺排计算用的型号；
         //   ② 打开"窗口/点位配置"（WindowPointForm）时的初始型号；
         //   ③ OnSave 写 _cfg.ProductModel 的值（保存不改变当前型号，只原样写回）。
-        // 取值优先级 = MainForm 标题栏当前选中值 > 配置 ProductModel > 预置第一候选（U171）。
+        // 取值优先级 = MainForm 标题栏当前选中值 > 配置 ProductModel > 预置第一候选（U171-A）。
         // WindowPointForm 里切型号经 modelLink 回调更新本字段（延迟生效，点保存才落盘）。
         private string _currentModel;
 
@@ -571,11 +571,19 @@ namespace IrisVision.Views
                 {
                     if (KxFrostDialog.ShowDialog(dlg, this) == DialogResult.OK)
                     {
-                        // 弹窗确定后：确认编辑结果已写回 _cfg.Plc.ModelIndexes。
-                        // 无需额外动作——配置引用是同一个对象，保存/热更时自然带上。
+                        // 【V2.18.49 删除型号真正生效】弹窗只改映射表；候选列表 ProductModels 必须
+                        // 立即同步（被删型号从候选移除、新增型号加入），否则保存/加载时
+                        // ConfigStore.EnsureModelIndexes 会按旧候选把删掉的型号补回映射表，
+                        // 现场表现就是"删除不生效、重新打开弹窗又出现"。
+                        // 同时修正当前型号：若用户删掉的正是当前型号，回落到映射表第一个，
+                        // 防止 OnSave 又把它写回 ProductModel/ProductModels（再次复活）。
+                        _currentModel = ConfigStore.SyncProductModelsFromIndexes(_cfg, _currentModel);
                         LogHelper.Info("产品型号配置已更新：" + string.Join("/",
                             (_cfg.Plc.ModelIndexes ?? new List<ModelIndexItem>())
                             .ConvertAll(x => (x.ModelName ?? "") + "=" + x.ModelIndex)));
+                        LogHelper.Info("型号候选已同步（删除生效）："
+                            + string.Join("/", _cfg.ProductModels ?? new List<string>())
+                            + "；当前型号=" + (_currentModel ?? ""));
                     }
                 }
             };
@@ -656,9 +664,10 @@ namespace IrisVision.Views
                                                      (int)nudRows.Value, (int)nudCols.Value,
                                                      CollectCamerasFromGrid(),
                                                      _cfg.Display.WindowEnabled,
-                                                     AppConfig.DefaultProductModels()
-                                                         .Union(_cfg.ProductModels ?? new List<string>())
-                                                         .ToList(),
+                                                     // 【V2.18.49】型号候选只取配置 ProductModels（唯一权威=型号配置
+                                                     // 弹窗里的映射表）。不再 Union DefaultProductModels——
+                                                     // 否则用户删掉的预置型号在本下拉里依旧可选、等于没删。
+                                                     (_cfg.ProductModels ?? new List<string>()).ToList(),
                                                      chkAutoFit.Checked,
                                                      _currentModel ?? "",
                                                      _cfg.Display.WindowPointMaps,
@@ -800,8 +809,8 @@ namespace IrisVision.Views
                 "上位机从站监听端口（Modbus TCP 标准 502，需与汇川主站通讯指令里的端口一致）。\r\n保存后即时生效（自动重启从站监听）。",
                 "Slave listen port (Modbus TCP standard 502, must match the master's comm instruction port).\r\nTakes effect immediately after Save."));
             tip.SetToolTip(btnModelConfig, I18n.T(
-                "打开【产品型号配置】对话框（V2.14.14）：用表格维护\"型号名称 ↔ PLC 序号(40007)\"映射。\r\n表格两列：序号、型号名称；前几行默认预载当前已有型号与序号，可增删改。\r\n【确定】把当前对应关系保存到配置（重启后自动加载），【取消】关闭不保存。\r\n现场默认 Z121=1、U171=2；每次扫码上位机先写 40007=本序号，再写 40008~40012=型号 ASCII 字符串。",
-                "Model Config dialog: maintain the \"model name ↔ PLC index (40007)\" mapping in a table.\r\nTwo columns: index, model name. Default rows are preloaded from current config; add/edit/delete freely.\r\nOK writes back to config, Cancel discards. Site defaults: Z121=1, U171=2."));
+                "打开【产品型号配置】对话框（V2.14.14）：用表格维护\"型号名称 ↔ PLC 序号(40007)\"映射。\r\n表格两列：序号、型号名称；前几行默认预载当前已有型号与序号，可增删改。\r\n【确定】把当前对应关系保存到配置（重启后自动加载），【取消】关闭不保存。\r\n现场默认 Z121-A/B/C=1、U171-A=2；每次扫码上位机先写 40007=本序号，再写 40008~40012=型号 ASCII 字符串。",
+                "Model Config dialog: maintain the \"model name ↔ PLC index (40007)\" mapping in a table.\r\nTwo columns: index, model name. Default rows are preloaded from current config; add/edit/delete freely.\r\nOK writes back to config, Cancel discards. Site defaults: Z121-A/B/C=1, U171-A=2."));
             tip.SetToolTip(nudRows, I18n.T(
                 "主界面显示窗口的行数。窗口总数 = max(行×列, 点位数 + 额外窗口数)，放不下点位会自动补行；保存后即时生效。\r\n新增窗口的存图点位默认=窗口编号，可在下方\"窗口/点位配置...\"里改。\r\n勾选\"自适应\"后本框自动置灰（行数由相机点位表自动计算）。",
                 "Number of rows in the main window matrix. Total windows = max(rows×columns, points + extra windows); rows grow automatically if points don't fit. Takes effect after Save.\r\nNew windows default to point = window index, changeable in Window/Point Config below.\r\nGreyed out while Auto Fit is checked (rows auto-computed from camera point tables)."));
@@ -911,16 +920,14 @@ namespace IrisVision.Views
             // V2.8：型号同时决定"点位→相机程序号"查哪张表。
             // V2.14.24：设置页已删"产品型号"下拉，_currentModel = 打开时主界面标题栏选中值（或
             // WindowPointForm 里改过的值）——保存只原样写回、不改变当前型号；型号集合的增删统一
-            // 在"产品型号配置…"弹窗（ModelIndexEditForm → plc.modelIndexes）里做，保存时
-            // ConfigStore.EnsureModelIndexes 会把型号集合与映射表双向对齐（见 ConfigStore）。
-            string model = (_currentModel ?? "").Trim();
-            _cfg.ProductModel = model;
-            if (model.Length > 0)
-            {
-                var models = _cfg.ProductModels ?? (_cfg.ProductModels = new List<string>());
-                if (!models.Any(x => string.Equals(x, model, StringComparison.OrdinalIgnoreCase)))
-                    models.Add(model);
-            }
+            // 在"产品型号配置…"弹窗（ModelIndexEditForm → plc.modelIndexes）里做。
+            // 【V2.18.49】保存前按映射表再同步一次候选列表 + 修正当前型号：
+            //   ① 用户删掉的型号绝不能再从 ProductModels 漏回来（否则 EnsureModelIndexes 会补回，
+            //      "型号删除不生效"复现）；
+            //   ② 当前型号若已被删除，自动回落到映射表第一个（不允许悬空型号）；
+            //   ③ **不再把 _currentModel 追加进 ProductModels**——候选列表的唯一权威是映射表。
+            _currentModel = ConfigStore.SyncProductModelsFromIndexes(_cfg, _currentModel);
+            _cfg.ProductModel = (_currentModel ?? "").Trim();
             // V2.14.14：型号→PLC 序号映射由"产品型号配置"弹窗（btnModelConfig → ModelIndexEditForm）
             // 统一维护（确定才写回 _cfg.Plc.ModelIndexes）。这里不再对单个型号写序号——保存时
             // ConfigStore.EnsureModelIndexes 会自动补齐候选型号里缺失的映射，见 ConfigStore.Save。

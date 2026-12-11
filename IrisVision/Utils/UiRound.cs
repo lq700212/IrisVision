@@ -52,6 +52,19 @@ namespace IrisVision.Utils
         /// </summary>
         public const string HeaderTag = "IrisDialogHeader";
 
+        /// <summary>
+        /// 链接式按钮的**语义标记**（V2.18.49）。
+        /// <para><b>用途</b>：登录窗的"修改密码 / 返回登录"这类入口在视觉上是<b>纯文字链接</b>
+        /// （无胶囊底、无 1px 描边），但控件本体仍是 <see cref="KxPillButton"/> 以保留
+        /// Tab 焦点、回车触发与手型光标。把它的 <c>Tag</c> 设成本常量，
+        /// <see cref="StyleButtons"/> 就会按"链接档"上色，而不是当成次按钮刷成浅灰胶囊+灰边。</para>
+        /// <para><b>为什么不能只在窗体里设一次颜色</b>：<see cref="StyleButtons"/> 在构造末尾、
+        /// 窗体 Shown、换肤后都会重刷（幂等），窗体里手设的 Accent/BorderWidth 会被覆盖回次按钮；
+        /// 语义必须通过 Tag 持久化，才能每次重刷都还原成链接观感。
+        /// （现场实拍：不设标记时"修改密码"按钮是一枚浅灰胶囊 + 灰描边，边缘发花像杂色。）</para>
+        /// </summary>
+        public const string LinkButtonTag = "IrisLinkButton";
+
         // ────────────── 拖动窗体用的 Win32（无边框窗体没有系统标题栏）──────────────
         // 【混淆兼容】显式写 EntryPoint：混淆器会重命名本类的方法名，
         // P/Invoke 默认按方法名找导出函数会"找不到入口点"直接抛 DllNotFoundException。
@@ -227,7 +240,26 @@ namespace IrisVision.Utils
             //    ⚠️ 状态色块模式（UseBackColorAsAccent=true，如 WindowPointForm 的
             //    点位格子）**跳过配色**——它的底色就是业务状态色，不能被刷成次按钮灰。
             Color raw = b.BackColor;
-            if (b.UseBackColorAsAccent)
+            if (string.Equals(b.Tag as string, LinkButtonTag, StringComparison.Ordinal))
+            {
+                // 链接式按钮（V2.18.49）：无胶囊底、无描边、品牌蓝字。
+                // 常态底取 AppTheme.Surface（= 父面板被 ApplyTo 刷成的底色），
+                // 视觉上等同"透明"，但**必须是实色**——KxPillButton.OnPaintBackground
+                // 是空实现（背景全由 OnPaint 画），给 Color.Transparent 会让圆角内的
+                // 未填充区域露出双缓冲缓冲区的初始内容（实测为黑/脏色）。
+                // 悬停/按下给极淡蓝，作为纯文字链接的点击反馈。
+                b.Accent = AppTheme.Surface;
+                b.ForeColor = AppTheme.PrimaryBlue;
+                b.BorderColor = Color.Transparent;
+                b.BorderWidth = 0;
+                b.HoverBackColor = AppTheme.IsDark
+                    ? Color.FromArgb(42, 56, 72)
+                    : Color.FromArgb(232, 242, 252);
+                b.PressedBackColor = AppTheme.IsDark
+                    ? Color.FromArgb(52, 68, 86)
+                    : Color.FromArgb(214, 232, 247);
+            }
+            else if (b.UseBackColorAsAccent)
             {
                 // 只定形状（颜色由宿主 RefreshCells 按状态设置）。
             }
@@ -354,19 +386,21 @@ namespace IrisVision.Utils
         /// 圆角矩形 / 胶囊的绘制路径（V2.18.21）。
         /// <para>与 <see cref="RoundRegion"/> 用同一套尺寸/半径，保证"裁剪边界 ==
         /// 绘制边界"（V2.18.15 红线，差 1px 圆角就会被 1-bit Region 切成锯齿）。</para>
-        /// <para><b>X/Y 偏移补偿（V2.18.21 实测坑）</b>：库内 <c>KxRoundPath.InnerPath(Rectangle)</c>
-        /// 只按 Width/Height 从 (0,0) 建路径，<b>完全忽略 rect.X / rect.Y</b>——直接转发会把
-        /// "画在卡片中下部"的点位胶囊、左上角徽标、抓手短横全部画到控件左上角（错位/重叠）。
-        /// 故这里统一在返回前按 rect.X/Y 平移；调用方传任意偏移矩形都正确，禁止各自再补平移。</para>
+        /// <para><b>【X/Y 语义：库 V1.8.4 起由库负责平移，宿主禁止再补】</b>
+        /// 库 <c>KxRoundPath.InnerPath(Rectangle)</c> 自 **V1.8.4** 起会按 rect.X/Y 平移路径
+        /// （内部 <c>TranslateTo</c>）；V2.18.21 当时库还"只按宽高从 (0,0) 起笔、忽略 X/Y"，
+        /// 宿主曾在返回后补过一次 <see cref="TranslatePathTo"/>。**合并库 V1.8.4 后必须删掉
+        /// 那次补平移**——两处都平移 = 双重偏移：点位方块/高亮条/抓手短横会被画到两倍坐标处
+        /// （实拍表现为"方块跑到格子右下、高亮条压到下一行"）。改库的 InnerPath 平移逻辑前
+        /// 先读本条，别让宿主与库各管一半。</para>
         /// </summary>
-        /// <param name="rect">绘制矩形（可带 X/Y 偏移，内部会补偿）。</param>
+        /// <param name="rect">绘制矩形（可带 X/Y 偏移，库内已平移，调用方无需处理）。</param>
         /// <param name="pill">true=胶囊（半径=短边一半）；false=圆角矩形（取 radius）。</param>
         /// <param name="radius">圆角半径（px），仅 pill=false 时生效。</param>
         public static GraphicsPath RoundPath(Rectangle rect, bool pill, int radius = 8)
         {
-            GraphicsPath path = KxRoundPath.InnerPath(rect, pill, radius);
-            TranslatePathTo(path, rect);
-            return path;
+            // 直接转发：V1.8.4 起库已按 rect.X/Y 平移，这里不能再补（否则双重偏移）。
+            return KxRoundPath.InnerPath(rect, pill, radius);
         }
 
         /// <summary>
@@ -395,7 +429,10 @@ namespace IrisVision.Utils
 
         /// <summary>
         /// 把"从 (0,0) 构建的路径"平移到 rect.X / rect.Y（偏移为 0 时原样返回）。
-        /// 内部小工具，供 <see cref="RoundPath(Rectangle,bool,int)"/> 与描边重载共用。
+        /// <para><b>只给"库入口本身不收矩形"的场景用</b>：目前仅
+        /// <see cref="RoundStrokePath(Rectangle,bool,int,int)"/>（库 <c>StrokePath</c>
+        /// 只收宽高、从 (0,0) 起笔）。<see cref="RoundPath(Rectangle,bool,int)"/> **不要**
+        /// 再用它——库 V1.8.4 起 <c>InnerPath</c> 自己会平移，重复平移就是双重偏移。</para>
         /// </summary>
         private static void TranslatePathTo(GraphicsPath path, Rectangle rect)
         {

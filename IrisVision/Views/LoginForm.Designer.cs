@@ -101,7 +101,7 @@ namespace IrisVision.Views
             this.pnlLogin.TabIndex = 1;
             // 
             // lblUser
-            // 用户名标签：与输入框左边缘垂直对齐（框 y=26 高25，标签 y=30 高19 → 视觉居中）
+            // 用户名标签：与输入框左边缘垂直对齐（框 y=22 高34，标签 y=30 高19 → 视觉居中）
             // 
             this.lblUser.AutoSize = true;
             this.lblUser.Font = new System.Drawing.Font("Microsoft YaHei", 10F);
@@ -114,11 +114,15 @@ namespace IrisVision.Views
             // 
             // txtUser
             // 管理员用户名输入框：宽 240 与密码框对齐，Tab 顺序第一位
+            // 【V2.18.49】AutoSize=false + Height=34：单行 TextBox 默认 AutoSize=true 时高度
+            // 由字体决定（10pt 雅黑只有 25px），显式关掉才能加高；KxPillInputConverter 的外壳
+            // 几何会跟着本框高度自动重算（见 ShellInsetFor），无需手调外壳。
             // 
+            this.txtUser.AutoSize = false;
             this.txtUser.Font = new System.Drawing.Font("Microsoft YaHei", 10F);
-            this.txtUser.Location = new System.Drawing.Point(112, 26);
+            this.txtUser.Location = new System.Drawing.Point(112, 22);
             this.txtUser.Name = "txtUser";
-            this.txtUser.Size = new System.Drawing.Size(240, 25);
+            this.txtUser.Size = new System.Drawing.Size(240, 34);
             this.txtUser.TabIndex = 1;
             // 
             // lblPwd
@@ -126,7 +130,7 @@ namespace IrisVision.Views
             this.lblPwd.AutoSize = true;
             this.lblPwd.Font = new System.Drawing.Font("Microsoft YaHei", 10F);
             this.lblPwd.ForeColor = System.Drawing.Color.FromArgb(((int)(((byte)(52)))), ((int)(((byte)(73)))), ((int)(((byte)(94)))));
-            this.lblPwd.Location = new System.Drawing.Point(24, 70);
+            this.lblPwd.Location = new System.Drawing.Point(24, 76);
             this.lblPwd.Name = "lblPwd";
             this.lblPwd.Size = new System.Drawing.Size(61, 19);
             this.lblPwd.TabIndex = 2;
@@ -135,10 +139,11 @@ namespace IrisVision.Views
             // txtPwd
             // 密码输入框：圆点显示（UseSystemPasswordChar），回车即登录
             // 
+            this.txtPwd.AutoSize = false;
             this.txtPwd.Font = new System.Drawing.Font("Microsoft YaHei", 10F);
-            this.txtPwd.Location = new System.Drawing.Point(112, 66);
+            this.txtPwd.Location = new System.Drawing.Point(112, 68);
             this.txtPwd.Name = "txtPwd";
-            this.txtPwd.Size = new System.Drawing.Size(240, 25);
+            this.txtPwd.Size = new System.Drawing.Size(240, 34);
             this.txtPwd.TabIndex = 3;
             this.txtPwd.UseSystemPasswordChar = true;
             // 
@@ -147,26 +152,42 @@ namespace IrisVision.Views
             // 见 SecurityUtil.SaveRememberedLogin(bool isDev,...)）；取消勾选登录成功时删除旧记录
             // （ClearRememberedLogin）。V1.12.21：管理员/开发者各自记住，登录成功互斥清除对方
             // 
+            // 【V2.18.50 间距口径（用户反馈"间隔距离有问题"）】输入框由 25 加高到 34 后，
+            // 密码框底(102) → 复选框顶 只剩 6px，视觉上贴着密码框；而复选框 → 按钮行
+            // 有 13~15px，三段节奏不匀。
+            // 设计值取 117 的算法（**按 FitDialog 1.25 倍屏上视觉**，不是设计态几何）：
+            //   CheckBox 是 AutoSize + 9.5pt，`Control.Scale` 不缩放字体 → 它的 23px 高
+            //   在缩放后仍是 23px（坐标会 ×1.25）。屏上以"密码框壳底 127、按钮顶 186"
+            //   为两端，复选框视觉中心 = 146+11.5 = 157.5 ≈ 中点 156.5，上下各约 20px 才均匀。
+            //   ⚠️ 若按未缩放的设计态取 114，屏上会偏上 3px（下方留 24、上方仅 18）。
+            // 改本行 y 必须同步 btnChangePwd / btnLogin（共享按钮行，中心对齐）。
+            // 
             this.chkRemember.AutoSize = true;
             this.chkRemember.Font = new System.Drawing.Font("Microsoft YaHei", 9.5F);
             this.chkRemember.ForeColor = System.Drawing.Color.FromArgb(((int)(((byte)(52)))), ((int)(((byte)(73)))), ((int)(((byte)(94)))));
-            this.chkRemember.Location = new System.Drawing.Point(112, 96);
+            this.chkRemember.Location = new System.Drawing.Point(112, 117);
             this.chkRemember.Name = "chkRemember";
             this.chkRemember.Size = new System.Drawing.Size(100, 23);
             this.chkRemember.TabIndex = 7;
             this.chkRemember.Text = "记住密码";
             // 
             // btnChangePwd
-            // 链接式"修改密码"：无边框、蓝字，点击切到改密码面板（ShowChangePwdPanel）
+            // 链接式"修改密码"：无底无边框、蓝字，点击切到改密码面板（ShowChangePwdPanel）。
+            // 【V2.18.49】Tag=UiRound.LinkButtonTag：UiRound.StyleButtons 会按"链接档"上色
+            // （面板同色底 + 0 描边 + 品牌蓝字 + 极淡蓝悬停底），不再被当成次按钮刷成浅灰胶囊
+            // （现场反馈"按钮边缘有杂色"就是次按钮的浅灰底 + 1px 灰描边）。
+            // 宽度由 ApplyLanguage 按文字实测值收缩（KxPillButton 文字恒居中绘制，TextAlign 无效）。
+            // 【V2.18.50】y=151：与 btnLogin（y=149 高38）同一按钮行、中心对齐（见 btnLogin 注释）。
             // 
             this.btnChangePwd.FlatAppearance.BorderSize = 0;
             this.btnChangePwd.FlatStyle = System.Windows.Forms.FlatStyle.Flat;
             this.btnChangePwd.Font = new System.Drawing.Font("Microsoft YaHei", 10F);
             this.btnChangePwd.ForeColor = System.Drawing.Color.FromArgb(((int)(((byte)(52)))), ((int)(((byte)(152)))), ((int)(((byte)(219)))));
-            this.btnChangePwd.Location = new System.Drawing.Point(24, 140);
+            this.btnChangePwd.Location = new System.Drawing.Point(24, 151);
             this.btnChangePwd.Name = "btnChangePwd";
             this.btnChangePwd.Size = new System.Drawing.Size(100, 34);
             this.btnChangePwd.TabIndex = 5;
+            this.btnChangePwd.Tag = IrisVision.Utils.UiRound.LinkButtonTag;
             this.btnChangePwd.Text = "修改密码";
             this.btnChangePwd.TextAlign = System.Drawing.ContentAlignment.MiddleLeft;
             this.btnChangePwd.UseVisualStyleBackColor = true;
@@ -174,13 +195,15 @@ namespace IrisVision.Views
             // 
             // btnLogin
             // 蓝色主按钮"登录"：回车触发（Form.AcceptButton），校验在 LoginForm.BtnLogin_Click
+            // 【V2.18.50】y=149：与复选框底(137) 留 12px；与 btnChangePwd（y=151 高34）中心对齐
+            // （149+19 = 151+17 = 168）。改 y 时两者必须一起算。
             // 
             this.btnLogin.BackColor = System.Drawing.Color.FromArgb(((int)(((byte)(52)))), ((int)(((byte)(152)))), ((int)(((byte)(219)))));
             this.btnLogin.FlatAppearance.BorderSize = 0;
             this.btnLogin.FlatStyle = System.Windows.Forms.FlatStyle.Flat;
             this.btnLogin.Font = new System.Drawing.Font("Microsoft YaHei", 10F, System.Drawing.FontStyle.Bold);
             this.btnLogin.ForeColor = System.Drawing.Color.White;
-            this.btnLogin.Location = new System.Drawing.Point(248, 136);
+            this.btnLogin.Location = new System.Drawing.Point(248, 149);
             this.btnLogin.Name = "btnLogin";
             this.btnLogin.Size = new System.Drawing.Size(104, 38);
             this.btnLogin.TabIndex = 6;
@@ -209,11 +232,12 @@ namespace IrisVision.Views
             this.pnlChangePwd.TabIndex = 2;
             // 
             // lblOldPwd
+            // 【V2.18.50】标签 y = 输入框顶 + 8（34 高框内 19 高标签垂直居中）。
             // 
             this.lblOldPwd.AutoSize = true;
             this.lblOldPwd.Font = new System.Drawing.Font("Microsoft YaHei", 10F);
             this.lblOldPwd.ForeColor = System.Drawing.Color.FromArgb(((int)(((byte)(52)))), ((int)(((byte)(73)))), ((int)(((byte)(94)))));
-            this.lblOldPwd.Location = new System.Drawing.Point(24, 28);
+            this.lblOldPwd.Location = new System.Drawing.Point(24, 22);
             this.lblOldPwd.Name = "lblOldPwd";
             this.lblOldPwd.Size = new System.Drawing.Size(61, 19);
             this.lblOldPwd.TabIndex = 0;
@@ -221,11 +245,15 @@ namespace IrisVision.Views
             // 
             // txtOldPwd
             // 原密码（=当前密码），验证正确才允许改；圆点显示
+            // 【V2.18.49】AutoSize=false + Height=34（原因见 txtUser 注释）。
+            // 【V2.18.50】y=14：三行输入框统一 46px 行距（34 框高 + 12 净距），
+            // 与登录面板的行间距口径一致（原来 40px 行距 → 净距仅 6px，太挤）。
             // 
+            this.txtOldPwd.AutoSize = false;
             this.txtOldPwd.Font = new System.Drawing.Font("Microsoft YaHei", 10F);
-            this.txtOldPwd.Location = new System.Drawing.Point(112, 24);
+            this.txtOldPwd.Location = new System.Drawing.Point(112, 14);
             this.txtOldPwd.Name = "txtOldPwd";
-            this.txtOldPwd.Size = new System.Drawing.Size(240, 25);
+            this.txtOldPwd.Size = new System.Drawing.Size(240, 34);
             this.txtOldPwd.TabIndex = 1;
             this.txtOldPwd.UseSystemPasswordChar = true;
             // 
@@ -242,11 +270,13 @@ namespace IrisVision.Views
             // 
             // txtNewPwd
             // 新密码：至少 6 位（界面校验），圆点显示
+            // 【V2.18.50】y=60：上一行底 48 + 12（行距 46）。
             // 
+            this.txtNewPwd.AutoSize = false;
             this.txtNewPwd.Font = new System.Drawing.Font("Microsoft YaHei", 10F);
-            this.txtNewPwd.Location = new System.Drawing.Point(112, 64);
+            this.txtNewPwd.Location = new System.Drawing.Point(112, 60);
             this.txtNewPwd.Name = "txtNewPwd";
-            this.txtNewPwd.Size = new System.Drawing.Size(240, 25);
+            this.txtNewPwd.Size = new System.Drawing.Size(240, 34);
             this.txtNewPwd.TabIndex = 3;
             this.txtNewPwd.UseSystemPasswordChar = true;
             // 
@@ -255,7 +285,7 @@ namespace IrisVision.Views
             this.lblNewPwd2.AutoSize = true;
             this.lblNewPwd2.Font = new System.Drawing.Font("Microsoft YaHei", 10F);
             this.lblNewPwd2.ForeColor = System.Drawing.Color.FromArgb(((int)(((byte)(52)))), ((int)(((byte)(73)))), ((int)(((byte)(94)))));
-            this.lblNewPwd2.Location = new System.Drawing.Point(24, 108);
+            this.lblNewPwd2.Location = new System.Drawing.Point(24, 114);
             this.lblNewPwd2.Name = "lblNewPwd2";
             this.lblNewPwd2.Size = new System.Drawing.Size(61, 19);
             this.lblNewPwd2.TabIndex = 4;
@@ -263,11 +293,13 @@ namespace IrisVision.Views
             // 
             // txtNewPwd2
             // 确认新密码：必须与"新密码"完全一致才保存，防止输错
+            // 【V2.18.50】y=106：上一行底 94 + 12（行距 46）。
             // 
+            this.txtNewPwd2.AutoSize = false;
             this.txtNewPwd2.Font = new System.Drawing.Font("Microsoft YaHei", 10F);
-            this.txtNewPwd2.Location = new System.Drawing.Point(112, 104);
+            this.txtNewPwd2.Location = new System.Drawing.Point(112, 106);
             this.txtNewPwd2.Name = "txtNewPwd2";
-            this.txtNewPwd2.Size = new System.Drawing.Size(240, 25);
+            this.txtNewPwd2.Size = new System.Drawing.Size(240, 34);
             this.txtNewPwd2.TabIndex = 5;
             this.txtNewPwd2.UseSystemPasswordChar = true;
             // 
@@ -279,7 +311,7 @@ namespace IrisVision.Views
             this.btnSavePwd.FlatStyle = System.Windows.Forms.FlatStyle.Flat;
             this.btnSavePwd.Font = new System.Drawing.Font("Microsoft YaHei", 10F, System.Drawing.FontStyle.Bold);
             this.btnSavePwd.ForeColor = System.Drawing.Color.White;
-            this.btnSavePwd.Location = new System.Drawing.Point(248, 158);
+            this.btnSavePwd.Location = new System.Drawing.Point(248, 168);
             this.btnSavePwd.Name = "btnSavePwd";
             this.btnSavePwd.Size = new System.Drawing.Size(104, 38);
             this.btnSavePwd.TabIndex = 7;
@@ -288,16 +320,18 @@ namespace IrisVision.Views
             this.btnSavePwd.Click += new System.EventHandler(this.BtnSavePwd_Click);
             // 
             // btnBack
-            // 链接式"返回登录"：无边框蓝字，点击切回登录面板（ShowLoginPanel）
+            // 链接式"返回登录"：无底无边框、蓝字，点击切回登录面板（ShowLoginPanel）。
+            // 【V2.18.49】Tag=UiRound.LinkButtonTag（原因见 btnChangePwd 注释）。
             // 
             this.btnBack.FlatAppearance.BorderSize = 0;
             this.btnBack.FlatStyle = System.Windows.Forms.FlatStyle.Flat;
             this.btnBack.Font = new System.Drawing.Font("Microsoft YaHei", 10F);
             this.btnBack.ForeColor = System.Drawing.Color.FromArgb(((int)(((byte)(52)))), ((int)(((byte)(152)))), ((int)(((byte)(219)))));
-            this.btnBack.Location = new System.Drawing.Point(24, 162);
+            this.btnBack.Location = new System.Drawing.Point(24, 170);
             this.btnBack.Name = "btnBack";
             this.btnBack.Size = new System.Drawing.Size(100, 34);
             this.btnBack.TabIndex = 6;
+            this.btnBack.Tag = IrisVision.Utils.UiRound.LinkButtonTag;
             this.btnBack.Text = "返回登录";
             this.btnBack.TextAlign = System.Drawing.ContentAlignment.MiddleLeft;
             this.btnBack.UseVisualStyleBackColor = true;
@@ -305,12 +339,15 @@ namespace IrisVision.Views
             // 
             // lblPwdHint
             // 改密码提示（灰色小字）：提醒长度与"改完需用新密码登录"
-            // y=135：上方"确认密码框"底部 129（间距 6）与下方"按钮行顶"158（间距 6）等距居中。
+            // 【V2.18.50】y=146：上方"确认密码框"底部 140（间距 6）、下方"按钮行顶"168（间距 5）。
+            // ⚠️ 提示是 AutoSize 宽约 200px（左缘 114 → 右缘 ~314），与右下【保存修改】(x=248)
+            //    在水平方向重叠；因此**垂直方向必须留出净空隙**，绝不能与按钮行贴边/交叠
+            //    （V2.18.49 上一版 y=140 高 17 → 底 157，按钮顶 156，实拍会压住按钮左半）。
             // 
             this.lblPwdHint.AutoSize = true;
             this.lblPwdHint.Font = new System.Drawing.Font("Microsoft YaHei", 9F);
             this.lblPwdHint.ForeColor = System.Drawing.Color.FromArgb(((int)(((byte)(150)))), ((int)(((byte)(150)))), ((int)(((byte)(150)))));
-            this.lblPwdHint.Location = new System.Drawing.Point(114, 135);
+            this.lblPwdHint.Location = new System.Drawing.Point(114, 146);
             this.lblPwdHint.Name = "lblPwdHint";
             this.lblPwdHint.Size = new System.Drawing.Size(220, 17);
             this.lblPwdHint.TabIndex = 8;
@@ -319,6 +356,13 @@ namespace IrisVision.Views
             // LoginForm
             // 【V1.9.4】窗体高度 280→256：下方空白过多，两个面板内容（按钮行最高点 ~196）
             //   在 208 高的面板里仍有余量，不会裁切；横幅 48 + 面板 208 = 256。
+            // 【V2.18.49】输入框由 25 加高到 34 后三行整体下移。
+            // 【V2.18.50】两个面板统一"34px 框 + 12px 净距"节奏（用户反馈登录框间距不匀）：
+            //   登录面板 密码框底 102 → 复选框 117~140（视觉居中，见 chkRemember 注释）
+            //   → 按钮行 149~187，底余 45；
+            //   改密码面板 三行 14/60/106（行距 46）→ 提示 146~163 → 按钮行 168~206，底余 26。
+            //   两面板内容最低点 206 < 面板可视高 232，不裁切。
+            //   改任何一行的 y/高度后，务必按"上一行底 + 间距"逐行重算并复核底部余量。
             // 
             this.AutoScaleDimensions = new System.Drawing.SizeF(8F, 19F);
             this.AutoScaleMode = System.Windows.Forms.AutoScaleMode.Font;

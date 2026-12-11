@@ -49,16 +49,19 @@ namespace IrisVision.Models
         ///   按当前型号点位表条目和（见 DisplayConfig.WindowCountFor），默认值非空才能保证
         ///   【无配置文件首次启动就有对应该型号点位的窗口数】（此前默认空串导致首启按"空型号"
         ///   查点位表 → 全部回退空默认表 → 窗口数塌成 1，主界面只显示一个窗口）。
+        /// 【V2.18.48】型号更名：U171 → U171-A（客户侧只保留 U171-A 这一款），
+        ///   现场旧配置里的 "U171" 由 ConfigStore 自动迁移为 "U171-A"。
         /// </summary>
-        public string ProductModel { get; set; } = "U171";
+        public string ProductModel { get; set; } = "U171-A";
 
         /// <summary>
-        /// 产品型号候选列表（V2.8）：现场可切换的型号清单，默认预置现场型号
-        ///   ["U171", "Z121"]（见 DefaultProductModels）。
+        /// 产品型号候选列表（V2.8）：现场可切换的型号清单，首次启动/空配置时默认预置
+        ///   ["U171-A", "Z121-A", "Z121-B", "Z121-C"]（见 DefaultProductModels）。
         /// 用途：
         ///   ① 主界面标题栏"产品型号"下拉（V2.8，唯一当前型号入口）的候选；型号集合的增删统一走
-        ///     设置页"产品型号配置…"弹窗（PlcConfig.ModelIndexes），ConfigStore.EnsureModelIndexes
-        ///     会把弹窗新增的型号名自动回流进本列表（V2.14.24 起设置窗体已删"产品型号"手输下拉）；
+        ///     设置页"产品型号配置…"弹窗（PlcConfig.ModelIndexes），弹窗确定/保存时
+        ///      ConfigStore.SyncProductModelsFromIndexes 会把本列表同步为映射表里的型号名
+        ///      （V2.18.49 起删除的型号会真正从候选移除，不再复活）；
         ///   ② "窗口/点位配置…"里"点位→相机程序号"映射按型号分表编辑时的型号下拉候选。
         /// 【为什么不写成属性初始化器默认值】与 Cameras 同理（V1.9.9）：Newtonsoft 反序列化对
         ///   已有实例的集合是复用并 Add 进 json 元素而非整值替换，预置默认会把 json 里的型号
@@ -67,12 +70,17 @@ namespace IrisVision.Models
         public List<string> ProductModels { get; set; } = new List<string>();
 
         /// <summary>
-        /// 现场默认产品型号候选（V2.8，见 ProductModels）。两型号对应现场两套相机程序映射：
-        ///   U171：上相机点位 1~20、下相机点位 1~4；Z121：上相机点位 1~26、下相机点位 1~3。
+        /// 现场默认产品型号候选（V2.8，见 ProductModels）。对应现场相机程序映射：
+        ///   U171-A：上相机点位 1~17、下相机点位 1~4；
+        ///   Z121-A/B/C（V2.18.48 由旧 Z121 拆分）：上相机点位 1~18、下相机点位 1~3。
+        ///   三个 Z121 分支型号的上相机程序号不同（见 DefaultCameras），下相机完全相同。
+        /// 【V2.18.49 语义】这是"首次启动/空配置"的默认值，**不是每次都要保留的名单**：
+        ///   用户在"产品型号配置…"弹窗删除的型号不得因为本方法存在而复活
+        ///   （ConfigStore.EnsureModelIndexes 不再把它并入补号集合）。
         /// 返回全新列表实例，调用方可直接 AddRange/复制，不共享引用。
         /// </summary>
         public static List<string> DefaultProductModels() =>
-            new List<string> { "U171", "Z121" };
+            new List<string> { "U171-A", "Z121-A", "Z121-B", "Z121-C" };
 
         /// <summary>主界面显示窗口 / 标题栏配置</summary>
         public DisplayConfig Display { get; set; } = new DisplayConfig();
@@ -235,13 +243,13 @@ namespace IrisVision.Models
         /// <summary>
         /// 本相机按【产品型号】分组的"点位→相机程序号"映射表（V2.8，设置页 WindowPointForm 型号下拉编辑）。
         ///
-        /// 【为什么按型号分表】现场同一台相机的程序库分型号：U171/Z121 等不同产品型号对应的相机
-        ///   程序号不同（例：上相机型号 U171 用 P000~P012、型号 Z121 用 P013~P028，点位归属也不同）。
+        /// 【为什么按型号分表】现场同一台相机的程序库分型号：U171-A/Z121-A/B/C 等不同产品型号对应的
+        ///   相机程序号不同（例：上相机 U171-A 用 P000~P012、Z121-A/B/C 用 P013~P031，点位归属也不同）。
         ///   型号列表来自 AppConfig.ProductModels，切型号后查对应型号的表切程序，型号没配的表就
         ///   回退 StationPrograms 默认表。每张表结构同 StationPrograms（点位→程序号）。
         ///
         /// 【JSON 形态】modelStationPrograms: [
-        ///     { "modelName":"U171", "programs":[ { "stationNo":1, "programNo":0 }, ... ] }, ... ]。
+        ///     { "modelName":"U171-A", "programs":[ { "stationNo":1, "programNo":0 }, ... ] }, ... ]。
         /// </summary>
         public List<ModelStationPrograms> ModelStationPrograms { get; set; } = new List<ModelStationPrograms>();
 
@@ -343,11 +351,13 @@ namespace IrisVision.Models
         /// 其余参数取模型默认。
         /// 【V2.8 预置型号映射】每台相机按型号预置"点位→程序号"表（ModelStationPrograms，
         ///   现场定稿，见下）：切到对应型号后触发相机前自动切程序。
-        ///   上相机：U171→点位1~17/P000~P012、Z121→点位1~18/P013~P028；
-        ///   下相机：U171→点位1~4/P000~P003、Z121→点位1~3/P005~P007。
-        ///   （V2.15.21 现场更新上相机映射：U171 点位缩到 1~17、Z121 缩到 1~18，
-        ///   程序号按最新定稿逐点位替换，见下方 Table 实参。）
-        ///   没列出的型号（如下相机 U171 的点位不在下相机表里）运行时查不到型号表，
+        ///   上相机：U171-A→点位1~17（V2.18.48 按客户换型方案定稿：点位5/6 由 P002 改 P004，
+        ///   其余不变）；Z121-A/B/C→点位1~18（三者的程序号有差异，见下方 Table 实参，
+        ///   V2.18.48 按客户换型方案由旧 Z121 拆分）；
+        ///   下相机：U171-A→点位1~4/P000~P003；Z121-A/B/C→点位1~3/P005~P007（三者相同）。
+        ///   （V2.15.21 现场更新上相机映射：U171 点位缩到 1~17；V2.18.48 型号更名为 U171-A，
+        ///   旧 Z121 拆分为 A/B/C 三个型号，旧表已删除，ConfigStore 会把现场旧配置自动迁移。）
+        ///   没列出的型号（如现场自定义型号）运行时查不到型号表，
         ///   回退默认表 StationPrograms（本次未预置 → 不切换程序，保持相机当前程序）。
         /// 【为什么收敛成一个方法】三处需要"默认两台相机"（未配置时 AppConfig.Cameras 的
         ///   初值、主窗体 BuildServices 的空配置兜底、设置窗体空表格默认行/添加行），
@@ -369,14 +379,27 @@ namespace IrisVision.Models
                     PlcResultAddress = 5,    // 协议 40005 上相机结果
                     ModelStationPrograms = new List<ModelStationPrograms>
                     {
-                        new ModelStationPrograms { ModelName = "U171", Programs = Table(
-                            (1, 0), (2, 1), (3, 2), (4, 2), (5, 2), (6, 2), (7, 3), (8, 5),
+                        // V2.18.48：U171 更名为 U171-A（客户侧只保留这一款），并按最新定稿
+                        // 修正点位 5/6 的程序号（P002 → P004）；其余 15 个点位与旧表一致。
+                        new ModelStationPrograms { ModelName = "U171-A", Programs = Table(
+                            (1, 0), (2, 1), (3, 2), (4, 2), (5, 4), (6, 4), (7, 3), (8, 5),
                             (9, 6), (10, 8), (11, 9), (12, 10), (13, 10), (14, 11), (15, 10),
                             (16, 10), (17, 12)) },
-                        new ModelStationPrograms { ModelName = "Z121", Programs = Table(
-                            (1, 13), (2, 14), (3, 28), (4, 15), (5, 16), (6, 18), (7, 19),
-                            (8, 20), (9, 21), (10, 21), (11, 23), (12, 19), (13, 24),
-                            (14, 25), (15, 26), (16, 26), (17, 27), (18, 27)) }
+                        // V2.18.48 客户换型方案：旧 Z121 拆成 Z121-A/B/C 三个产品型号，
+                        // 上相机程序号按型号不同（点位 7/8 有差异），下相机三型号保持完全一致。
+                        // 三者点位都仍是 1~18，窗口总数/默认铺排与旧 Z121 相同（不改变现场布局）。
+                        new ModelStationPrograms { ModelName = "Z121-A", Programs = Table(
+                            (1, 13), (2, 14), (3, 28), (4, 15), (5, 16), (6, 18), (7, 19), (8, 20),
+                            (9, 21), (10, 21), (11, 23), (12, 23), (13, 24), (14, 24), (15, 24),
+                            (16, 24), (17, 24), (18, 27)) },
+                        new ModelStationPrograms { ModelName = "Z121-B", Programs = Table(
+                            (1, 13), (2, 14), (3, 28), (4, 15), (5, 16), (6, 18), (7, 30), (8, 30),
+                            (9, 21), (10, 21), (11, 23), (12, 23), (13, 24), (14, 24), (15, 24),
+                            (16, 24), (17, 24), (18, 27)) },
+                        new ModelStationPrograms { ModelName = "Z121-C", Programs = Table(
+                            (1, 13), (2, 14), (3, 28), (4, 15), (5, 16), (6, 18), (7, 31), (8, 20),
+                            (9, 21), (10, 21), (11, 23), (12, 23), (13, 24), (14, 24), (15, 24),
+                            (16, 24), (17, 24), (18, 27)) }
                     }
                 },
                 new CameraConfig
@@ -389,9 +412,15 @@ namespace IrisVision.Models
                     PlcResultAddress = 6,    // 协议 40006 下相机结果
                     ModelStationPrograms = new List<ModelStationPrograms>
                     {
-                        new ModelStationPrograms { ModelName = "U171", Programs = Table(
+                        // V2.18.48：下相机 U171 仅随上相机一起更名为 U171-A，映射不变；
+                        // 三个 Z121 分支型号点位/程序号完全一致（客户明确要求保持不变）。
+                        new ModelStationPrograms { ModelName = "U171-A", Programs = Table(
                             (1, 0), (2, 1), (3, 2), (4, 3)) },
-                        new ModelStationPrograms { ModelName = "Z121", Programs = Table(
+                        new ModelStationPrograms { ModelName = "Z121-A", Programs = Table(
+                            (1, 5), (2, 6), (3, 7)) },
+                        new ModelStationPrograms { ModelName = "Z121-B", Programs = Table(
+                            (1, 5), (2, 6), (3, 7)) },
+                        new ModelStationPrograms { ModelName = "Z121-C", Programs = Table(
                             (1, 5), (2, 6), (3, 7)) }
                     }
                 }
@@ -435,14 +464,14 @@ namespace IrisVision.Models
     /// <summary>
     /// 某个【产品型号】下，本相机的"点位→相机程序号"映射表（V2.8，装在
     /// CameraConfig.ModelStationPrograms 列表里，每个型号一张表）。
-    /// - ModelName：产品型号名（对应 AppConfig.ProductModels 里的型号，如 "U171"；
+    /// - ModelName：产品型号名（对应 AppConfig.ProductModels 里的型号，如 "U171-A"；
     ///   运行时与 AppConfig.ProductModel 按名称匹配，大小写不敏感）；
     /// - Programs：与 StationPrograms 相同结构的点位→程序号表（StationProgramItem 列表）。
     /// 触发切程序时按当前型号查本表；型号没配表 → 回退 CameraConfig.StationPrograms 默认表。
     /// </summary>
     public class ModelStationPrograms
     {
-        /// <summary>产品型号名（与 AppConfig.ProductModel/ProductModels 对应，如 "U171"）</summary>
+        /// <summary>产品型号名（与 AppConfig.ProductModel/ProductModels 对应，如 "U171-A"）</summary>
         public string ModelName { get; set; } = "";
 
         /// <summary>该型号下本相机的"点位→程序号"映射表（结构同 StationPrograms）</summary>
@@ -474,14 +503,14 @@ namespace IrisVision.Models
     /// <summary>
     /// 某个【产品型号】下，窗口↔点位 的独立映射表（V2.13，装在
     /// DisplayConfig.WindowPointMaps 列表里，每个型号一张表）。
-    /// - ModelName：产品型号名（与 AppConfig.ProductModel/ProductModels 对应，如 "U171"）；
+    /// - ModelName：产品型号名（与 AppConfig.ProductModel/ProductModels 对应，如 "U171-A"）；
     /// - Points：窗口→(相机,点位) 映射（长度 = 该型号窗口总数 = 各相机点位表条目和）。
     /// 默认铺排 = "前上相机后下相机、各相机点位表顺序"（DefaultWindowPointMap）；
     /// 手动编辑点位/拖拽换位后此表偏离默认；恢复默认=重置为默认铺排。
     /// </summary>
     public class ModelWindowPointMap
     {
-        /// <summary>产品型号名（与 AppConfig.ProductModel/ProductModels 对应，如 "U171"）</summary>
+        /// <summary>产品型号名（与 AppConfig.ProductModel/ProductModels 对应，如 "U171-A"）</summary>
         public string ModelName { get; set; } = "";
 
         /// <summary>
@@ -489,7 +518,7 @@ namespace IrisVision.Models
         /// <para>语义：窗口总数 = 点位数 + ExtraWindows（见 DisplayConfig.ResolveLayout），
         /// 多出来的窗口是【空窗口】（Points 尾部 null 条目），可在"窗口/点位配置"里
         /// 点【增加窗口】追加、双击格子设置点位/程序号。</para>
-        /// <para>为什么按型号存：不同型号的点位表条目数不同（U171=21、Z121=21…），
+        /// <para>为什么按型号存：不同型号的点位表条目数不同（U171-A=21、Z121-A/B/C=21…），
         /// 额外窗口是"这个型号的显示布局"的一部分，切型号应各用各的，不能共用一个全局值。</para>
         /// <para>旧配置没有本字段（反序列化为 0）：ConfigStore.EnsureWindowPointMaps 会按
         /// "旧非自适窗口数=行×列"自动迁移出等值的 ExtraWindows，保证升级后窗口数不变。</para>
@@ -543,7 +572,7 @@ namespace IrisVision.Models
 
         /// <summary>上位机→PLC：产品型号序号地址（V2.14.13，协议 40007）。每次写型号时先把"该型号对应的序号"
         /// 写入本寄存器（型号序号来自 ModelIndexes 映射，见下方字段与 docs/IrisVision.md §5.5）；
-        /// PLC 拿 40007 的序号即可快速区分型号（如 Z121=1、U171=2），不必解析型号字符串。</summary>
+        /// PLC 拿 40007 的序号即可快速区分型号（如 Z121-A/B/C=1、U171-A=2），不必解析型号字符串。</summary>
         public ushort ProductModelIndexAddress { get; set; } = 7;
 
         /// <summary>上位机→PLC：产品型号起始地址（V2.14.13，连续写 ProductModelLen 个寄存器，最多 10 字符）。
@@ -557,7 +586,7 @@ namespace IrisVision.Models
 
         /// <summary>
         /// 产品型号 → PLC 型号序号 映射表（V2.14.13，JSON `modelIndexes`）：
-        /// 每个产品型号对应一个 PLC 序号（写 40007），现场默认 Z121=1、U171=2（见 DefaultModelIndexes）。
+        /// 每个产品型号对应一个 PLC 序号（写 40007），现场默认 Z121-A/B/C=1、U171-A=2（见 DefaultModelIndexes）。
         /// 设置窗体 PLC 区"型号→PLC序号"表格里维护（可增删行、改序号），运行时
         /// `PlcService.WriteProductModel` 按型号名（忽略大小写）查本表得序号写 40007；
         /// 型号没配序号时写 0（PLC 端视为未配置）。
@@ -567,23 +596,29 @@ namespace IrisVision.Models
         public List<ModelIndexItem> ModelIndexes { get; set; } = new List<ModelIndexItem>();
 
         /// <summary>现场默认"产品型号 → PLC 序号"映射（V2.14.13，见 ModelIndexes）：
-        /// Z121=1、U171=2。返回全新列表实例，调用方可直接修改/复制，不共享引用。</summary>
+        /// Z121-A/B/C 同用序号 1、U171-A=2。返回全新列表实例，调用方可直接修改/复制，不共享引用。
+        /// <para>【V2.18.48 型号更名/拆分】U171 更名为 U171-A（序号 2 不变）；旧 Z121 拆成三个分支，
+        /// 三者在 PLC 侧不做区分（客户已沟通：机器人点位由 PLC 统一控制，是否拍照/切哪个相机程序
+        /// 全由上位机按型号决定），故三者映射到同一个序号 1（沿用旧 Z121 的值），现场 PLC 梯形图
+        /// 无需任何改动。</para></summary>
         public static List<ModelIndexItem> DefaultModelIndexes() =>
             new List<ModelIndexItem>
             {
-                new ModelIndexItem { ModelName = "Z121", ModelIndex = 1 },
-                new ModelIndexItem { ModelName = "U171", ModelIndex = 2 },
+                new ModelIndexItem { ModelName = "Z121-A", ModelIndex = 1 },
+                new ModelIndexItem { ModelName = "Z121-B", ModelIndex = 1 },
+                new ModelIndexItem { ModelName = "Z121-C", ModelIndex = 1 },
+                new ModelIndexItem { ModelName = "U171-A", ModelIndex = 2 },
             };
     }
 
     /// <summary>
     /// 型号→PLC 序号映射项（V2.14.13，JSON 数组元素 `modelIndexes`）：一个产品型号对应一个 PLC 序号。
-    /// - ModelName：产品型号名（与 AppConfig.ProductModel/ProductModels 对应，如 "Z121"，匹配忽略大小写）；
+    /// - ModelName：产品型号名（与 AppConfig.ProductModel/ProductModels 对应，如 "Z121-A"，匹配忽略大小写）；
     /// - ModelIndex：该型号在 PLC 40007 寄存器里的序号（&gt;0 有效，0=未配置/不写序号）。
     /// </summary>
     public class ModelIndexItem
     {
-        /// <summary>产品型号名（与 ProductModel/ProductModels 对应，如 "Z121"）</summary>
+        /// <summary>产品型号名（与 ProductModel/ProductModels 对应，如 "Z121-A"）</summary>
         public string ModelName { get; set; } = "";
 
         /// <summary>该型号的 PLC 型号序号（写 40007，&gt;0 有效，0=未配置）</summary>
@@ -1282,7 +1317,7 @@ namespace IrisVision.Models
     /// <summary>
     /// S7 中转的"结果发送粒度"取值（V2.18.1，配置 `s7Relay.resultMode`）。
     ///
-    /// 【为什么需要这个开关】一台相机有多个拍照点位（U171 上相机 20 个 + 下相机 4 个），
+    /// 【为什么需要这个开关】一台相机有多个拍照点位（U171-A 上相机 17 个 + 下相机 4 个），
     /// 协调器是"PLC 请求一个点位 → 拍一次 → 出一个 OK/NG"逐点位跑的。而 MES 点表里
     /// Result 只有一个 REAL（D4224），没有"第 N 个点位"的维度。于是"一个工件该往 MES 发几条"
     /// 就有两种合理口径，现场按 MES 的统计要求二选一：
@@ -1445,7 +1480,7 @@ namespace IrisVision.Models
         /// <summary>
         /// 结果发送粒度（V2.18.1，取值见 <see cref="S7ResultModes"/>，默认 Aggregate）。
         ///
-        /// 【为什么要有这个开关】一台相机有多个拍照点位（U171 上 20 + 下 4），协调器逐点位出
+        /// 【为什么要有这个开关】一台相机有多个拍照点位（U171-A 上 17 + 下 4），协调器逐点位出
         /// OK/NG；而 MES 点表里 Result 只有一个 Word、没有"点位"维度，"一个工件发几条"必须
         /// 由现场按 MES 统计口径决定：
         ///   - `Aggregate`（**默认**）=整件所有点位拍完后只发 **一条**，任一点位 NG 则整件 NG

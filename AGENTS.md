@@ -17,7 +17,7 @@
   `IrisVision/Utils/UiRound.cs`（**唯一入口，宿主代码不直接调库**，杜绝"各窗体各写一套"），
   控件本体在 `ThirdParty/kaleidoscope/Kaleidoscope.UI/WinForms`（**V1.6.0 起库按平台重构**：
   旧 `Kaleidoscope.UI.WinForms/` 移入 `Kaleidoscope.UI/WinForms/`，程序集名/命名空间不变，
-  引用方只改 csproj 路径；当前用 **V1.8.3** 圆角控件族，跨项目复用；**V1.7.0 起含跨栈毛玻璃
+  引用方只改 csproj 路径；当前用 **V1.8.6** 圆角控件族，跨项目复用；**V1.7.0 起含跨栈毛玻璃
   `KxFrost`（WinForms）/ `KxWpfFrost`（WPF），算法内核在库内 `Kaleidoscope.UI/Shared/KxFrostCore.cs`，
   两平台链接同一份源文件；V1.8.0 起含两个毛玻璃弹窗入口 `KxFrostForm` / `KxFrostDialog`，
   **V1.8.2 起毛玻璃默认"按需刷新"**（`KxCaptureGuard` 捕获排除只在补帧瞬间生效，
@@ -92,6 +92,17 @@
   自绘的**左竖线整条盖白**；且未缩放时 Edit 只有 13px 高、被"太小不套(Height<16)"挡掉，
   一旦 `UiLayout.FitDialog` 放大到 1.25（Edit 涨到 21px）就必现——**"只有某档分辨率才丢边框"
   的怪问题先查这条**。回归锚点 = TestRunner ㉖ 组 NumericUpDown 基础组 + UiProbe ⑫ 组。
+  **【V1.8.6 口径：文本框只占"去边框后的真实字高"、在壳内垂直居中】**（登录框用户
+  **两次**实拍"dev 贴着上边框"）：单行 TextBox 文字**恒定顶部对齐**（实验坐实），把框加高到
+  34 只会让文字留在上面，`Padding`/`EM_SETRECT` 对单行框无效。`ApplyShell` **先把
+  `BorderStyle` 改成 `None`、再取 `tb.PreferredHeight` 当文本高**（None=18=Font.Height；
+  ⚠️ 别在改之前取——FixedSingle 的 25 含边框内边距，比真实字高高 7px，那 7px 会全堆在
+  文字下方，**首轮修复就是踩了这个坑**，文字看上去仍然偏上）。位置按 `(框高-文本高)/2`
+  居中；**壳高仍取宿主设计值**（34×scale），不能跟着框缩——否则又回到"输入框太矮"。
+  `centerText` 只对"非多行 + 非 `Dock=Fill` + 框高 ≥ 自然高+8"生效（普通 25px 单行框
+  25<26 走旧几何零回归；多行日志区/被容器拉伸的框必须排除，否则会被压成一行高/撑出面板）。
+  壳几何由 `BaseTextBoxHeight/BaseHeight/BaseInset` + `s = 文本高/自然高` 反推（幂等）。
+  回归锚点 = UiProbe ⑭ 组（壳不缩水 + 上下/左右留白差 ≤2px + 文本区高 ≤ Font.Height+6）。
   **【V2.18.14 补充的三条实测坑，勿推翻】**：
   ① **勾选框/单选钮一律不裁**（方形控件裁不得，裁后四角全缺——SettingsForm 实拍）；
   ② **圆角形状按 Auto 档自动分档**（库 `KxPillShape.Auto`）：只有"高 ≤44px 且长宽比 ≤2.2"
@@ -114,6 +125,11 @@
      会混合边界像素 → 边缘 1px 浅色竖线（实拍：关闭钮左侧白线）；
   ⑤ **胶囊分支判定按"半径 == 短边一半"**（不是 `d >= height`）——后者在
      Region 与绘制尺寸差 1~2px 时两者走**不同分支** → 形状不同 → 端头错位。
+  ⑥ **【V1.8.4 双重平移红线】`UiRound.RoundPath(rect)` 只转发库 `KxRoundPath.InnerPath`，
+     宿主不得再补平移**：库 V1.8.4 起 `InnerPath/RoundRectPath` 已按 `rect.X/Y` 内部
+     `TranslateTo`；V2.18.21 当年因旧库忽略 X/Y 在宿主补过一次，两处都平移会把点位方块/
+     悬停高亮/拖拽幽灵画到两倍坐标处。`TranslatePathTo` 只留给 `RoundStrokePath(Rectangle,…)`
+     （库 `StrokePath` 只收宽高、必须宿主补）。回归锚点 = UiProbe ⑮ 组 5 条包围盒断言。
   **【V2.18.15 下拉框口径】**：下拉框统一用库内 `KxPillComboBox`（V1.3.0 起改为
   「Panel 外壳 + 内嵌隐藏 ComboBox」）——原生 ComboBox 的编辑区/箭头/焦点框全是系统
   绘制，Region 裁不动、UserPaint 也盖不住（实测四条硬伤）；**系统弹出列表的圆角做不到**
@@ -172,7 +188,15 @@
   `BackColor`，供三态高亮复用；禁用态保留宿主色）。**新增窗体/按钮**：先在设计器里给
   `BackColor` 标好语义，构造末尾调 `UiRound.ApplyDialog(this)`；代码式按钮设 `Accent` 后
   也走 `ApplyDialog` 或手动 `PillShape`。**纯色控件（Label/徽标）要用 `KxPillLabel` 自绘**，
-  不要给 Label 套 Region。**【V2.18.20 红线：KxPillButton 字体所有权，库 V1.6.2 已修】**——
+  不要给 Label 套 Region。**【V2.18.49 链接按钮语义档（纯文字按钮）】**：`btnChangePwd`/`btnBack`
+  这类"无底无框、只要文字"的按钮，必须给 `Tag = UiRound.LinkButtonTag`（**不要手设颜色**）——
+  `StyleButtons` 会把没标记的 `KxPillButton` 当"次按钮"刷成浅灰胶囊 + 1px 灰描边（现场反馈
+  "按钮边缘有杂色"的根因）。链接档上色：常态底取 `AppTheme.Surface`（与父面板同色、视觉等同
+  透明；**必须实色**——`KxPillButton.OnPaintBackground` 是空实现，`Color.Transparent` 会露出
+  双缓冲缓冲区的脏色）、`BorderWidth=0`、品牌蓝字、极淡蓝悬停/按下底（浅/深主题各一套）。
+  `KxPillButton` 文字恒**居中**绘制（`TextAlign` 无效），宽度要按
+  `TextRenderer.MeasureText(text, font).Width + 6` 收缩，否则文字会飘在按钮中间像"被挤偏"。
+  回归锚点 = UiProbe ⑭ 组（登录窗体）。**【V2.18.20 红线：KxPillButton 字体所有权，库 V1.6.2 已修】**——
   WinForms 控件**继承父容器字体时返回的是同一个 Font 对象引用（不是克隆）**；库控件旧实现
   在 `Font.Bold=true` 时把该引用当自己的加粗副本缓存、字体一变就 Dispose，**等于释放父容器的
   字体对象** → 宿主随后任何 `parent.Font.Height`（`GroupBox.DisplayRectangle` 内部必用）都会抛
@@ -237,7 +261,7 @@
   保证【增加窗口】精确 +N；旧配置"行×列空窗口"由 max 语义保住、窗口数不缩水）。
   **点位不够多出的格子 = 【空窗口】（映射 null 条目）**——主界面照样建窗占满显示区、只是不接图，
   不是"点数少就留空白"；**【增加窗口】新增的窗口默认就是空窗口**，双击格子即可分配点位/程序号。
-  各型号点位不同（U171=上17+下4=21、Z121=上18+下3=21，V2.15.21 现场更新后；自适应 3×7），每个型号按自身点数算窗口总数/空窗口位置。
+  各型号点位不同（V2.18.48 客户换型后：U171-A=上17+下4=21、Z121-A/B/C=上18+下3=21，自适应 3×7），每个型号按自身点数算窗口总数/空窗口位置。
   **自适应自动铺排（V2.14）**=列最多 7，遍历列 1..min(7,总数)、行=ceil(总数/列)，取"行列和最小、并列列多者优先"
   ——效果接近方形、缺格集中在最后一行且最少、窗口尽量放大占满（1→1×1、2→1×2、3→1×3、4→2×2、5→2×3、
   6→2×3、7→2×4、28→4×7），`AutoFitCameraStarts` 返回各相机窗口起始序号
@@ -349,8 +373,8 @@
   重算窗口总数 → 用 `BuildPointCandidates(view)` 清悬空/重复映射 → 新点位依次填空窗
   （双击当前空窗新建则优先放回本格）→ `ResizeMapsToWindowCount` → `BuildMatrix` → `RefreshCells`，
   **禁止各入口各写一套重排逻辑**。
-   **默认型号（V2.12.3）**：`AppConfig.ProductModel` 默认 **"U171"**（非空），无配置文件首次启动也
-   按该型号点位表铺出对应窗口（U171=上17+下4=21 窗，V2.15.21 上相机点位表更新后），不会因型号空串把窗口塌成 1 个（此前 `Load()`
+   **默认型号（V2.12.3；V2.18.48 更名）**：`AppConfig.ProductModel` 默认 **"U171-A"**（非空），无配置文件首次启动也
+   按该型号点位表铺出对应窗口（U171-A=上17+下4=21 窗），不会因型号空串把窗口塌成 1 个（此前 `Load()`
    无文件分支直接 new AppConfig() 连相机列表也是空的，窗口=0→兜底 1 个的回归根因）；`ConfigStore.Load`
    把"空段兜底+数组对齐"抽成 `ApplyDefaults`，有/无配置文件统一走。
 - **PLC 握手协议（V2.7 定稿，从站模式）**：现场 PLC(汇川)做主站、上位机做从站监听本机 502；
@@ -358,7 +382,7 @@
   请求区（PLC只写）：`40001 扫码请求`(0/1)、`40002 上相机拍照请求`(1~255=点位)、`40003 下相机拍照请求`；
   结果区（PLC只读，上位机写）：`40004 扫码结果`(0/1/2)、`40005 上相机`、`40006 下相机`(0/1/2，相机结果
   另支持 **3=点位禁用跳过**）；型号区：**`40007`=型号序号（V2.14.13，查 `PlcConfig.ModelIndexes`
-  映射，默认 Z121=1、U171=2）+ `40008~40012`=型号 ASCII 字符串**（每寄存器 2 字符 ASCII、高字节
+  映射，默认 Z121-A/B/C=1、U171-A=2）+ `40008~40012`=型号 ASCII 字符串**（每寄存器 2 字符 ASCII、高字节
   在前、不足补 0x00、最多 10 字符；PLC 优先用 40007 序号区分型号）。
   **【V2.18.22 定稿：SN 只走 S7-300 中转，写汇川 SN 区的能力已彻底删除】** 历史上曾有
   `40013` 起（`plc.scanSerialNumberAddress`/`scanSerialNumberLen`）的 SN 序列号区、顶层 `sn` 配置段
@@ -416,7 +440,7 @@
   **混淆发布脚本必须补拷/补打包 `HslCommunication.dll` / `Kaleidoscope.dll` / `System.Data.SQLite.dll` /
   `x64|x86\SQLite.Interop.dll` / `hsl.dat`**（`build-obfuscated.ps1` 已含），否则发布版缺依赖起不来。
   ⑨ **结果发送粒度可配（V2.18.1，`s7Relay.resultMode`，取值收口 `S7ResultModes`）**：一台相机有
-  多个拍照点位（U171 上 20 + 下 4），协调器逐点位出 OK/NG，而 **MES 点表里 Result 只有一个 REAL
+  多个拍照点位（U171-A 上 17 + 下 4，Z121-A/B/C 上 18 + 下 3），协调器逐点位出 OK/NG，而 **MES 点表里 Result 只有一个 REAL
   （D4224）、没有"第 N 个点位"的维度**——"一个工件发几条"必须由现场按 MES 统计口径选：
   **`Aggregate`（默认）**=整件汇总，攒到"所有点位拍完"才发**一条**，**任一点位 NG 则整件 NG
   （`_aggNg` 一旦 true 绝不回退，NG 优先）**；**`PerStation`**=每个点位立即发一条（同 SN 多条、
@@ -472,16 +496,22 @@
   写结果≠0 → PLC 读走并复位请求=0 → 上位机看请求清零再复位结果=0 → 进入下一拍。**复位确认改"边沿记忆"（V2.14.41 前期段，通道释放被拖住；"NG 收不到"残留窗口治柄见 V2.14.42）**：三拍中的"复位请求=0"是**即逝中间态**——PLC 读到结果≠0 后把请求写 0、随即立刻写下一拍的新请求（≠0），PLC 扫描/轮询周期越短"0"窗口越窄；而上位机相机通道释放又多卡在 `_taskDone`（FTP 取图+归档 3~5s，远晚于 PLC 复位），旧"**当前**读到请求==0"这种瞬态判定必被错过（读到的是 PLC 已提前写入的下一个请求≠0）→ `_activeCh` 永锁相机ID、后续请求一律不受理 → PLC 拿不到 OK/NG。修复：`StepScanChannel` 步骤1/`StepCameraChannel` 步骤2 改"复位边沿记忆"（观察到一次请求==0 即永久记下 `_scanReqResetSeen`/`_reqResetSeen`，PLC 写 0 本身就是"已读走本拍结果"的回执）+ 相机通道加**点位推进兜底**（请求变成另一个点位≠本拍 `_pendStation` → PLC 必然已"读结果→复位→进下一拍"，V2.14.42 起**不再要求 `_taskDone`**）；still==0/==本拍点位（同点位连拍）时继续等真实复位，**绝不提前清零**（V2.12.5 丢结果红线不回退）、`_taskDone` 闸门保留（V2.13.7 防同相机并发取图不回退）。**"结果尽早清零"（V2.14.42，现场"每个点位都拍了、log 每次写了 1/2、但 PLC 收不到 NG（OK 正常）"根治）**：判定即写把 1/2 落进结果寄存器后，旧实现要等 `_taskDone`（FTP 取图+归档 3~5s）才清 0 → 结果寄存器存在 3~5s **残留窗口**，PLC 快轮询时下一拍 <1s 就来读走上一拍残留值、把本拍 NG（基恩士 NG 判定比 OK 更久、写入更晚）提前消费掉 → PLC 侧丢 NG。修复：`StepCameraChannel` 步骤2 拿到"PLC 已读走本拍结果"回执（`_reqResetSeen`）就**立即 `WriteCameraResult(0)`**（新增 `_resultCleared` 只清一次），残留窗口 3~5s 缩到 ~100ms；`_taskDone && _resultCleared` 才释放通道，清 0 与释放解耦、互不拖累。**【V2.14.44 保护版收紧（2026-08-16，现场"PLC 读不到 40005"疑似被"点位推进推断立即清 0"抢清）】**"立即清 0"改为**只认真回执 `_reqResetSeen`**（PLC 把请求写 0 = 真已读走本拍结果）；原"点位推进推断"（still>0 且 != `_pendStation`）拆到新增 `_reqAdvancedSeen`，**只作通道释放兜底、不再触发立即清 0**——防 PLC"先推进请求、后读走结果"（不同拍）时上位机拿推断当回执、抢在 PLC 读之前把本拍 1/2 清成 0（DevTest 读 0 / PLC 读不到）。推断放行时结果寄存器残留的上一拍值，由**下一拍 `BeginCameraChannel` 受理时统一 `WriteCameraResult(cfg, 0)` 清掉**（此刻本拍尚未写结果，清的是上拍残留，绝不误清新拍）。通道释放条件改 `_taskDone && (_resultCleared || _reqAdvancedSeen)`。恢复 V2.14.42 原行为=把"立即清 0"条件改回 `_reqResetSeen || _reqAdvancedSeen`（见 StepCameraChannel 步骤2 与 `_reqAdvancedSeen` 字段注释）。改动握手复位判定先读本段与 `docs/IrisVision.md` §5.3/5.4。改动握手复位判定先读本段与 `docs/IrisVision.md` §5.3/5.4。**【V2.14.46 协议红线（2026-08-17，现场日志坐实"PLC 读不到结果"的第一拍断点）】**上位机日志缺失上相机 2,4,6,8,10,12,14,16,19 九个点位 + 点位18 后 30s 空白，用户确认缺失点位 = **PLC 写 40002 后立刻清零（脉冲式请求）**——请求保持 < 上位机轮询周期(100ms)，上位机轮询抓不到 → 无触发日志 → 点位缺失（收不到就没日志，只看日志误以为正常）；"有的点位收到、有的缺失" = 轮询相位碰运气。**所有权澄清：请求寄存器 40002/40003 由 PLC 写、PLC 清；上位机只写/清结果寄存器（40005/40006）**——"写入后立刻清零"只可能来自 PLC 梯形图，别往上位机头上安。**要求（写给 PLC 工程师，与 V2.14.45"读后复位"合并即完整协议）**：PLC 写请求后**必须保持该值**，直到读到对应结果≠0 才清零并推进下一拍；**禁止"写入请求后立刻清零"**。上位机侧无需改（它从不写请求寄存器）。改动握手复位判定先读本段与 docs §5.3/5.5。**新一轮清窗（V2.14.11）**：`ProductionCoordinator.BeginScanChannel`（收到 40001=1 扫码请求、本轮生产启动）触发 `RoundStarted` 事件，MainForm 订阅后清空各窗口图片（`SetImage(null)` 回深灰空态）——新的一轮第一个动作就是扫码，上一轮图片已过时，提前清掉避免与新结果混淆，**同时徽标一并重置为默认绿 OK（V2.14.47——上一轮判定随旧件作废，避免旧件的 NG 红框残留误导）**；**标题栏计数随扫码清零（V2.14.28）**：同一事件里 `_total/_ok/_ng` 归 0 并 `RefreshTitle()`——扫码=新的检测件到位，总数/OK/NG 统计的是**当前一个工件**的检测点，完成一件清一件、不跨件累加；事件在轮询后台线程触发、UI 侧 BeginInvoke 回 UI 线程再遍历 `_windowControls` 清空。**上电/开机初始化复位（V2.13.8）**：PLC 与上位机各把各的结果寄存器先写 0，防断电重启残留旧值（上次 1/2/3）被误当新结果——PLC 侧由梯形图上电清 0；上位机侧 `PlcService.EnsureConnected` 每次成功建站（软件启动/断线重建/热更重建）都自动调 `ResetResultRegisters()` 把扫码结果（`ScanResultAddress`）+ 各相机结果（`PlcResultAddress`，MainForm.BuildServices 经 `SetCameraResultAddresses` 注册，0=未配置跳过）清 0，日志见"上电初始化：上位机结果寄存器已全部复位为 0"。**热更重建必须释放旧从站网络（V2.14.23 血泪，改动重建/释放必须遵守）**：热更重建或 `Dispose` PlcService 时，除 `_cts.Cancel()`/`_listener.Stop()` 外**必须调用 `_network?.Dispose()`**（NModbus 3.0.83 `ModbusTcpSlaveNetwork` 实现了 IDisposable，其 Dispose() 会停止 TcpListener 并逐个关闭所有已连入的 master TCP 会话 `ModbusMasterTcpConnection`；只 Stop listener 已 accept 的 master socket 会残留 → SettingsForm 保存后 PLC 主站认为连接还活着、不重连新从站 → 主界面 PLC 灯卡黄、PLC 发请求上位机收不到，必现）。三处清理点统一补：`EnsureConnected` 重建前/catch 分支、`ResetConnection`（被 Dispose 复用）与 `Dispose` 锁外强停分支。**相机结果"判定即写"（V2.13.7 定稿，重要）**：相机 OK/NG 判定在 T2 触发+读判定返回时就已知，`DoCameraShot` 判定一返回**立即** `WriteCameraResult` 落 PLC 结果（1/2），**不等 FTP 取图+归档**（那会让 PLC 陪跑数百 ms~2s 图传输）——取图/归档/显示降级为纯异步补充，图中途没到/归档失败只记日志+报警、**结果不回退**（以相机判定为准，图缺失只影响显示/存图）；同时通道释放必须等"PLC 已复位请求 **且** `_taskDone`（拍照 Task 完全结束）"（`StepCameraChannel` step2 闸门），否则判定即写让 PLC 提前复位请求、通道过早释放，下一拍请求进来会开新 Task 造成**同相机并发取图/删源混图**——改动握手流程必须同步本段与 `docs/IrisVision.md` §5.3/5.4。**地址约定（V2.12.3 定稿）**：配置里统一存** DataStore 索引**（PLC 协议号 = 索引 + 40000，如协议 40002 上相机请求 → 索引 2，就是汇川 D2/D3/D5 这类数字，填 2 就是 2）；现场实测 PLC 写 40002 → 从站 DataStore[2]（曾误以为"零偏移直接用协议号"导致读 DataStore[40002] 永远读不到请求；V2.12.2 曾做"协议号-40000 换算"中间方案，V2.12.3 起按"改就改干净"删掉 `ProtocolToIndex`，业务层【零换算】）；地址全部收进 `PlcConfig`（`ScanRequestAddress/ScanResultAddress/
 ProductModelIndexAddress/ProductModelAddress/ProductModelLen/ModelIndexes`）+ 顶层 `ProductModel`
    （**V2.14.24 当前型号入口唯一化：删掉设置页"产品型号"下拉（lblModel+cmbModel，与"产品型号配置…"
-   弹窗功能重复）——当前型号只在主界面标题栏型号下拉 `cmbModel`（V2.8，操作员日常切型号用，候选恒
-   预置 U171/Z121 ∪ 顶层 `ProductModels`）：`SwitchModel` 更新 ProductModel + 写盘 + 只重建协调器**
+   弹窗功能重复）——当前型号只在主界面标题栏型号下拉 `cmbModel`（V2.8，操作员日常切型号用；**V2.18.49
+   起候选只取 `ProductModels` ∪ 当前型号，不再恒并入预置四型号**，否则删掉的型号又出现在下拉里）：
+   `SwitchModel` 更新 ProductModel + 写盘 + 只重建协调器**
    （PLC/相机/扫码枪复用、设备不断连，**切型号即写型号区（V2.14.14）：`_plc.SetCurrentModel` +
    `WriteProductModel` 立即下发新型号**，按新型号查 `modelStationPrograms` 切程序）；
    **型号集合（增删 + 型号→PLC 序号映射）统一在"产品型号配置…"按钮弹窗（ModelIndexEditForm，
    V2.14.14）里表格维护（两列：序号/型号名称，前几行预载已有映射，确定写回 `plc.modelIndexes`、
-   取消关闭不落盘）**——取代 V2.14.13 的"型号序号"框 nudModelIndex；`ConfigStore.EnsureModelIndexes`
-   加载/保存时**双向对齐**：ProductModels ∪ 当前型号缺序号自动补一条映射（当前最大序号+1）、
-   **ModelIndexes 里弹窗新增的型号名自动回流进 ProductModels（候选列表）**——保证"产品型号配置…"
-   加的新型号在主界面标题栏型号下拉/窗口点位配置里可选可用。设置窗体 SettingsForm 用 `_currentModel`
+   取消关闭不落盘）**——取代 V2.14.13 的"型号序号"框 nudModelIndex。**【V2.18.49 权威口径（删除不生效的根治）】**
+   **`plc.modelIndexes` 是型号集合唯一权威**，`ProductModels` 只是它的投影（候选列表）：
+   弹窗确定 / `SettingsForm` 保存前都调 `ConfigStore.SyncProductModelsFromIndexes` 从映射表重建候选
+   （保持表格顺序、去空、忽略大小写去重；当前型号被删则回落第一个；映射表为空不动候选）；
+   `EnsureModelIndexes` 只在"配置里明确存在的型号"缺序号时补一条，**绝不再按 `DefaultProductModels()`
+   无条件补回**（那是首次启动/空配置默认值，不是保留名单）；`SettingsForm.OnSave` 也**不再把
+   `_currentModel` 追加进 `ProductModels`**。防呆：弹窗点确定至少保留一个型号（全删会让 `ApplyDefaults`
+   的空表兜底把预置型号播种回来，又变成"删光后全体复活"）。回归锚点 = TestRunner
+   `SyncProductModelsFromIndexes` 四条 + UiProbe ③ 编辑态删除。设置窗体 SettingsForm 用 `_currentModel`
    （= 打开时主界面标题栏选中值 > 配置 ProductModel > 预置第一候选）做自适应铺排计算与 WindowPointForm
    初始型号，WindowPointForm 里切型号经 modelLink 回调更新它、点【保存】才写 `_cfg.ProductModel`。
    **型号写入时机（V2.14.14）**：① 每次扫码 `ProductionCoordinator` 调 `PlcService.WriteProductModel`
@@ -604,7 +634,7 @@ ProductModelIndexAddress/ProductModelAddress/ProductModelLen/ModelIndexes`）+ �
    显式 Dispose，旧 watcher 不泄漏。**现场相机映射（V1.12.22 定稿；V2.13.3 修正 FTP 目录；V2.13.4 相机编号=独立 cameraId 字段）**：列表第1台=**上相机**=`19.87.6.213`→FTP 取图目录 `D:\IV存图\2`（**真编号 `cameraId`=2**）；列表第2台=**下相机**=`19.87.6.212`→`D:\IV存图\1`（**真编号=1**）——编号=存图目录号（上→\2=相机2、下→\1=相机1）。⚠️ **相机真编号独立存 `CameraConfig.CameraId`，不能靠交换列表顺序实现**（V2.13.5 起 PLC 通道地址
    全部显式配在各相机 `PlcRequestAddress/PlcResultAddress`、与列表位置无关，交换不影响通道；但真编号
    与存图目录号绑定，靠交换列表会让"相机ID=列表行序"的旧兜底显示错乱，仍禁止交换）；修改编号只动
-   设置页相机表"相机ID"列或 json `cameraId` 字段。**设置页相机表按 CameraId 升序【展示】/保存（V2.13.8 引入、V2.13.9 修正）**：`LoadCameraRows` 按 CameraId 升序排表格（1,2,3,…、未填编号排最后），但 **`CollectCamerasFromGrid` 保存时按行 Tag（`CameraRowTag.OriginalIndex`）恢复【原始配置顺序】落盘、新增行排最后**——排序只影响"展示顺序"、不影响"持久化顺序"。⚠️ **为什么保存顺序必须保持原始顺序（V2.13.9 血泪）**："前上相机后下相机"默认铺排（`DisplayConfig.DefaultWindowPointMap`/`AutoFitCameraStarts`）依赖相机【列表顺序】；若把排序后的行序（[下,上]）写回 `_cfg.Cameras`，任何触发"重新生成默认铺排"的路径（WindowPointForm 点"恢复默认"、相机点位表增删行/新增相机加点位致映射长度变化、ConfigStore.EnsureWindowPointMaps 重置）都会生成"先下后上"的翻转铺排 → 窗口编号语义翻转、`WindowEnabled` 禁用错位（运行时 `(CameraId,StationNo)` 反查仍唯一不崩，但窗口与点位/禁用的对应错）。**`EnsureCameraIdentity` 补 CameraId 与 PLC 通道地址一律按 IP 匹配 `DefaultCameras()`（V2.13.9 起不再按下标 `defaults[i]`——列表顺序可能被手改 json/排序打乱，下标会张冠李戴）**；**相机ID全局唯一与孤儿映射校验（V2.13.11）**：相机 ID 是"窗口↔点位"反查的唯一关联键，**① 唯一性**——`EnsureCameraIdentity` 三遍分配（先收集已固定 ID→IP 匹配默认相机优先取真编号 213→2/212→1、不能被自定义相机抢→自定义相机取"第一个未被占用正整数"，替换行序 `i+1`，杜绝与默认真编号撞号），`SettingsForm.OnSave` 最开头拦截"两相机同号"（弹窗中止本次保存，0=未填不算重复），**`Save` 也补调 `EnsureCameraIdentity`**（新增相机 ID=0 写盘前统一补号）；**② 孤儿映射**——`DisplayConfig.PointMapValidForCameras`（有效 ID=`CameraId>0` 真编号、0 行序兜底，与铺排/反查同一把钥匙）全校验映射条目 CameraId 能否在相机列表反查到，`EnsureWindowPointMaps` 重置条件与 `ResolveWindowPointMap` 运行时防御双端共用（加载/保存清理+运行双保险），**改号/删相机后旧映射（旧 ID 变孤儿）自动重置该型号默认铺排、即写即用新编号**，禁止新增第三方手写"只看长度不看 ID"的映射校验（R1：改号后该相机全部点位跳 3 罢工）。⚠️ **存量配置顺序迁移（V2.13.9）**：V2.13.8 期间已保存过（cameras 已落成 `[下,上]`）的 json 光靠"保存恢复原始顺序"救不了，`ConfigStore.EnsureDefaultCameraOrder` 在**加载时**检测"两台默认相机恰好颠倒（IP 212 在 213 前）"自动换回 `[上, 下]`（自定义相机/单台默认/已正确顺序不干预）。相机字段本身仍只以 CameraId 为关联键（点位映射/PLC 通道/存图目录），排序是"整理展示顺序"，不是"改编号"，相机编号仍只能改相机ID列或 json。`CameraConfig.Name/FtpUploadDir` + `DefaultCameras()` 一处改。⚠️ 上/下相机的 **FTP 取图目录与安装位置相反配对**（上相机推到 `\2`、下相机推到 `\1`，现场实测相机推图目标如此）；旧版本曾写成"上→\1、下→\2"导致"触发相机正确、取图拿到对面相机"的错位 bug（V2.13.3 修复），**改相机 IP/目录仍只动 `DefaultCameras()` 与 `appconfig.json` 的 cameras 段**。**V2.8 型号映射预置也在 `DefaultCameras()`（与默认配置一致，U171 上相机点位 V2.14.16 扩至 1~20**：上相机点位 14/15/18/19→P010、16→P011、17→P012、2/20→P001，余 1→0、3~6→2、7→3、8→4、9→5、10→6、11→7、12→8、13→9）**：上相机 U171=P000~P012 / Z121=P013~P028、下相机 U171=P000~P003 / Z121=P005~P007；型号候选预置 `ProductModels=["U171","Z121"]`，改型号映射/加新型号优先走界面（设置页"产品型号"下拉 + WindowPointForm 型号下拉），不手改 json。**点位区分靠程序号（V1.12.25 起按相机分表，V1.12.26 支持任意台相机+下拉选择，V2.8 起按产品型号分表，重要）**：现场是"28 个窗口点位对应两台相机分工拍摄"（不是每台相机拍全部点位），且各相机程序库互相独立，所以点位→程序号映射**必须每相机一张表**，**且同一台相机在不同产品型号下程序号/点位归属不同**（如"上相机"型号 U171 用 P000~P012、型号 Z121 用 P013~P028），故再**按型号分表**：`CameraConfig.StationPrograms`（`List<StationProgramItem>`，`{stationNo,programNo}`，JSON `stationPrograms`）作"默认/不区分型号"表 + `ModelStationPrograms`（`[{modelName,programs:[{stationNo,programNo},…]}]`，JSON `modelStationPrograms`）每型号一张；运行时 `ResolveProgramForStation` 先查当前型号同名表（大小写不敏感）、型号没配表回退默认表、仍无该点位就不切换。型号候选走顶层 `ProductModels`（预置 U171/Z121，设置页可手输加入）。设置入口与"窗口↔存图点位"矩阵**同页混排在 `WindowPointForm`**（**相机 + 型号双下拉**（V2.12.4 起型号下拉**只列真实产品型号、默认选中与主界面标题栏型号一致**；"默认（不区分型号）"项已移除，`StationPrograms` 默认表仅作型号没配表时的运行时回退、界面不再编辑，只编辑对应型号的 `ModelStationPrograms`）+ **点位/程序号两列下拉选择**（V1.12.26）：**点位列候选=窗口映射点位（数量=窗口数，点位默认=窗口编号、互换/个别调整仍用同一集合）**、**程序号候选="不切换"+0~127（0 合法；程序数量与具体编号由相机程序库决定、与窗口数无关，现场动态选）**；点位不拍直接删行、"不切换"=保持相机当前程序〔V2.18.36 起语义修正：不切换=保留点位行、程序号存 -1，不再用 -1 删行〕）。**新增相机也自动有自己的独立映射表**：SettingsForm 相机表加一行即新相机（`LoadCameraRows` 把来源配置挂行 Tag、`OnSave` 经 `CollectCamerasFromGrid` 复用 Tag 对象保留 `StationPrograms`+`ModelStationPrograms`，映射配好后点保存不会丢；新增行 Tag=null→保存时建空表）。触发切程序在 `ProductionCoordinator.TriggerOneCamera`：先按"本轮该相机要填的窗口"（`_nextWindowIndex + idx`，与 FinishAll 环形窗口分配一致）经 `ResolveStation` 得点位 → `ResolveProgramForStation` 查**本相机当前型号表** → 命中先 `SwitchProgram`（`PW,nnn`，**`ProgramNo >= 0` 才发，0 也是合法程序号，失败即中止该相机**）再 `T2`、**未命中不切换**（不再读固定 `CameraConfig.ProgramNo`——该字段 V1.12.25 起废弃，仅旧配置兼容）。**PW 同程序号跳过（V2.14.19 节拍优化）**：`KeyenceIV4Camera.SwitchProgram` 缓存"上次成功切到的程序号"（`_lastProgramNo`，锁内读写），目标程序与缓存一致直接 `return true`、**不再重发 PW**——现场相邻点位常是同一程序（U171 上相 点3~6→P002、点14/15/18/19→P010），一次 PW 往返+相机切换实测 200~390ms（比 T2 还久）纯浪费，跳过即省；⚠️ **连接重建（断电/断线/超时重连）必须在 `EnsureConnected` 连接成功处把缓存重置为 -1**，否则相机恢复默认程序后缓存骗过跳过、会拿默认程序错拍（该点位拍出无意义图）——改 PW 相关逻辑先检查这条防线；DevTest 手动切程序走同一实例会刷新缓存，不冲突。`.SetOutputFormat`（`OF,nn`，配置非空才发、失败即中止）在切程序之前；注意 **`OutputFormat` 必须恰好 2 位数字**（"00"~"03"），配置非法会让该相机触发直接失败（`SetOutputFormat` 校验长度/数字后 false）；`SwitchProgram` 程序号越界会**自动夹到 0~127**（配置 128+ 不报错而是切到 127）。V2.7 起点位来源 = PLC 请求 `40002`/`40003` 里带的点位编号（触发前再按窗口映射确认归属相机，不再有单独的点位寄存器）。存图文件名默认加时间戳后缀（`ImageConfig.FileTimestampSuffix`）。**取图方式仅保留 Ftp**（Tcp/BR 代码留作旧配置兼容、设置窗体不再提供 Tcp 选项）。改动相机通讯/归档流程必须同步 `docs/IrisVision.md` 第四部分与默认配置。
+   设置页相机表"相机ID"列或 json `cameraId` 字段。**设置页相机表按 CameraId 升序【展示】/保存（V2.13.8 引入、V2.13.9 修正）**：`LoadCameraRows` 按 CameraId 升序排表格（1,2,3,…、未填编号排最后），但 **`CollectCamerasFromGrid` 保存时按行 Tag（`CameraRowTag.OriginalIndex`）恢复【原始配置顺序】落盘、新增行排最后**——排序只影响"展示顺序"、不影响"持久化顺序"。⚠️ **为什么保存顺序必须保持原始顺序（V2.13.9 血泪）**："前上相机后下相机"默认铺排（`DisplayConfig.DefaultWindowPointMap`/`AutoFitCameraStarts`）依赖相机【列表顺序】；若把排序后的行序（[下,上]）写回 `_cfg.Cameras`，任何触发"重新生成默认铺排"的路径（WindowPointForm 点"恢复默认"、相机点位表增删行/新增相机加点位致映射长度变化、ConfigStore.EnsureWindowPointMaps 重置）都会生成"先下后上"的翻转铺排 → 窗口编号语义翻转、`WindowEnabled` 禁用错位（运行时 `(CameraId,StationNo)` 反查仍唯一不崩，但窗口与点位/禁用的对应错）。**`EnsureCameraIdentity` 补 CameraId 与 PLC 通道地址一律按 IP 匹配 `DefaultCameras()`（V2.13.9 起不再按下标 `defaults[i]`——列表顺序可能被手改 json/排序打乱，下标会张冠李戴）**；**相机ID全局唯一与孤儿映射校验（V2.13.11）**：相机 ID 是"窗口↔点位"反查的唯一关联键，**① 唯一性**——`EnsureCameraIdentity` 三遍分配（先收集已固定 ID→IP 匹配默认相机优先取真编号 213→2/212→1、不能被自定义相机抢→自定义相机取"第一个未被占用正整数"，替换行序 `i+1`，杜绝与默认真编号撞号），`SettingsForm.OnSave` 最开头拦截"两相机同号"（弹窗中止本次保存，0=未填不算重复），**`Save` 也补调 `EnsureCameraIdentity`**（新增相机 ID=0 写盘前统一补号）；**② 孤儿映射**——`DisplayConfig.PointMapValidForCameras`（有效 ID=`CameraId>0` 真编号、0 行序兜底，与铺排/反查同一把钥匙）全校验映射条目 CameraId 能否在相机列表反查到，`EnsureWindowPointMaps` 重置条件与 `ResolveWindowPointMap` 运行时防御双端共用（加载/保存清理+运行双保险），**改号/删相机后旧映射（旧 ID 变孤儿）自动重置该型号默认铺排、即写即用新编号**，禁止新增第三方手写"只看长度不看 ID"的映射校验（R1：改号后该相机全部点位跳 3 罢工）。⚠️ **存量配置顺序迁移（V2.13.9）**：V2.13.8 期间已保存过（cameras 已落成 `[下,上]`）的 json 光靠"保存恢复原始顺序"救不了，`ConfigStore.EnsureDefaultCameraOrder` 在**加载时**检测"两台默认相机恰好颠倒（IP 212 在 213 前）"自动换回 `[上, 下]`（自定义相机/单台默认/已正确顺序不干预）。相机字段本身仍只以 CameraId 为关联键（点位映射/PLC 通道/存图目录），排序是"整理展示顺序"，不是"改编号"，相机编号仍只能改相机ID列或 json。`CameraConfig.Name/FtpUploadDir` + `DefaultCameras()` 一处改。⚠️ 上/下相机的 **FTP 取图目录与安装位置相反配对**（上相机推到 `\2`、下相机推到 `\1`，现场实测相机推图目标如此）；旧版本曾写成"上→\1、下→\2"导致"触发相机正确、取图拿到对面相机"的错位 bug（V2.13.3 修复），**改相机 IP/目录仍只动 `DefaultCameras()` 与 `appconfig.json` 的 cameras 段**。**V2.8 型号映射预置也在 `DefaultCameras()`（与默认配置一致；**V2.18.48 客户换型定稿**：上相机 U171-A 点位 1~17（3/4→P002、5/6→P004、7→P003、8→P005、9→P006、10→P008、11→P009、12/13/15/16→P010、14→P011、17→P012）；上相机 Z121-A/B/C 点位 1~18（仅点位 7/8 不同：A=19/20、B=30/30、C=31/20，其余 1→13、2→14、3→28、4→15、5→16、6→18、9/10→21、11/12→23、13~17→24、18→27）；下相机 U171-A=P000~P003、Z121-A/B/C=P005~P007**）；型号候选预置 `ProductModels=["U171-A","Z121-A","Z121-B","Z121-C"]`，改型号映射/加新型号优先走界面（设置页"产品型号"下拉 + WindowPointForm 型号下拉），不手改 json。**点位区分靠程序号（V1.12.25 起按相机分表，V1.12.26 支持任意台相机+下拉选择，V2.8 起按产品型号分表，重要）**：现场是"28 个窗口点位对应两台相机分工拍摄"（不是每台相机拍全部点位），且各相机程序库互相独立，所以点位→程序号映射**必须每相机一张表**，**且同一台相机在不同产品型号下程序号/点位归属不同**（如"上相机"型号 U171-A 用 P000~P012、型号 Z121-A/B/C 用 P013~P031），故再**按型号分表**：`CameraConfig.StationPrograms`（`List<StationProgramItem>`，`{stationNo,programNo}`，JSON `stationPrograms`）作"默认/不区分型号"表 + `ModelStationPrograms`（`[{modelName,programs:[{stationNo,programNo},…]}]`，JSON `modelStationPrograms`）每型号一张；运行时 `ResolveProgramForStation` 先查当前型号同名表（大小写不敏感）、型号没配表回退默认表、仍无该点位就不切换。型号候选走顶层 `ProductModels`（预置 U171-A/Z121-A/B/C，设置页可手输加入）。设置入口与"窗口↔存图点位"矩阵**同页混排在 `WindowPointForm`**（**相机 + 型号双下拉**（V2.12.4 起型号下拉**只列真实产品型号、默认选中与主界面标题栏型号一致**；"默认（不区分型号）"项已移除，`StationPrograms` 默认表仅作型号没配表时的运行时回退、界面不再编辑，只编辑对应型号的 `ModelStationPrograms`）+ **点位/程序号两列下拉选择**（V1.12.26）：**点位列候选=窗口映射点位（数量=窗口数，点位默认=窗口编号、互换/个别调整仍用同一集合）**、**程序号候选="不切换"+0~127（0 合法；程序数量与具体编号由相机程序库决定、与窗口数无关，现场动态选）**；点位不拍直接删行、"不切换"=保持相机当前程序〔V2.18.36 起语义修正：不切换=保留点位行、程序号存 -1，不再用 -1 删行〕）。**新增相机也自动有自己的独立映射表**：SettingsForm 相机表加一行即新相机（`LoadCameraRows` 把来源配置挂行 Tag、`OnSave` 经 `CollectCamerasFromGrid` 复用 Tag 对象保留 `StationPrograms`+`ModelStationPrograms`，映射配好后点保存不会丢；新增行 Tag=null→保存时建空表）。触发切程序在 `ProductionCoordinator.TriggerOneCamera`：先按"本轮该相机要填的窗口"（`_nextWindowIndex + idx`，与 FinishAll 环形窗口分配一致）经 `ResolveStation` 得点位 → `ResolveProgramForStation` 查**本相机当前型号表** → 命中先 `SwitchProgram`（`PW,nnn`，**`ProgramNo >= 0` 才发，0 也是合法程序号，失败即中止该相机**）再 `T2`、**未命中不切换**（不再读固定 `CameraConfig.ProgramNo`——该字段 V1.12.25 起废弃，仅旧配置兼容）。**PW 同程序号跳过（V2.14.19 节拍优化）**：`KeyenceIV4Camera.SwitchProgram` 缓存"上次成功切到的程序号"（`_lastProgramNo`，锁内读写），目标程序与缓存一致直接 `return true`、**不再重发 PW**——现场相邻点位常是同一程序（U171-A 上相机 点3/4→P002、点12/13→P010），一次 PW 往返+相机切换实测 200~390ms（比 T2 还久）纯浪费，跳过即省；⚠️ **连接重建（断电/断线/超时重连）必须在 `EnsureConnected` 连接成功处把缓存重置为 -1**，否则相机恢复默认程序后缓存骗过跳过、会拿默认程序错拍（该点位拍出无意义图）——改 PW 相关逻辑先检查这条防线；DevTest 手动切程序走同一实例会刷新缓存，不冲突。`.SetOutputFormat`（`OF,nn`，配置非空才发、失败即中止）在切程序之前；注意 **`OutputFormat` 必须恰好 2 位数字**（"00"~"03"），配置非法会让该相机触发直接失败（`SetOutputFormat` 校验长度/数字后 false）；`SwitchProgram` 程序号越界会**自动夹到 0~127**（配置 128+ 不报错而是切到 127）。V2.7 起点位来源 = PLC 请求 `40002`/`40003` 里带的点位编号（触发前再按窗口映射确认归属相机，不再有单独的点位寄存器）。存图文件名默认加时间戳后缀（`ImageConfig.FileTimestampSuffix`）。**取图方式仅保留 Ftp**（Tcp/BR 代码留作旧配置兼容、设置窗体不再提供 Tcp 选项）。改动相机通讯/归档流程必须同步 `docs/IrisVision.md` 第四部分与默认配置。
 - **相机应答↔指令匹配（V2.14.34 红线，"NG 被误报 OK"根治）**：基恩士无协议帧**不带"应答哪条指令"
   的标识**，只能靠上位机按顺序等；而相机应答是异步的（T2 拍照+判定 200ms~数秒），节拍压紧时上一拍
   滞留的旧应答（可能正是 `RT,...,OK` 帧）会顶着当前指令的真应答。**读相呼应答必须校验"本条指令的
@@ -749,14 +779,14 @@ OK/NG 才回退标准格式逐位判定。改动相机读应答/判定逻辑必�
 powershell -ExecutionPolicy Bypass -File ".opencode\skills\irisvision-test\scripts\run-all.ps1"
 ```
 
-- **三层验证一条命令跑完**：① 构建（MSBuild Debug 零 error）→ ② 回归用例集（**1078 条**，
+- **三层验证一条命令跑完**：① 构建（MSBuild Debug 零 error）→ ② 回归用例集（**1111 条**，
   `TestRunner.cs` 经 Roslyn csc 编译到 `bin\Debug` 运行，覆盖 SN/型号 ASCII 打包、PLC 从站读写往返、
   配置默认值与旧 json 兼容、扫码错误文本过滤、窗口布局统一模型、点位→程序号映射、密码哈希/DPAPI、
   **S7-300 中转（配置/偏移/Boolean 写法/条码截断/新件清零状态机）**、**本地数据报表（建库/件级汇总/
   点位明细/异步写入/未启用 no-op/显示上限 maxRows）**、**报表导出 Excel（XLSX zip 结构/转义/多表名）**、
   **软件授权 ECDsa（产品身份/设备码/payload/临时密钥签发验签/门禁隔离）**、**用户系统（角色归一/账号名合法性/会话时效/播种/校验/改密/增删/坏行容错）**、I18n、
   **屏幕适配 `UiLayout.ScaleFor`/`WindowedBounds`**；
-  离线可跑不需要现场设备）→ ③ UI 交互回归（**527 条**，真实窗体探针；V2.18.36 起含
+  离线可跑不需要现场设备）→ ③ UI 交互回归（**548 条**，真实窗体探针；V2.18.36 起含
   "新型号从零建点位"一组、**V2.18.37 起含"光环转盘弹窗"一组（双环候选/手输边界/布局/绘制）**、
   **V2.18.41 起该组反射锚点改库基类 `KxFrostForm`、并含最小化跟随 7 条断言**、
   **V2.18.42 起含"屏幕适配"一组（9 弹窗 × 4 档工作区 × 3 断言）**、
@@ -773,7 +803,8 @@ powershell -ExecutionPolicy Bypass -File ".opencode\skills\irisvision-test\scrip
   残留 IrisVision 进程退净（最多 15s）**，防 UI 探针刚结束时的单实例 Mutex 竞态误报
   "进程提前退出 ExitCode=0"；提前退出会打印当日日志尾部便于定位；**V2.18.44 起每轮另测
   主窗体最大化/还原 5 组（WS_MAXIMIZEBOX 置位 / 启动 IsZoomed / 铺满工作区不盖任务栏 /
-  还原明显变小 / 能再最大化）+ 日志"主窗体已最大化"关键字**）。
+  还原明显变小 / 能再最大化）+ 日志"主窗体已最大化"关键字；**V2.18.51 起还原/最大化判定
+  改为轮询状态 + 最多重发 3 次**（固定等 700ms 偶发被忙期吞消息，第二轮假红一次坐实）**）。
 - 任一层失败即非零退出并打印 FAIL 明细（含"期望=…实际=…"）；先甄别是"产品 bug（修代码）"还是
   "既有行为锚点变更（确认约定后同步文档再改断言）"，**禁止为了让测试变绿而盲改断言**。
 - ⚠️ TestRunner **禁止调用 `ConfigStore.Load()/Save()`**（无参版固定读写 `bin\Debug\Config\appconfig.json`，

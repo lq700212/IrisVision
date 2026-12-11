@@ -345,6 +345,15 @@ namespace IrisVision.Views
             // 中文提示较短，保持原左对齐（左缘 114，与输入框文字起点对齐）。
             // 注意：AutoSize 下 Width 已随上一步 lblPwdHint.Text 更新，这里按最终宽度算 Left。
             lblPwdHint.Left = en ? (pnlChangePwd.ClientSize.Width - lblPwdHint.Width) / 2 : 114;
+
+            // V2.18.49：两个链接按钮按文字实测宽度收缩。
+            // 【为什么】KxPillButton 的文字固定"水平居中"绘制（PaintDefault 的 TextFormatFlags），
+            // 设计器里的 TextAlign=MiddleLeft 对它**无效**——按钮宽 100 时"修改密码"会飘在
+            // 24~124 的中间（约 46 起），不像链接、像一枚被挤偏的按钮。宽度贴着文字后，
+            // 居中绘制 ≈ 左对齐起点，中文/英文（Change Password / Back to Login）都自然。
+            // 高度保持设计器的 34（KxPillButton 是 Button 子类，AutoSize 会连高度一起改，不用）。
+            btnChangePwd.Width = TextRenderer.MeasureText(btnChangePwd.Text, btnChangePwd.Font).Width + 6;
+            btnBack.Width = TextRenderer.MeasureText(btnBack.Text, btnBack.Font).Width + 6;
         }
 
         /// <summary>

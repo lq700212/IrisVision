@@ -191,7 +191,7 @@ namespace IrisVision.Views
             this.btnModelConfig.TabIndex = 34;
             this.btnModelConfig.Text = "产品型号配置…";
             this.tip.SetToolTip(this.btnModelConfig, "打开【产品型号配置】对话框（V2.14.14）：用表格维护\"型号名称 ↔ PLC 序号(40007)\"映射。\r\n表格两列：序号、型号名称；前几行默认预载当前已有型" +
-        "号与序号，可增删改。\r\n【确定】把当前对应关系保存到配置（重启后自动加载），【取消】关闭不保存。\r\n现场默认 Z121=1、U171=2；每次扫码上位机先写 4" +
+        "号与序号，可增删改。\r\n【确定】把当前对应关系保存到配置（重启后自动加载），【取消】关闭不保存。\r\n现场默认 Z121-A/B/C=1、U171-A=2；每次扫码上位机先写 4" +
         "0007=本序号，再写 40008~40012=型号 ASCII 字符串。");
             this.btnModelConfig.UseVisualStyleBackColor = true;
             //
