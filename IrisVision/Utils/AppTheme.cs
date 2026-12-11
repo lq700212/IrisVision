@@ -38,6 +38,15 @@ namespace IrisVision.Utils
         /// 静态构造：把初始主题同步给库内毛玻璃弹窗（KxFrostDialog）。
         /// <para>库不依赖宿主主题类型，磨砂色必须由宿主换算后传过去；
         /// 这里保证"程序启动到第一次切换主题之间"打开的弹窗也是正确色调。</para>
+        /// <para>【V2.18.57 恢复全屏毛玻璃遮罩】V2.18.55 曾按用户要求把
+        /// <c>KxFrostDialog.FrostOverlayEnabled</c> 置 false（弹窗直接浮在桌面上）；
+        /// 现用户要求"打开所有弹窗的背景模糊"，故**恢复默认 true**——不再显式赋值，
+        /// 用库默认值即可（库该属性默认 true，见 KxFrostDialog 注释）。
+        /// 各窗体里的 <c>KxFrostDialog.ShowDialog</c> 调用点本来就没改过，
+        /// 恢复后自动重新获得"整屏毛玻璃 + 淡入"遮罩，零改动。</para>
+        /// <para><b>为什么删掉那行赋值而不是写 <c>= true</c></b>：库的默认值就是 true，
+        /// 宿主再写一遍等于"用宿主代码覆盖库默认"，将来库若改默认值（如按系统能力
+        /// 自动降级）宿主会把它的判断顶掉。宿主只应表达"我不干预"。</para>
         /// </summary>
         static AppTheme()
         {

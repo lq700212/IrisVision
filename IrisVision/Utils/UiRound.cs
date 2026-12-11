@@ -174,7 +174,56 @@ namespace IrisVision.Utils
             StyleButtons(form);
             // 下拉框统一样式（V2.18.17）：列表圆角/行高与宿主胶囊对齐。
             StyleComboBoxes(form);
+            // 数字框字号微调（V2.18.55）：NumericUpDown 的高度**由字体决定**
+            // （设 Height 无效，实测设 34 仍是 25），而设计器里它们普遍是 25px，
+            // 与加高后的输入框（32~42px）和按钮并排明显偏小。
+            StyleNumericUpDowns(form);
         }
+
+        /// <summary>
+        /// 统一微调窗体内 <see cref="NumericUpDown"/> 的字号，使其视觉高度与输入框协调
+        /// （V2.18.55）。
+        /// <para><b>为什么只能调字号</b>：`NumericUpDown` 的高度是**系统按字体算死的**，
+        /// 设 `Height` / `AutoSize=false` 都无效（实测：设 34 实际仍是 25；只有把字体
+        /// 从 10pt 提到 12pt 才变成 29）。所以加高数字框的唯一手段是加字号。</para>
+        /// <para><b>为什么不直接跳到 12pt</b>：字号一大，数字视觉上会比同行的标签/输入框
+        /// 更粗更大（"数字框里的字比旁边的字还大"同样难看）。折中取 **+0.5pt**
+        /// （10pt → 10.5pt，高 25 → 26~27），只求"不再明显偏矮"，不破坏同级视觉权重。</para>
+        /// <para>幂等：可重复调用（按 Tag 记录已处理，不会每次 +0.5 累加）。
+        /// 只处理**未被宿主显式改过字号**的（默认跟随窗体 Font），尊重定制。</para>
+        /// </summary>
+        /// <param name="root">根控件（窗体或面板，会递归处理全部子控件）。</param>
+        public static void StyleNumericUpDowns(Control root)
+        {
+            if (root == null || root.IsDisposed) return;
+            foreach (Control c in WalkControls(root))
+            {
+                var nud = c as NumericUpDown;
+                if (nud == null || nud.IsDisposed) continue;
+                // 幂等标记：已调过就不再叠加（Tag 用专用字符串，不碰业务 Tag 的对象语义）。
+                if (string.Equals(nud.Tag as string, NumericTunedTag, StringComparison.Ordinal)) continue;
+                // 只处理"字号跟随窗体默认"的（宿主显式设过就不动）。
+                if (root.Font != null && nud.Font != null
+                    && Math.Abs(nud.Font.SizeInPoints - root.Font.SizeInPoints) > 0.05f)
+                {
+                    continue;
+                }
+                try
+                {
+                    var baseFont = nud.Font ?? root.Font;
+                    if (baseFont == null) continue;
+                    // +0.5pt 是"略高一点、视觉权重不变"的折中（见方法注释）。
+                    var tuned = new Font(baseFont.FontFamily,
+                        baseFont.SizeInPoints + 0.5f, baseFont.Style);
+                    nud.Font = tuned;
+                    nud.Tag = NumericTunedTag;
+                }
+                catch { /* 字体创建失败只影响观感，不拦界面 */ }
+            }
+        }
+
+        /// <summary>数字框"已微调字号"的幂等标记（写在 Tag 上，V2.18.55）。</summary>
+        private const string NumericTunedTag = "IrisNudTuned";
 
         /// <summary>
         /// 统一设置窗体内自绘下拉框（<see cref="Kaleidoscope.UI.WinForms.KxPillComboBox"/>）

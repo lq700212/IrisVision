@@ -17,9 +17,10 @@ namespace IrisVision.Views
     /// ┌──────────────────────────────────────────────────────────────────────────────────┐
     /// │ 菜单栏 titleBar（蓝底，V2.18.3 起替代原生标题栏；可拖动、双击最大化/还原）        │
     /// │  [图标] 本地数据报表                                      —  □  ✕  ← 三按钮      │
-    /// │         按件记录 SN、上下相机结果与每个点位明细（本机 SQLite，不参与生产）        │
+    /// │  （V2.18.58 按用户要求删掉原副标题"按件记录 SN…"，菜单栏只留一行标题）           │
     /// ├──────────────────────────────────────────────────────────────────────────────────┤
     /// │  开始[日期▼] 结束[日期▼] SN[输部分即可] [查询] [导出 Excel]                      │
+    /// │  ↑ 整行控件一律按各自高度垂直居中（LayoutFilterRow，V2.18.58）                    │
     /// ├──────────────────────────────────────────────────────────────────────────────────┤
     /// │  件级表格 gridPieces：时间 | SN | 型号 | 上相机 | 下相机 | 总结果 | 点位数 | OK | NG | 耗时 │
     /// │  （右侧竖直滚动条；选中某件 → 下方自动加载该件的点位明细）                        │
@@ -84,7 +85,9 @@ namespace IrisVision.Views
         private Panel _titleBar;                    // 蓝底菜单栏（可拖动、双击最大化）
         private PictureBox _picIcon;                // 软件图标（取自 exe 内嵌图标）
         private Label _lblTitle;                    // 主标题
-        private Label _lblSubtitle;                 // 副标题（功能说明）
+        // 【V2.18.58】副标题 _lblSubtitle 已按用户要求删除（"红框中的文本删掉"）：
+        // 菜单栏原来两行（标题 + "按件记录 SN、上下相机结果与每个点位明细…"），
+        // 现只留一行标题，菜单栏高度随之从 56 降到 44，把纵向空间让给表格。
         private TitleBarButton _btnMin;             // 最小化
         private TitleBarButton _btnMax;             // 最大化 / 还原（图标随状态切换）
         private TitleBarButton _btnCloseBar;        // 关闭
@@ -94,7 +97,9 @@ namespace IrisVision.Views
 
         // ── 筛选条 ──
         private Panel _filterPanel;                 // 筛选条（边缘条：Dock=Top）
+        private Label _lblFrom;                     // "开始" 标签（V2.18.58 由局部变量提升为字段，供 LayoutFilterRow 重排）
         private DateTimePicker _dtpFrom;            // 开始时间
+        private Label _lblTo;                       // "结束" 标签（同上）
         private DateTimePicker _dtpTo;              // 结束时间
         private Label _lblSn;                       // "SN" 标签
         private TextBox _txtSn;                     // SN 关键字（模糊匹配）
@@ -200,18 +205,22 @@ namespace IrisVision.Views
             _split.Panel2.Controls.Add(_gridStations);
 
             // ── ② 筛选条（Dock=Top；先 Add 的贴内缘，菜单栏最后 Add 贴最外缘）──
+            // 【V2.18.58 垂直居中】下面的 Location 只是"设计期基准"，Shown 之后统一由
+            // LayoutFilterRow() 按各控件**实际高度**重算 Top（见该方法注释：
+            // 缩放后 Label 17px / 日期框 23px / 胶囊壳 40px / 按钮 35px 高度各不相同，
+            // 写死设计 Top 会让中心差 3~7px，肉眼一眼看出没对齐）。
             _filterPanel = new Panel { Dock = DockStyle.Top, Height = 46, BackColor = AppTheme.Surface, Padding = new Padding(12, 8, 12, 6) };
-            var lblFrom = new Label { AutoSize = true, Text = "开始", Location = new Point(12, 15), ForeColor = AppTheme.TextPrimary };
+            _lblFrom = new Label { AutoSize = true, Text = "开始", Location = new Point(12, 15), ForeColor = AppTheme.TextPrimary };
             _dtpFrom = new DateTimePicker
             {
                 Format = DateTimePickerFormat.Custom, CustomFormat = "yyyy-MM-dd HH:mm",
-                Width = 155, Location = new Point(52, 11)
+                Width = 155, Location = new Point(52, 12)
             };
-            var lblTo = new Label { AutoSize = true, Text = "结束", Location = new Point(216, 15), ForeColor = AppTheme.TextPrimary };
+            _lblTo = new Label { AutoSize = true, Text = "结束", Location = new Point(216, 15), ForeColor = AppTheme.TextPrimary };
             _dtpTo = new DateTimePicker
             {
                 Format = DateTimePickerFormat.Custom, CustomFormat = "yyyy-MM-dd HH:mm",
-                Width = 155, Location = new Point(256, 11)
+                Width = 155, Location = new Point(256, 12)
             };
             _lblSn = new Label { AutoSize = true, Text = "SN", Location = new Point(420, 15), ForeColor = AppTheme.TextPrimary };
             // V2.18.40：SN 框支持"输部分关键词"模糊查询（后端 LIKE '%kw%'）——
@@ -245,7 +254,7 @@ namespace IrisVision.Views
             // 库路径仍在底部状态条查询完成后展示，现场排查"数据写到哪个文件"看底部即可。
             _filterPanel.Controls.AddRange(new Control[]
             {
-                lblFrom, _dtpFrom, lblTo, _dtpTo, _lblSn, _txtSn, _btnQuery, _btnExport
+                _lblFrom, _dtpFrom, _lblTo, _dtpTo, _lblSn, _txtSn, _btnQuery, _btnExport
             });
             Controls.Add(_filterPanel);
 
@@ -289,37 +298,39 @@ namespace IrisVision.Views
                 _picIcon.Visible = false;
             }
             LayoutTitleBar();
-            Shown += (s, e) => { LayoutBottom(); LayoutTitleBar(); };
+            // 【V2.18.58】筛选条整行重排挂在 Shown（此时 UiLayout.FitDialog 已缩放完、
+            // 胶囊壳也已按最终尺寸生成，算出来的中心才是最终值）+ 面板 Resize（最大化/还原、
+            // 手动拖窗后重新居中）。只写 Top/Left、不碰尺寸，不会与缩放互相触发。
+            _filterPanel.Resize += (s, e) => LayoutFilterRow();
+            Shown += (s, e) => { LayoutBottom(); LayoutTitleBar(); LayoutFilterRow(); };
         }
 
         /// <summary>
-        /// 构建自定义菜单栏（V2.18.3）：蓝底 + 图标 + 标题/副标题 + 右上角三按钮。
-        /// 菜单栏及标题/副标题/图标都挂 MouseDown：按住空白处拖动窗口，双击最大化/还原。
+        /// 构建自定义菜单栏（V2.18.3；V2.18.58 删除副标题，只留一行标题）。
+        /// 蓝底 + 图标 + 标题 + 右上角三按钮；菜单栏及标题/图标都挂 MouseDown：
+        /// 按住空白处拖动窗口，双击最大化/还原。
+        /// <para>【V2.18.58 为什么删副标题】用户实拍要求"红框中的文本删掉"——原第二行
+        /// "按件记录 SN、上下相机结果与每个点位明细（数据来自本机 SQLite，不参与生产流程）"
+        /// 信息冗余（窗口标题已说明是报表，表格列头也自解释），却白占 12px 高度。
+        /// 删掉后菜单栏高度 56 → 44，省下的空间给表格。</para>
         /// </summary>
         private void BuildTitleBar()
         {
-            _titleBar = new Panel { Dock = DockStyle.Top, Height = 56, BackColor = AppTheme.PrimaryBlue };
+            // 高度 44：单行标题（12.5pt 粗体，实际行高 ~24）上下各留 10px 呼吸空间。
+            _titleBar = new Panel { Dock = DockStyle.Top, Height = 44, BackColor = AppTheme.PrimaryBlue };
 
             _picIcon = new PictureBox
             {
-                Size = new Size(20, 20), Location = new Point(16, 18),
+                Size = new Size(20, 20), Location = new Point(16, 12),
                 SizeMode = PictureBoxSizeMode.Zoom, BackColor = Color.Transparent
             };
 
+            // 标题：AutoSize=false + 固定高 24，垂直位置由 LayoutTitleBar 按"菜单栏中心"算。
             _lblTitle = new Label
             {
-                AutoSize = false, Height = 24, Location = new Point(52, 7),
+                AutoSize = false, Height = 24, Location = new Point(52, 10),
                 Font = new Font("Microsoft YaHei UI", 12.5F, FontStyle.Bold),
                 ForeColor = Color.White, Text = "本地数据报表",
-                AutoEllipsis = true, BackColor = Color.Transparent
-            };
-
-            _lblSubtitle = new Label
-            {
-                AutoSize = false, Height = 18, Location = new Point(52, 32),
-                Font = new Font("Microsoft YaHei UI", 8.5F),
-                ForeColor = Color.FromArgb(228, 243, 255),
-                Text = "按件记录 SN、上下相机结果与每个点位明细（数据来自本机 SQLite，不参与生产流程）",
                 AutoEllipsis = true, BackColor = Color.Transparent
             };
 
@@ -338,20 +349,18 @@ namespace IrisVision.Views
 
             _titleBar.Controls.Add(_picIcon);
             _titleBar.Controls.Add(_lblTitle);
-            _titleBar.Controls.Add(_lblSubtitle);
             _titleBar.Controls.Add(_btnMin);
             _titleBar.Controls.Add(_btnMax);
             _titleBar.Controls.Add(_btnCloseBar);
             _titleBar.Resize += (s, e) => LayoutTitleBar();
 
-            // 拖动/双击：菜单栏本体 + 标题/副标题/图标（按钮各自处理点击，不能挂拖动）
+            // 拖动/双击：菜单栏本体 + 标题/图标（按钮各自处理点击，不能挂拖动）
             _titleBar.MouseDown += TitleBar_MouseDown;
             _lblTitle.MouseDown += TitleBar_MouseDown;
-            _lblSubtitle.MouseDown += TitleBar_MouseDown;
             _picIcon.MouseDown += TitleBar_MouseDown;
 
             // 【V2.18.18 红线】把菜单栏登记为"弹窗自绘标题栏"（UiRound.HeaderTag）。
-            // 为什么必须打这个标记：本窗还有一条【同为 Dock=Top】的筛选条（_filterPanel，高 46），
+            // 为什么必须打这个标记：本窗还有一条【同为 Dock=Top】的筛选条（_filterPanel），
             // 而 UiRound.FindDialogHeader 对没有 Tag 的窗体只能按"顶部 Dock + 高度 24~80"猜，
             // 遍历到筛选条就先命中 → 把备用关闭钮（红底 ✕）加到了筛选条右侧，
             // 与菜单栏右上角自带的关闭钮重复（现场实拍坐实）。
@@ -361,22 +370,32 @@ namespace IrisVision.Views
             Controls.Add(_titleBar);
         }
 
-        /// <summary>菜单栏内部排版：三按钮靠右、标题/副标题宽度让出按钮区（窗口缩放/最大化时重算）。</summary>
+        /// <summary>
+        /// 菜单栏内部排版：三按钮靠右、标题宽度让出按钮区（窗口缩放/最大化时重算）。
+        /// <para>【V2.18.58 垂直居中】所有子控件的 Top 一律按"菜单栏可视高 - 自身高)/2"现算，
+        /// **不再写死设计常量**——`UiLayout.FitDialog` 会把菜单栏从 44 放大到 55（1.25 倍），
+        /// 而子控件高度各有各的缩放结果（按钮 34→43、标题 24→30、图标 20→25），
+        /// 用固定 TOP=11 会让三者中心差 5~7px，肉眼一眼看出"没对齐"。</para>
+        /// </summary>
         private void LayoutTitleBar()
         {
             if (_titleBar == null) return;
-            const int BW = 46, BH = 34, TOP = 11;
+            const int BW = 46, BH = 34;
             int w = _titleBar.ClientSize.Width;
-            _btnCloseBar.Bounds = new Rectangle(w - BW, TOP, BW, BH);
-            _btnMax.Bounds = new Rectangle(w - BW * 2, TOP, BW, BH);
-            _btnMin.Bounds = new Rectangle(w - BW * 3, TOP, BW, BH);
+            int h = _titleBar.ClientSize.Height;
+            int top = Math.Max(0, (h - BH) / 2);          // 三按钮垂直居中
+            _btnCloseBar.Bounds = new Rectangle(w - BW, top, BW, BH);
+            _btnMax.Bounds = new Rectangle(w - BW * 2, top, BW, BH);
+            _btnMin.Bounds = new Rectangle(w - BW * 3, top, BW, BH);
 
             int left = _picIcon != null && _picIcon.Visible ? 52 : 16;
             int textWidth = Math.Max(120, w - left - BW * 3 - 12);
             _lblTitle.Left = left;
+            _lblTitle.Top = Math.Max(0, (h - _lblTitle.Height) / 2);
             _lblTitle.Width = textWidth;
-            _lblSubtitle.Left = left;
-            _lblSubtitle.Width = textWidth;
+            // 图标与标题同一水平中心（图标是 20×20 设计尺寸，缩放后实际大小由系统按 DPI 处理）
+            if (_picIcon != null && _picIcon.Visible)
+                _picIcon.Top = Math.Max(0, (h - _picIcon.Height) / 2);
         }
 
         /// <summary>
@@ -435,6 +454,183 @@ namespace IrisVision.Views
             catch (Exception) { /* 布局极端尺寸下忽略：保持默认分割 */ }
         }
 
+        /// <summary>
+        /// 筛选条整行排版：**所有控件按各自实际高度垂直居中**（V2.18.58）。
+        ///
+        /// <para>【为什么必须现算】`UiLayout.FitDialog` 会把本窗放大 1.25 倍，而这一行里
+        /// 四类控件的**高度来源完全不同**，缩放后高度差得很远（实测 1.25 倍下）：</para>
+        /// <list type="bullet">
+        ///   <item>Label（开始/结束/SN）= AutoSize，高度恒等于字高 → 17px，**不随缩放变**；</item>
+        ///   <item>DateTimePicker = 高度由字体决定 → 23px，**设 Height 无效**；</item>
+        ///   <item>SN 输入框 = 库内 KxPillShell 胶囊壳 → 40px（有 32px 视觉下限，见 V1.8.7）；</item>
+        ///   <item>KxPillButton（查询/导出）= 设计 28px × 1.25 → 35px。</item>
+        /// </list>
+        /// <para>旧实现把每类控件的 Top 都写成设计期常量（标签 15、日期 11、壳 12、按钮 9），
+        /// 缩放后各自按不同比例放大 → 垂直中心实测分别为 27 / 25 / 32 / 28，
+        /// 最大差 7px（用户实拍："下面红框中的控件，上下居中对齐，这一行都是，现在看着太不整齐了"）。</para>
+        ///
+        /// <para>【做法】以"筛选条可视区中心"为基准，逐个控件算 `Top = 中心 - 高/2`，
+        /// 并把水平位置按"前一个控件右缘 + 固定间距"重新串起来——这样不论系统缩放多少、
+        /// 语言切成中/英后标签宽度怎么变，整行始终一条水平线、间距也恒定。</para>
+        ///
+        /// <para>【为什么水平也要重排】"开始/结束"标签是 AutoSize：英文 "From"/"To" 比中文
+        /// "开始"/"结束"宽，固定坐标会让日期框与标签之间的空隙忽大忽小（切换语言后肉眼可见）。</para>
+        ///
+        /// <para>【幂等】只读控件当前宽高、只写 Top/Left，重复调用结果一致；不碰尺寸，
+        /// 因此不会与 `UiLayout.FitDialog` 的缩放互相打架（这是报表窗 V2.18.43 事故的红线：
+        /// 布局回调里改尺寸 → 触发 Resize → 再算一次 → 双重放大）。</para>
+        /// </summary>
+        private void LayoutFilterRow()
+        {
+            if (_filterPanel == null || _filterPanel.IsDisposed) return;
+
+            // 用 Padding 内的可用区算中心：Padding 上下已留呼吸空间，
+            // 以"可用区中心"为基准比用面板中心更准（面板高 58 时两者差 1px）。
+            Padding pad = _filterPanel.Padding;
+            int availTop = pad.Top;
+            int availH = Math.Max(1, _filterPanel.ClientSize.Height - pad.Top - pad.Bottom);
+            int centerY = availTop + availH / 2;
+
+            // 垂直居中：每个控件按自己当前高度落位（高度来源见上面注释，各不相同）。
+            Action<Control> center = c =>
+            {
+                if (c == null || c.IsDisposed || !c.Visible) return;
+                c.Top = Math.Max(availTop, centerY - c.Height / 2);
+            };
+
+            // 水平串联：从左侧 Padding 起，按"标签 → 框 → 间距 → 标签 …"顺序排。
+            const int GAP_LABEL = 6;    // 标签与其右侧输入控件之间
+            const int GAP_GROUP = 20;   // 组与组之间（日期组 / SN 组 / 按钮组）
+            int x = pad.Left;
+
+            // ── 组①：开始 [日期框] ──
+            if (_lblFrom != null && !_lblFrom.IsDisposed)
+            {
+                _lblFrom.Left = x;
+                x = _lblFrom.Right + GAP_LABEL;
+            }
+            if (_dtpFrom != null && !_dtpFrom.IsDisposed)
+            {
+                _dtpFrom.Left = x;
+                x = _dtpFrom.Right + GAP_GROUP;
+            }
+            // ── 组②：结束 [日期框] ──
+            if (_lblTo != null && !_lblTo.IsDisposed)
+            {
+                _lblTo.Left = x;
+                x = _lblTo.Right + GAP_LABEL;
+            }
+            if (_dtpTo != null && !_dtpTo.IsDisposed)
+            {
+                _dtpTo.Left = x;
+                x = _dtpTo.Right + GAP_GROUP;
+            }
+            // ── 组③：SN [输入框（胶囊壳 + 内层 TextBox 一起挪）] ──
+            if (_lblSn != null && !_lblSn.IsDisposed)
+            {
+                _lblSn.Left = x;
+                x = _lblSn.Right + GAP_LABEL;
+            }
+            if (_txtSn != null && !_txtSn.IsDisposed)
+            {
+                // 胶囊壳包在 TextBox 外面，左右各探出 shellExtra/2。
+                // 摆位只定 TextBox 左缘（让壳左缘落在 x 上），右缘按"壳右缘"继续串，
+                // 否则后续按钮会凭空多出一个壳宽的空隙（实测 42px，其他组只有 20px）。
+                int shellExtra = SnShellExtraWidth();
+                _txtSn.Left = x + shellExtra / 2;
+                x = _txtSn.Left + _txtSn.Width + shellExtra / 2 + GAP_GROUP;
+            }
+            // ── 组④：查询 / 导出 ──
+            if (_btnQuery != null && !_btnQuery.IsDisposed)
+            {
+                _btnQuery.Left = x;
+                x = _btnQuery.Right + 10;
+            }
+            if (_btnExport != null && !_btnExport.IsDisposed)
+            {
+                _btnExport.Left = x;
+            }
+
+            // 逐个垂直居中（放在水平排完之后：串行只改 Left，不影响高度）。
+            center(_lblFrom);
+            center(_dtpFrom);
+            center(_lblTo);
+            center(_dtpTo);
+            center(_lblSn);
+            center(_txtSn);
+            center(_btnQuery);
+            center(_btnExport);
+
+            // 最后把 SN 输入框的胶囊壳同步到"包住框、与框同心"（库内唯一实现）。
+            // 壳比内层 TextBox 高得多（40 vs 16），所以居中的是**壳**——
+            // 把 TextBox 放到中心线上、让壳以它为中心上下各探出一截即可。
+            if (_txtSn != null && !_txtSn.IsDisposed)
+            {
+                Kaleidoscope.UI.WinForms.KxPillInputConverter.SyncShellFor(_txtSn);
+                var shell = FindSnShell();
+                if (shell != null)
+                {
+                    // 【V2.18.58 紧凑档】库给输入框壳的视觉下限是 32px（V1.8.7，
+                    // 解决"表单弹窗里输入框像一条细线"），1.25 倍缩放后实际到 40px。
+                    // 但**筛选条是工具条**、不是表单：同一行里 DateTimePicker 高 23px
+                    // （高度由字体决定、改不了），SN 壳 40px 会高出近一倍，即便垂直居中
+                    // 也一眼看出"这个框特别胖"（用户："这一行看着太不整齐"）。
+                    // 故这里按"与日期框齐平"做紧凑档：壳高取 日期框高+4 与 字高+8 的较大者，
+                    // 上下各留 2~4px（胶囊 1px 描边 + 2~3px 呼吸），文字绝不贴边。
+                    // ⚠️ 这只压**壳**，不动内层 TextBox（文字大小/事件/输入法全不变）；
+                    //   且本窗只在 LayoutFilterRow 里调，库的全局下限对其它窗体照旧生效。
+                    int dtpH = (_dtpFrom != null && !_dtpFrom.IsDisposed) ? _dtpFrom.Height : 23;
+                    int compactH = Math.Max(_txtSn.Font.Height + 8, dtpH + 4);
+                    if (shell.Height > compactH)
+                    {
+                        // 壳高变小后，左右内缩量也要按新壳高重算（胶囊端头半径 = 壳高/2），
+                        // 否则壳宽仍是按 40px 壳高算的"胖壳"宽度，右边会空一大截。
+                        // 公式与库内 ShellInsetFor 一致：max(3, 壳高/2 + 2)。
+                        int oldInset = Math.Max(3, shell.Height / 2 + 2);
+                        int newInset = Math.Max(3, compactH / 2 + 2);
+                        shell.Height = compactH;
+                        shell.Width = _txtSn.Width + newInset * 2;
+                        // 水平也要重摆：左缘让壳包住框（框左缘 - 新内缩）
+                        shell.Left = _txtSn.Left - newInset;
+                        // 壳收窄后右侧要重新串（上面算 x 时用的是旧宽度），这里重排后两个按钮
+                        int rightEdge = shell.Left + shell.Width;
+                        if (_btnQuery != null && !_btnQuery.IsDisposed)
+                        {
+                            _btnQuery.Left = rightEdge + GAP_GROUP;
+                            if (_btnExport != null && !_btnExport.IsDisposed)
+                                _btnExport.Left = _btnQuery.Right + 10;
+                        }
+                    }
+
+                    int wantTop = Math.Max(availTop, centerY - shell.Height / 2);
+                    if (shell.Top != wantTop) shell.Top = wantTop;
+                    int tbTop = shell.Top + (shell.Height - _txtSn.Height) / 2;
+                    if (_txtSn.Top != tbTop) _txtSn.Top = tbTop;
+                }
+            }
+        }
+
+        /// <summary>找出 SN 输入框外面的胶囊壳（KxPillInputConverter 生成，类型在库内是 internal）。</summary>
+        private Control FindSnShell()
+        {
+            if (_filterPanel == null || _txtSn == null) return null;
+            foreach (Control c in _filterPanel.Controls)
+            {
+                if (c.GetType().Name != "KxPillShell") continue;
+                // 判据走"壳是否包住这个 TextBox"（不依赖库内字段可见性）
+                if (c.Left <= _txtSn.Left && c.Right >= _txtSn.Right) return c;
+            }
+            return null;
+        }
+
+        /// <summary>壳比内层 TextBox 左右各多出的总宽度（用于把后续控件串在壳右缘之后）。</summary>
+        private int SnShellExtraWidth()
+        {
+            var shell = FindSnShell();
+            if (shell == null) return 0;
+            return Math.Max(0, shell.Width - _txtSn.Width);
+        }
+
         /// <summary>统一表格样式工厂（只读、整行选择、斑马纹由主题适配处理）。</summary>
         private static DataGridView MakeGrid()
         {
@@ -474,9 +670,6 @@ namespace IrisVision.Views
         {
             Text = I18n.T("本地数据报表", "Local Data Report");
             _lblTitle.Text = I18n.T("本地数据报表", "Local Data Report");
-            _lblSubtitle.Text = I18n.T(
-                "按件记录 SN、上下相机结果与每个点位明细（数据来自本机 SQLite，不参与生产流程）",
-                "Per-piece SN, upper/lower camera results and every station detail (local SQLite, not part of production flow)");
             _btnQuery.Text = I18n.T("查询", "Query");
             _btnExport.Text = I18n.T("导出 Excel", "Export Excel");
             _btnClose.Text = I18n.T("关闭", "Close");
@@ -537,7 +730,6 @@ namespace IrisVision.Views
             // 菜单栏是语义色（品牌蓝），递归上色会跳过语义色，这里再兜底设一次
             _titleBar.BackColor = AppTheme.PrimaryBlue;
             _lblTitle.ForeColor = Color.White;
-            _lblSubtitle.ForeColor = Color.FromArgb(228, 243, 255);
             _btnMin.BackColor = AppTheme.PrimaryBlue;
             _btnMax.BackColor = AppTheme.PrimaryBlue;
             _btnCloseBar.BackColor = AppTheme.PrimaryBlue;

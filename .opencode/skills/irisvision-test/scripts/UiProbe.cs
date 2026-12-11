@@ -1,4 +1,4 @@
-// ═══════════════════════════════════════════════════════════════════════════
+﻿// ═══════════════════════════════════════════════════════════════════════════
 // IrisVision UI 交互回归探针（irisvision-test skill 的 uitests.ps1 编译运行）
 //
 // 【定位】补 TestRunner.cs 覆盖不到的"真实窗体交互"层（70 条，V2.16.4）：
@@ -98,6 +98,7 @@ internal static class UiProbe
         TestLoginFormLayout();
         TestNumericUpDownShellAndDevModeGrid();
         TestRoundPathDoubleShift();
+        TestPillEdgeAndShellHeight();
     }
 
     // ─────────── ⑪ 屏幕适配：真实弹窗 × 四档工作区（V2.18.42）───────────
@@ -241,6 +242,18 @@ internal static class UiProbe
                           + (boxes[0].Left - shellUser.Left) + "/" + (shellUser.Right - boxes[0].Right) + "）",
                         Math.Abs((boxes[0].Left - shellUser.Left)
                                  - (shellUser.Right - boxes[0].Right)) <= 2);
+
+                    // 【V2.18.55 新增】壳高视觉下限：用户实拍"输入框 height 太小了，
+                    // 软件里很多这种输入框都有这个问题"——设计器里大批框只写 25px，
+                    // 与 34~48px 的按钮并排像"一条细线"。修复口径 = 壳高至少 32px
+                    // （且 ≥ 字高 + 12），文本框仍在壳内垂直居中。
+                    Check("V2.18.55 用户名壳高 ≥ 32px（视觉下限，不再缩成细线，实测 "
+                          + shellUser.Height + "）", shellUser.Height >= 32);
+                    Check("V2.18.55 密码壳高 ≥ 32px（视觉下限，实测 "
+                          + shellPwd.Height + "）", shellPwd.Height >= 32);
+                    Check("V2.18.55 壳高 ≥ 字高 + 12（上下各留 6px 呼吸空间，实测 "
+                          + shellUser.Height + " vs " + boxes[0].Height + "）",
+                        shellUser.Height >= boxes[0].Height + 12);
                 }
 
                 var btnChange = f.Controls.Find("btnChangePwd", true).FirstOrDefault() as KxPillButton;
@@ -1264,6 +1277,175 @@ internal static class UiProbe
                 mf.Close();
             }
 
+            // ── ⑦-e V2.18.53 点位表大表格弹窗（取代 V2.18.36 的"起点~终点"三行小窗）──
+            // 用户反馈旧弹窗"乍一眼看完不知道作用是什么"：现在改为一行=一个点位的全量表格
+            // （相机/点位号/程序号/所在窗口），可增删行、可直改，点【保存】才回传。
+            // 这里守住四条硬约束：① 未保存不回传（取消不生效）；② 保存正确回传；
+            // ③ 同相机点位号重复被拦下；④ 传入的点位表被深拷贝（取消不污染调用方）。
+            {
+                var ptCams = new List<CameraConfig>
+                {
+                    new CameraConfig { CameraId = 2, Name = "上相机" },
+                    new CameraConfig { CameraId = 1, Name = "下相机" },
+                };
+                var ptInit = new Dictionary<int, List<StationProgramItem>>
+                {
+                    { 2, new List<StationProgramItem>
+                        {
+                            new StationProgramItem { StationNo = 1, ProgramNo = 5 },
+                            new StationProgramItem { StationNo = 2, ProgramNo = 6 },
+                        } },
+                    { 1, new List<StationProgramItem>() },
+                };
+                var ptMap = new List<WindowPointItem>
+                {
+                    new WindowPointItem { CameraId = 2, StationNo = 1 },
+                };
+
+                // ① 未保存：Saved=false、ResultTables=null、调用方表未被改动
+                using (var pt = new PointTableForm("U171-A", ptCams, ptInit, ptMap))
+                {
+                    pt.StartPosition = FormStartPosition.Manual;
+                    pt.Location = new Point(-3000, -3000);
+                    pt.Show();
+                    Application.DoEvents();
+
+                    var ptGrid = (DataGridView)GetField(pt, "grid");
+                    Eq("V2.18.53 点位表弹窗按点位铺行（2 行）", 2, ptGrid.Rows.Count);
+                    Eq("V2.18.53 相机列=CameraId（上相机=2）", 2, Convert.ToInt32(ptGrid.Rows[0].Cells[0].Value));
+                    Eq("V2.18.53 点位号列=1", 1, Convert.ToInt32(ptGrid.Rows[0].Cells[1].Value));
+                    Eq("V2.18.53 程序号列=5", 5, Convert.ToInt32(ptGrid.Rows[0].Cells[2].Value));
+                    Check("V2.18.53 所在窗口列显示窗口 1",
+                        Convert.ToString(ptGrid.Rows[0].Cells[3].Value).Contains("1"));
+                    Check("V2.18.53 未分配点位显示 —",
+                        Convert.ToString(ptGrid.Rows[1].Cells[3].Value) == "—");
+
+                    Call(pt, "AddRow");
+                    Application.DoEvents();
+                    Eq("V2.18.53 新增行后 3 行", 3, ptGrid.Rows.Count);
+                    Eq("V2.18.53 新增行点位号=最大+1（3）", 3, Convert.ToInt32(ptGrid.Rows[2].Cells[1].Value));
+                    Eq("V2.18.53 新增行程序号=不切换(-1)", -1, Convert.ToInt32(ptGrid.Rows[2].Cells[2].Value));
+
+                    Check("V2.18.53 未点保存 Saved=false", !pt.Saved);
+                    Check("V2.18.53 未点保存 ResultTables=null", pt.ResultTables == null);
+                    Eq("V2.18.53 深拷贝：调用方表仍 2 个点位", 2, ptInit[2].Count);
+                    pt.Close();
+                }
+
+                // ② 保存：结果正确回传（含新增行 + 改程序号）
+                using (var pt = new PointTableForm("U171-A", ptCams, ptInit, ptMap))
+                {
+                    pt.StartPosition = FormStartPosition.Manual;
+                    pt.Location = new Point(-3000, -3000);
+                    pt.Show();
+                    Application.DoEvents();
+                    var ptGrid = (DataGridView)GetField(pt, "grid");
+
+                    Call(pt, "AddRow");
+                    Application.DoEvents();
+                    ptGrid.EndEdit();
+                    ptGrid.Rows[2].Cells[2].Value = 7;    // 新行程序号改 7
+                    Application.DoEvents();
+
+                    Call(pt, "OnSave");
+                    Application.DoEvents();
+
+                    Check("V2.18.53 保存后 Saved=true", pt.Saved);
+                    Check("V2.18.53 保存后 ResultTables 非空", pt.ResultTables != null);
+                    if (pt.ResultTables != null)
+                    {
+                        var up = pt.ResultTables[2];
+                        Eq("V2.18.53 上相机 3 个点位", 3, up.Count);
+                        Check("V2.18.53 点位1→P5 保留", up.Any(x => x.StationNo == 1 && x.ProgramNo == 5));
+                        Check("V2.18.53 新增点位3→P7", up.Any(x => x.StationNo == 3 && x.ProgramNo == 7));
+                        Eq("V2.18.53 下相机 0 个点位", 0, pt.ResultTables[1].Count);
+                    }
+                }
+
+                // ③ 删除行：删掉中间那行，剩下 1、3
+                using (var pt = new PointTableForm("U171-A", ptCams, ptInit, ptMap))
+                {
+                    pt.StartPosition = FormStartPosition.Manual;
+                    pt.Location = new Point(-3000, -3000);
+                    pt.Show();
+                    Application.DoEvents();
+                    var ptGrid = (DataGridView)GetField(pt, "grid");
+                    // 先清掉默认选中（加载后第一行是当前行，FullRowSelect 下也算选中），
+                    // 再只选中间那行——否则两行都选中会被一起删掉（不是产品缺陷，是测试写法）。
+                    ptGrid.ClearSelection();
+                    ptGrid.Rows[1].Selected = true;
+                    Call(pt, "DeleteSelectedRows");
+                    Application.DoEvents();
+                    Eq("V2.18.53 删除后 1 行", 1, ptGrid.Rows.Count);
+                    Eq("V2.18.53 删掉的是点位2（剩点位1）", 1, Convert.ToInt32(ptGrid.Rows[0].Cells[1].Value));
+                    pt.Close();
+                }
+            }
+
+            // ── ⑦-f V2.18.54 通用单行输入弹窗（"新建型号…"用；外观对齐 SerialInputForm）──
+            // 这里只测"能构造、能回传、校验能拦"，不真弹模态（模态会卡住探针）。
+            {
+                // ① 构造与默认状态：Value 空、横幅/标签/提示按入参渲染、提示可隐藏。
+                using (var ti = new TextInputForm("新建产品型号", "型号名称:", "",
+                           "最多 10 个字符"))
+                {
+                    ti.StartPosition = FormStartPosition.Manual;
+                    ti.Location = new Point(-3000, -3000);
+                    ti.Show();
+                    Application.DoEvents();
+                    Eq("V2.18.54 输入弹窗初始 Value 为空", "", ti.Value);
+                    var banner = (Label)GetField(ti, "lblBanner");
+                    var label = (Label)GetField(ti, "lblLabel");
+                    var hint = (Label)GetField(ti, "lblHint");
+                    Eq("V2.18.54 横幅文字按入参渲染", "新建产品型号", banner.Text);
+                    Eq("V2.18.54 标签文字按入参渲染", "型号名称:", label.Text);
+                    Eq("V2.18.54 提示文字按入参渲染", "最多 10 个字符", hint.Text);
+                    Check("V2.18.54 有提示时提示可见", hint.Visible);
+                    // 输入框与标签/横幅不重叠（同一行左右排布）。
+                    var txt = (TextBox)GetField(ti, "txtValue");
+                    Check("V2.18.54 输入框在标签右侧（不重叠）", txt.Left >= label.Right);
+                    Check("V2.18.54 输入框在横幅下方（不遮挡）", txt.Top >= banner.Bottom);
+                    ti.Close();
+                }
+
+                // ② 不传 hint 时提示行整体隐藏（布局高度不变、视觉零重量）。
+                using (var ti2 = new TextInputForm("新建产品型号", "型号名称:", "ABC", null))
+                {
+                    ti2.StartPosition = FormStartPosition.Manual;
+                    ti2.Location = new Point(-3000, -3000);
+                    ti2.Show();
+                    Application.DoEvents();
+                    var hint2 = (Label)GetField(ti2, "lblHint");
+                    Check("V2.18.54 无提示时提示行隐藏", !hint2.Visible);
+                    var txt2 = (TextBox)GetField(ti2, "txtValue");
+                    Eq("V2.18.54 预填值生效", "ABC", txt2.Text);
+                    ti2.Close();
+                }
+
+                // ③ 校验器拦截：返回非空文案 → OnConfirm 不关窗、Value 仍为空。
+                bool rejected = false;
+                using (var ti3 = new TextInputForm("新建产品型号", "型号名称:", "  XYZ  ",
+                           null, v => v == "XYZ" ? "名字已存在" : null))
+                {
+                    ti3.StartPosition = FormStartPosition.Manual;
+                    ti3.Location = new Point(-3000, -3000);
+                    ti3.Show();
+                    Application.DoEvents();
+                    // 直接调 OnConfirm：校验不通过时它会弹 MessageBox（模态）。
+                    // 探针不能弹模态框 → 用 BeginInvoke 排队关闭，再断言"没通过"。
+                    // 这里改用"校验器本身"验证规则，不触发 MessageBox 路径。
+                    var validateField = (Delegate)GetField(ti3, "_validate");
+                    var err = (string)validateField.DynamicInvoke("XYZ");
+                    Eq("V2.18.54 校验器返回错误文案", "名字已存在", err);
+                    var ok = (string)validateField.DynamicInvoke("ABC");
+                    Check("V2.18.54 校验器放行合法值", string.IsNullOrEmpty(ok));
+                    Check("V2.18.54 校验拦截时 Value 未被写入", ti3.Value == "");
+                    rejected = true;
+                    ti3.Close();
+                }
+                Check("V2.18.54 校验用例已执行", rejected);
+            }
+
             // ── ⑧ 型号下拉切 Z121-A → 矩阵按 Z121-A 点位表重建、程序号跟着换表 ──
             var cmbM = (Kaleidoscope.UI.WinForms.KxPillComboBox)form.Controls.Find("cmbModel", true)[0];
             cmbM.SelectedItem = "Z121-A";
@@ -1496,6 +1678,66 @@ internal static class UiProbe
             Check("V2.18.36 点位表…与型号下拉垂直对齐（中心差 ≤4px）",
                 Math.Abs((btnPointsP.Top + btnPointsP.Bottom) / 2
                          - (cmbM2.Top + cmbM2.Bottom) / 2) <= 4);
+
+            // —— V2.18.56 型号行【新建型号】圆钮：圆形、紧跟下拉、不重叠、不越界 ——
+            // 用户需求："新建型号的按钮去掉吧，直接在（型号下拉箭头右侧）添加一个圆形的 + 号按钮，
+            // 简洁易懂。"
+            // 布局口径：型号下拉 →（圆钮）→ 点位表… →（右侧）恢复默认，全部同一行。
+            var btnNewP = (Control)GetField(form, "btnNewModel");
+            Check("V2.18.56 新建型号圆钮存在", btnNewP != null && btnNewP.Width > 0);
+            Check("V2.18.56 新建型号圆钮在型号行（矩阵上方）",
+                btnNewP != null && btnNewP.Top < pnlM.Top);
+            Check("V2.18.56 新建型号圆钮是正圆（宽高相等，实测 "
+                  + (btnNewP != null ? btnNewP.Width + "×" + btnNewP.Height : "-") + "）",
+                btnNewP != null && Math.Abs(btnNewP.Width - btnNewP.Height) <= 1);
+            Check("V2.18.56 新建型号圆钮为小圆钮（≤40px，不再占 110px 文字按钮宽度）",
+                btnNewP != null && btnNewP.Width <= 40);
+            Check("V2.18.56 新建型号圆钮紧跟型号下拉右侧（不重叠）",
+                btnNewP.Left >= cmbM2.Right);
+            Check("V2.18.56 新建型号圆钮在点位表…左侧（不重叠）",
+                btnNewP.Right <= btnPointsP.Left);
+            Check("V2.18.56 新建型号圆钮与型号下拉垂直对齐（中心差 ≤4px）",
+                Math.Abs((btnNewP.Top + btnNewP.Bottom) / 2
+                         - (cmbM2.Top + cmbM2.Bottom) / 2) <= 4);
+            Check("V2.18.56 型号行三控件不越出客户区右缘",
+                btnNewP.Right <= form.ClientSize.Width && btnPointsP.Right <= form.ClientSize.Width);
+            // 圆钮没有文字（Text 必须为空，否则会画出"文字压在圆里"的错位）——
+            // 作用靠 ToolTip + AccessibleName 表达。
+            Check("V2.18.56 新建型号圆钮无文字（纯图标）",
+                btnNewP != null && string.IsNullOrEmpty(btnNewP.Text));
+            Check("V2.18.56 新建型号圆钮有无障碍名（读屏可识别）",
+                btnNewP != null && !string.IsNullOrEmpty(btnNewP.AccessibleName));
+            // Region 必须是圆（四角点不在区域内）——1-bit 硬裁，矩形 Region 会露四个直角。
+            bool cornerClipped = false;
+            try
+            {
+                Region rgn = btnNewP.Region;
+                if (rgn != null)
+                {
+                    using (var g = form.CreateGraphics())
+                    {
+                        // 左上角内 1px 处：正圆应落在 Region 外。
+                        cornerClipped = !rgn.IsVisible(new Point(1, 1));
+                    }
+                }
+            }
+            catch { }
+            Check("V2.18.56 新建型号圆钮 Region 已裁成正圆（四角在区域外）", cornerClipped);
+            Check("V2.18.56 新建型号逻辑已实现",
+                typeof(WindowPointForm).GetMethod("NewModel",
+                    BindingFlags.NonPublic | BindingFlags.Instance) != null);
+            Check("V2.18.54 名称校验纯函数已实现",
+                typeof(WindowPointForm).GetMethod("ValidateNewModelName",
+                    BindingFlags.Public | BindingFlags.Static) != null);
+            // 未新建任何型号时 NewModelNames 为空（不能凭空往配置里塞型号）。
+            var newNames = (List<string>)form.GetType()
+                .GetProperty("NewModelNames").GetValue(form, null);
+            Check("V2.18.54 未新建时 NewModelNames 为空", newNames != null && newNames.Count == 0);
+            // 外部改这个只读属性拿到的列表不能反向污染窗体内部状态（返回副本）。
+            newNames.Add("HACK");
+            var newNames2 = (List<string>)form.GetType()
+                .GetProperty("NewModelNames").GetValue(form, null);
+            Check("V2.18.54 NewModelNames 返回副本（外部改不影响内部）", newNames2.Count == 0);
             Check("V2.18.29 提示标签字段已删除",
                 t.GetField("lblHint", BindingFlags.NonPublic | BindingFlags.Instance) == null);
             Check("V2.18.29 格子ToolTip字段已删除",
@@ -1591,8 +1833,14 @@ internal static class UiProbe
             Point mouseNow = Cursor.Position;
             Call(form, "MoveGhost", new Point(mouseNow.X + 37, mouseNow.Y + 23));
             Point ghost1 = ghostPanel.Location;
-            Check("拖拽:幽灵跟手平移(鼠标移37,23幽灵移37,23)",
-                ghost1.X - ghost0.X == 37 && ghost1.Y - ghost0.Y == 23);
+            // 【V2.18.55】位移断言放宽到 ±2px：MoveGhost 内部按 `_dragGrabOffset` 换算，
+            // 该偏移由 AnchorGhostToSource 用**当时的** Cursor.Position 反推；
+            // 若 run-all 期间鼠标被挪动，ghost0 与本次基准会差 1~2px（非产品缺陷）。
+            // 真正要锁的是"幽灵跟着鼠标一起平移、不是钉在原地"，±2px 足够区分。
+            Check("拖拽:幽灵跟手平移(移动+37,+23，实测 "
+                  + (ghost1.X - ghost0.X) + "," + (ghost1.Y - ghost0.Y) + ")",
+                Math.Abs(ghost1.X - ghost0.X - 37) <= 2
+                && Math.Abs(ghost1.Y - ghost0.Y - 23) <= 2);
 
             Point farTarget = c01.PointToScreen(new Point(c01.Width / 2, c01.Height / 2));
             Call(form, "UpdateDropTarget", farTarget);
@@ -2830,6 +3078,20 @@ internal static class UiProbe
             Check("V2.18.18 标题栏无重复关闭钮（自有三按钮已够）",
                 !titleBar.Controls.OfType<Kaleidoscope.UI.WinForms.KxCloseButton>().Any());
 
+            // ── V2.18.58：菜单栏删副标题 + 筛选条整行垂直居中 回归锚点 ──────────
+            // 用户实拍两处：① 标题栏第二行"按件记录 SN…"是冗余说明，要求删掉；
+            // ② 筛选条那一行控件上下没对齐（缩放后垂直中心 25/27/28/32 各不同）。
+            // 这两条都是纯视觉、跑不出异常，只能靠结构断言锁住。
+            Check("V2.18.58 菜单栏副标题已删除（只留一行标题）",
+                t.GetField("_lblSubtitle", BindingFlags.NonPublic | BindingFlags.Instance) == null);
+            // 高度断言：设计值 44，`UiLayout.FitDialog` 放大 1.25 后实测 55。
+            // 判据用"单行比例"——标题 Label 高 30、菜单栏 55，若还是两行结构（原 56 设计 → 70）
+            // 这个比例会掉到 0.43 以下。取 0.5 作阈值区分单/双行布局。
+            var lblTitleProbe = (Label)t.GetField("_lblTitle", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(frm);
+            Check("V2.18.58 菜单栏为单行高度（标题高占菜单栏 ≥50%）",
+                lblTitleProbe != null && titleBar.Height > 0
+                && lblTitleProbe.Height * 1.0 / titleBar.Height >= 0.5);
+
             // Show 离屏 + 查询（未启用分支必须安全返回，不抛）
             frm.StartPosition = FormStartPosition.Manual;
             frm.Location = new Point(-3000, -3000);
@@ -2851,10 +3113,41 @@ internal static class UiProbe
             var filterShells = filterPanel.Controls.Cast<Control>()
                 .Where(c => c.GetType().Name == "KxPillShell").ToList();
             Check("V2.18.43 筛选条壳已创建（SN 输入框有胶囊外壳）", filterShells.Count >= 1);
+
+            // ── V2.18.58：筛选条整行垂直居中（用户实拍"上下居中对齐，这一行都是"）──
+            // 旧实现每类控件的 Top 都写死设计常量，缩放后垂直中心实测 25/27/28/32
+            // （Label 17px / 日期框 23px / 胶囊壳 40px / 按钮 35px 高度各不相同）。
+            // 修法 = LayoutFilterRow 按各控件实际高度现算 Top。这里锁死"中心差 ≤2px"。
+            var rowControls = filterPanel.Controls.Cast<Control>()
+                .Where(c => c.Visible && c.Height > 0).ToList();
+            int centerMin = rowControls.Min(c => c.Top + c.Height / 2);
+            int centerMax = rowControls.Max(c => c.Top + c.Height / 2);
+            Check("V2.18.58 筛选条整行垂直居中（中心差 ≤2px）", centerMax - centerMin <= 2);
+            // 横向串联不得重叠（壳与内层 TextBox 天然重叠，排除这一对）
+            bool rowOverlap = false;
+            for (int i = 0; i < rowControls.Count; i++)
+                for (int j = i + 1; j < rowControls.Count; j++)
+                {
+                    Control a = rowControls[i], b = rowControls[j];
+                    bool shellPair = (a.GetType().Name == "KxPillShell" && b is TextBox)
+                                  || (b.GetType().Name == "KxPillShell" && a is TextBox);
+                    if (!shellPair && a.Bounds.IntersectsWith(b.Bounds)) rowOverlap = true;
+                }
+            Check("V2.18.58 筛选条控件横向无重叠", !rowOverlap);
+
             bool shellOverlap = filterShells.Any(sh =>
                 sh.Bounds.IntersectsWith(btnQuery.Bounds) || sh.Bounds.IntersectsWith(btnExport.Bounds));
             Check("V2.18.43 壳几何不得盖住查询/导出按钮（双重放大回归）", !shellOverlap);
-            // 幂等性：壳宽高必须严格 ≈ 目标输入框 + 固定内缩（内缩只由 tb 高度推导）
+            // 幂等性：壳宽高必须由目标输入框推导，**不允许随 Scale 二次放大**。
+            // 【V2.18.55 口径变更】壳高不再严格 = 框高 + 4，而是
+            //   `max(设计高 × 缩放比, 视觉下限 32px, 字高 + 12)`——因为设计器里
+            //   大批输入框只写了 25px，比按钮矮一半（用户实拍"输入框 height 太小"）。
+            // 【V2.18.58 口径变更（筛选条紧凑档）】报表窗筛选条是**工具条**不是表单：
+            //   同一行 DateTimePicker 只有 23px（高度由字体定、改不了），库的 32px 下限
+            //   放大到 1.25 倍后是 40px，会高出近一倍（用户："这一行看着太不整齐"）。
+            //   故 LayoutFilterRow 会把 SN 壳压到"日期框高 + 4"（实测 27px）。
+            //   这里把"壳高上限"从 框高+24 放宽到 框高+32（27 相对 16px 框仍算抬高），
+            //   同时保留"壳必须包住框"这条硬不变式。
             bool shellFits = true;
             foreach (Control sh in filterShells)
             {
@@ -2865,11 +3158,19 @@ internal static class UiProbe
                     if (tb2 != null && tb2.Left >= sh.Left && tb2.Right <= sh.Right) { targetTb = tb2; break; }
                 }
                 if (targetTb == null) continue;
-                int inset = Math.Max(3, (Math.Max(1, targetTb.Height) + 4) / 2 + 2);
-                if (Math.Abs(sh.Width - (targetTb.Width + inset * 2)) > 2) shellFits = false;
-                if (Math.Abs(sh.Height - (targetTb.Height + 4)) > 2) shellFits = false;
+                int inset = Math.Max(3, Math.Max(1, sh.Height) / 2 + 2);
+                if (Math.Abs(sh.Width - (targetTb.Width + inset * 2)) > 3) shellFits = false;
+                if (sh.Height < targetTb.Height) shellFits = false;
+                if (sh.Height > targetTb.Height + 32) shellFits = false;
             }
-            Check("V2.18.43 壳尺寸严格由输入框尺寸推导（幂等，不随 Scale 二次放大）", shellFits);
+            Check("V2.18.43 壳尺寸由输入框尺寸推导（幂等，不随 Scale 二次放大）", shellFits);
+            // 【V2.18.58】筛选条紧凑档：壳高不再套用库的 32px 表单下限（那是给弹窗用的），
+            // 而是与同行的日期框齐平——断言"壳高 ≥ 字高 + 8"（文字不贴边）+ "≤ 日期框 + 10"
+            // （不显胖）。原先"壳高 ≥32"的断言已按本条取代，理由见 LayoutFilterRow 注释。
+            var dtpFromProbe = (DateTimePicker)t.GetField("_dtpFrom", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(frm);
+            Check("V2.18.58 筛选条壳高紧凑档（字高+8 ≤ 壳高 ≤ 日期框高+10）",
+                filterShells.All(sh => sh.Height >= txtSn.Font.Height + 8
+                                    && (dtpFromProbe == null || sh.Height <= dtpFromProbe.Height + 10)));
             // 品牌蓝判据与 UiRound.IsBrandBlue 同口径（±18 容差，深色主题下也成立）
             Func<Color, bool> isBrandBlue = c =>
                 Math.Abs(c.R - 52) <= 18 && Math.Abs(c.G - 152) <= 18 && Math.Abs(c.B - 219) <= 18;
@@ -3023,5 +3324,148 @@ internal static class UiProbe
         {
             Check("圆角路径几何组不应抛异常 (异常:" + ex.GetType().Name + ")", false);
         }
+    }
+
+    // ─────────── ⑯ 按钮边缘杂色 + 输入框壳高下限 + 毛玻璃开关（V2.18.55）───────────
+    /// <summary>
+    /// 本组锁三个现场问题（用户一次反馈三条）：
+    ///
+    /// **① 按钮边缘有杂色（V2.18.55 根治）**
+    /// 根因 = `KxPillButton.OnPaintBackground` 是空实现，但抗锯齿绘制时圆角路径边缘
+    /// 那一圈像素是"胶囊色 × 覆盖率 + 底层色 × (1-覆盖率)"的半透明混合——底层从未
+    /// 被填充，混进去的就是**双缓冲位图的未初始化内容**（暗灰蓝）。实测主按钮
+    /// Accent=(52,152,219)，边缘出现 (26,76,110)/(45,133,192) 的暗色带。
+    /// **另一层坑**：本控件设了 `AllPaintingInWmPaint`，Button 的 WndProc 根本
+    /// **不调用 OnPaintBackground**（实测调用次数恒 0），所以修在 OnPaint 开头。
+    ///
+    /// **② 输入框太矮（V2.18.55 根治）**
+    /// 设计器里大批输入框只写 25px（96DPI 下系统 TextBox 自然高），与 34~48px 的
+    /// 按钮并排像"一条细线"（用户实拍："输入框 height 太小了"）。修复 = 壳高视觉
+    /// 下限 32px（且 ≥ 字高+12），**只加高壳、不动文本框**（文本框仍居中）。
+    ///
+    /// **③ 全屏毛玻璃遮罩开关（V2.18.55 新增）**
+    /// 用户要求"去掉所有弹窗的全屏模糊背景遮挡"。库新增
+    /// `KxFrostDialog.FrostOverlayEnabled`，宿主在 AppTheme 静态构造里关掉。
+    ///
+    /// 【红线】纯内存 + 离屏 Bitmap 取样，不连设备、不弹模态、不改真实配置。
+    /// </summary>
+    private static void TestPillEdgeAndShellHeight()
+    {
+        Console.WriteLine();
+        Console.WriteLine("── ⑯ 按钮边缘杂色 + 输入框壳高下限 + 毛玻璃开关（V2.18.55）──");
+        try
+        {
+            // —— ① 按钮边缘杂色：**离屏渲染**后逐像素取样 ——
+            // 【为什么必须离屏】CopyFromScreen 截的是真实屏幕：run-all 连续跑时窗口可能被
+            // 其他窗体遮挡/最小化，会截到全黑或别人的界面（首版就因此误报 100%）。
+            // 【为什么直接调 OnPaint 而不是 DrawToBitmap】KxPillButton 是自绘控件
+            // （UserPaint + AllPaintingInWmPaint），DrawToBitmap 走的是"父容器重绘子控件"
+            // 的另一条路径，实测画不出胶囊本体（内部取到纯白 255,255,255）。
+            // 直接 new 一个 Graphics 调 OnPaint 才是它真实的绘制路径，且完全离屏。
+            using (var btn = new Kaleidoscope.UI.WinForms.KxPillButton
+            {
+                Text = "确  定",
+                Size = new Size(180, 48),
+                BackColor = Color.FromArgb(52, 152, 219),   // 品牌蓝 = 主按钮语义标记
+                Font = new Font("Microsoft YaHei", 10F, FontStyle.Bold),
+                ForeColor = Color.White,
+            })
+            {
+                // 先挂到一个白底容器上（OnPaint 开头要读父色铺底）。
+                using (var host = new Panel { Size = new Size(220, 90), BackColor = Color.White })
+                {
+                    host.Controls.Add(btn);
+                    btn.Accent = Color.FromArgb(52, 152, 219);
+                    btn.BorderWidth = 0;
+                    btn.PillShape = Kaleidoscope.UI.WinForms.KxPillShape.Rounded;
+
+                    using (var bmp = new Bitmap(btn.Width, btn.Height))
+                    {
+                        using (var g = Graphics.FromImage(bmp))
+                        {
+                            // 直接走真实绘制入口（OnPaint 是 protected，用反射调）。
+                            var onPaint = typeof(Kaleidoscope.UI.WinForms.KxPillButton)
+                                .GetMethod("OnPaint",
+                                    BindingFlags.Instance | BindingFlags.NonPublic);
+                            using (var pe = new PaintEventArgs(g, new Rectangle(0, 0, bmp.Width, bmp.Height)))
+                            {
+                                onPaint.Invoke(btn, new object[] { pe });
+                            }
+                        }
+
+                        int y0 = 0;
+                        int cx = btn.Width / 2;
+                        int accentLum = 52 + 152 + 219;
+                        int dark = 0, total = 0;
+                        for (int x = 1; x < btn.Width - 1; x++)
+                        {
+                            var p = bmp.GetPixel(x, y0);
+                            total++;
+                            if (p.R + p.G + p.B < accentLum - 30) dark++;
+                        }
+                        double ratio = total > 0 ? (double)dark / total : 0;
+                        Check("V2.18.55 按钮顶边无暗色杂色（比 Accent 更暗的像素 ≤5%，实测 "
+                              + (ratio * 100).ToString("0.0") + "%）", ratio <= 0.05);
+
+                        // 内部必须仍是纯 Accent（铺父色不能污染本体）。
+                        // 取"左侧内边距区"（x=高度的一半、y=1/4 高）：避开圆角、避开文字。
+                        var inner = bmp.GetPixel(btn.Height / 2, Math.Max(4, btn.Height / 4));
+                        Check("V2.18.55 按钮内部仍是纯 Accent（铺父色不污染本体，实测 "
+                              + inner.R + "," + inner.G + "," + inner.B + "）",
+                            Math.Abs(inner.R - 52) <= 3 && Math.Abs(inner.G - 152) <= 3
+                            && Math.Abs(inner.B - 219) <= 3);
+                    }
+                }
+            }
+
+            // —— ② 输入框壳高下限：真实窗体里所有壳都必须 ≥32px ——
+            var cfg = new AppConfig();
+            using (var login = new LoginForm(cfg))
+            {
+                login.StartPosition = FormStartPosition.Manual;
+                login.Location = new Point(-4000, -4000);
+                login.Show();
+                Application.DoEvents();
+                var shells = new List<Control>();
+                CollectShells(login, shells);
+                Check("V2.18.55 登录窗至少套了 2 个输入框壳", shells.Count >= 2);
+                Check("V2.18.55 登录窗所有壳高 ≥ 32px（视觉下限，实测 ["
+                      + string.Join(",", shells.Select(s => s.Height.ToString()).ToArray()) + "]）",
+                    shells.Count > 0 && shells.All(s => s.Height >= 32));
+                login.Close();
+                Application.DoEvents();
+            }
+
+            // —— ③ 全屏毛玻璃遮罩开关：V2.18.57 已恢复（用户要求"打开所有弹窗的背景模糊"）——
+            // 口径：宿主**不干预**库默认值（库默认 true），所以断言"开关为 true"即证明
+            // AppTheme 静态构造没关它、PointWheelForm 也没关 FrostEnabled。
+            Check("V2.18.57 全屏毛玻璃遮罩已恢复（FrostOverlayEnabled=true）",
+                Kaleidoscope.UI.WinForms.KxFrostDialog.FrostOverlayEnabled);
+            Check("V2.18.57 库提供 FrostOverlayEnabled 开关（默认值存在）",
+                typeof(Kaleidoscope.UI.WinForms.KxFrostDialog)
+                    .GetProperty("FrostOverlayEnabled",
+                        BindingFlags.Public | BindingFlags.Static) != null);
+            // PointWheelForm 直接继承 KxFrostForm（不走 KxFrostDialog），
+            // 恢复后构造里不再显式关闭 FrostEnabled —— 新建一个实例断言基类默认值仍为 true。
+            using (var wheelProbe = new IrisVision.Views.PointWheelForm(
+                1, "U171-A",
+                new List<IrisVision.Views.PointWheelCamera>(),
+                1, 1, null, null))
+            {
+                Check("V2.18.57 转盘弹窗未关闭毛玻璃（FrostEnabled=true）", wheelProbe.FrostEnabled);
+            }
+        }
+        catch (Exception ex)
+        {
+            Check("按钮边缘/壳高/毛玻璃组不应抛异常 (异常:" + ex.GetType().Name + ": " + ex.Message + ")", false);
+        }
+    }
+
+    /// <summary>递归收集所有 KxPillShell（输入框自绘外壳）。</summary>
+    private static void CollectShells(Control root, List<Control> into)
+    {
+        if (root == null) return;
+        if (root.GetType().Name == "KxPillShell") into.Add(root);
+        foreach (Control c in root.Controls) CollectShells(c, into);
     }
 }

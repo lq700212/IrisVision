@@ -1,4 +1,4 @@
-# AGENTS.md — IrisVision 项目指南
+﻿# AGENTS.md — IrisVision 项目指南
 
 > 本文件是 AI 助手在操作本项目前的**强制前置阅读**。开工前先读本文件，明确角色、约定与红线。
 > 优先级：本文档 > 项目已有代码风格 > 通用最佳实践。
@@ -17,12 +17,33 @@
   `IrisVision/Utils/UiRound.cs`（**唯一入口，宿主代码不直接调库**，杜绝"各窗体各写一套"），
   控件本体在 `ThirdParty/kaleidoscope/Kaleidoscope.UI/WinForms`（**V1.6.0 起库按平台重构**：
   旧 `Kaleidoscope.UI.WinForms/` 移入 `Kaleidoscope.UI/WinForms/`，程序集名/命名空间不变，
-  引用方只改 csproj 路径；当前用 **V1.8.6** 圆角控件族，跨项目复用；**V1.7.0 起含跨栈毛玻璃
+  引用方只改 csproj 路径；当前用 **V1.8.8** 圆角控件族，跨项目复用；**V1.7.0 起含跨栈毛玻璃
   `KxFrost`（WinForms）/ `KxWpfFrost`（WPF），算法内核在库内 `Kaleidoscope.UI/Shared/KxFrostCore.cs`，
   两平台链接同一份源文件；V1.8.0 起含两个毛玻璃弹窗入口 `KxFrostForm` / `KxFrostDialog`，
   **V1.8.2 起毛玻璃默认"按需刷新"**（`KxCaptureGuard` 捕获排除只在补帧瞬间生效，
   `LiveRefresh=true` 才恢复 300ms 周期模式））。
-  **【V2.18.41 弹窗毛玻璃口径（必须遵守）】**：本工程**所有 Form 弹窗**一律用
+  **【V2.18.57 定案：全屏毛玻璃遮罩已恢复（当前状态，勿再关闭）】**：
+  V2.18.55 曾按当时要求关闭，**V2.18.57 按用户要求"打开所有弹窗的背景模糊"恢复**。
+  恢复方式 = **删掉宿主的赋值，用库默认值**（库 `KxFrostDialog.FrostOverlayEnabled`
+  默认 `true`；`PointWheelForm` 的 `FrostEnabled` 也回到基类默认 true）——
+  **不要写成 `= true`**：库默认就是 true，宿主再写一遍等于覆盖库默认，将来库若按
+  系统能力自动降级（Win7 / Win10 <19041 不支持捕获排除）会被宿主顶掉；宿主只表达"不干预"。
+  **验证毛玻璃千万别用 `CopyFromScreen` 截图**——`KxCaptureGuard` 会把遮罩主动排除出
+  系统捕获（V1.8.2 防自反馈设计），屏幕上根本拍不到它，会误判成"没生效"；
+  正解 = 反射读遮罩的 `_backdrop` 位图（那才是它真正绘制的模糊图）并做像素统计
+  （V2.18.57 实测：40px 条纹底图上相邻像素平均差 2.5，清晰时应 >30）。
+  **另有一条地面真相**：打开 `TextInputForm` 期间 `Application.OpenForms` 比之前多 **2**
+  （遮罩窗 `KxFrostDialog+FrostOverlay` + 弹窗自身）；关闭时只多 1。
+  回归锚点 = UiProbe ⑯ 组（`FrostOverlayEnabled=true` + 库属性存在 + 转盘 `FrostEnabled=true`）。
+  **【V2.18.55 历史记录（当时为何关，供将来决策参考）】**：
+  库为此新增开关 `KxFrostDialog.FrostOverlayEnabled`（置 false 时 `ShowDialog`
+  早退为原生 `dialog.ShowDialog(owner)`，**不创建遮罩窗、不截屏、不淡入**），
+  与既有 `KxFrostForm.FrostEnabled` 的区别：那个是"遮罩窗自己还要不要画模糊图"
+  （关了仍是全屏纯色遮罩）；那个开关是"**要不要遮罩这层窗**"。
+  **当时的副作用依据**：① 操作员看不见背后的产线界面，想对照得先关弹窗；② 每开一次
+  截整屏 + 模糊（~100ms），老机器有可感知延迟；③ 远程桌面/截图工具下"背景不刷新、糊成一片"。
+  **【V2.18.41 弹窗毛玻璃口径（结构约束，与开关无关，仍须遵守）】**：
+本工程**所有 Form 弹窗**一律用
   `KxFrostDialog.ShowDialog(dlg, owner)` 打开（原 `dlg.ShowDialog(owner)` 一行替换），
   自动获得"整屏毛玻璃 + 淡入"遮罩；**新写弹窗若自绘全屏内容则继承 `KxFrostForm`**
   （背景/淡入/关闭动画内置），**绝不再自己截屏/画背景/管淡入**。红线（V2.18.41 起）：
@@ -103,6 +124,20 @@
   25<26 走旧几何零回归；多行日志区/被容器拉伸的框必须排除，否则会被压成一行高/撑出面板）。
   壳几何由 `BaseTextBoxHeight/BaseHeight/BaseInset` + `s = 文本高/自然高` 反推（幂等）。
   回归锚点 = UiProbe ⑭ 组（壳不缩水 + 上下/左右留白差 ≤2px + 文本区高 ≤ Font.Height+6）。
+  **【V1.8.7 三条修正：输入框"太矮/文字偏上"的最终根治（用户实拍"软件里很多这种输入框
+  都有这个问题"）】**：
+  ① **缩放基准必须用宽度，不能用高度**——单行 TextBox 的高度**恒等于字体自然高、
+     完全不随 `Control.Scale` 变化**（实测 1.25 倍下宽度 280→350、高度始终 20）。旧实现
+     `s = tb.Height / BaseTextBoxHeight` 恒等于 1 → 壳永远停在设计高 23px，这才是
+     "输入框比按钮矮一半（比例 0.44~0.53）"的**真正主因**。改为 `s = tb.Width / BaseTextBoxWidth`
+     （新增字段 `BaseTextBoxWidth`）。**不要再改回按高度算**。
+  ② **壳高视觉下限 `MinShellHeight = 32px`**（且 ≥ 字高+12）：设计器里大批框只写 25px，
+     低于下限时**只加高壳、不动文本框**（框仍在壳内垂直居中）。全站实测 25 个壳全部
+     ≥32px，壳高/按钮高比例提升到 0.83~1.00。⚠️ 这条让"壳高 = 框高 + 4"的旧断言失效，
+     UiProbe 已改成三条不变式（宽度吻合 / 壳高 ≥ 框高 / 壳高 ≤ 框高+24）。
+  ③ **居中模式下框高必须钉死在字高**：`Control.Scale` 会把框高 18→22（凭空多 4px），
+     而单行框文字恒定顶部对齐 → 多出的空白全堆在下方 → 文字贴上边。改高度时同步把
+     `(旧高-新高)/2` 补到 Top，保证文字视觉中心不动（`KxPillShell.CenterText` 开关）。
   **【V2.18.14 补充的三条实测坑，勿推翻】**：
   ① **勾选框/单选钮一律不裁**（方形控件裁不得，裁后四角全缺——SettingsForm 实拍）；
   ② **圆角形状按 Auto 档自动分档**（库 `KxPillShape.Auto`）：只有"高 ≤44px 且长宽比 ≤2.2"
@@ -123,6 +158,19 @@
      （`KxPillLabel` / `KxPillButton`）；
   ④ **自绘铺底色必须 `SmoothingMode.None`**——抗锯齿模式下 `FillRectangle`
      会混合边界像素 → 边缘 1px 浅色竖线（实拍：关闭钮左侧白线）；
+     ⑥-补 **【V1.8.7 按钮边缘杂色红线（用户实拍"按钮的边缘有杂色，很多这种按钮都有"）】**：
+     根因 = 抗锯齿绘制时圆角路径边缘那一圈像素是"胶囊色 × 覆盖率 + **底层色** × (1-覆盖率)"
+     的半透明混合；底层若从未被填充，混进去的就是**双缓冲位图的未初始化内容**
+     （DIB 初值不定，实测暗灰蓝）→ 端头一圈暗色带（主按钮 Accent=52,152,219，
+     边缘实测 26,76,110 / 45,133,192，脏像素占 45.3%）。
+     **修法 = `KxPillButton.OnPaint` 开头先铺父容器底色**
+     （`KxThemeTokens.ResolveOpaqueBackColor(Parent, BackColor)`）再画胶囊本体；
+     铺父色而非 BackColor——圆角外本来就该透出父色，铺 BackColor 会把四角也填上、
+     圆角"鼓出来"。**⚠️ 两条踩过的坑**：① 本控件设了 `AllPaintingInWmPaint`，
+     Button 的 WndProc **根本不调用 `OnPaintBackground`**（实测调用次数恒 0）——
+     把修复写在那里完全不生效（首版就这么白改了一轮）；② 铺底前必须
+     `SmoothingMode.None`，否则 `FillRectangle` 的边界也被 AA 混合。
+     实测修复后脏像素 **45.3% → 0.0%**。回归锚点 = UiProbe ⑯ 组（离屏调 OnPaint 取像素）。
   ⑤ **胶囊分支判定按"半径 == 短边一半"**（不是 `d >= height`）——后者在
      Region 与绘制尺寸差 1~2px 时两者走**不同分支** → 形状不同 → 端头错位。
   ⑥ **【V1.8.4 双重平移红线】`UiRound.RoundPath(rect)` 只转发库 `KxRoundPath.InnerPath`，
@@ -203,6 +251,19 @@
   `ArgumentException: 参数无效`，整个窗体构造失败（`DeveloperModeForm` 实拍：GroupBox 设 10pt Bold
   → 内部按钮设 9pt → Label.AutoSize 崩）。**改库控件字体逻辑必须分清"借用引用"与"自建副本"，
   只 Dispose 自己 new 的对象**；回归锚点 = UiProbe ⑨ 组（GroupBox + KxPillButton + Label.AutoSize）。
+  **【V2.18.56 圆形图标按钮口径（改 `CircleAddButton` 前必读）】**：`Controls/CircleAddButton.cs`
+  是"品牌蓝正圆 + 白色加号"的无文字按钮（当前用于 `WindowPointForm` 型号行【新建型号】）。
+  四条实测红线：① **尺寸要比同行按钮小一圈**——圆形实心块的**视觉重量远大于同高的长方形
+  按钮**，做成与下拉/按钮等高的 30px 会被用户直接说"太大了"（实拍坐实），最终定 **24×24**
+  （1.25 倍缩放下 30px）；② **加号线宽必须取偶数 + `SmoothingMode.None`**——AA 模式下
+  Pen 边界像素被半透明混合，2px 线在整数中心上实测**只有 1px 纯白**、上下挂 50% 淡边
+  （"发虚的细线"）；关 AA 后严格按像素填充，实测两行纯白、零淡边（十字是水平/垂直线，
+  本就不需要抗锯齿）；③ **OnPaint 开头必须铺父容器色**（同 `KxPillButton` 边缘杂色红线，
+  否则圆边一圈暗色）；④ **无文字控件必须给 ToolTip + `AccessibleName`**——否则就是个
+  "不知道是什么的蓝点"（可发现性），两者都要随 `I18n` 语言切换同步；ToolTip 实例由窗体
+  持有并在 `FormClosed` 显式 `Dispose`（内部有窗口句柄）。**这不是推翻 V2.18.29"删光
+  所有 ToolTip"**：那次反对的是"页面常驻说明 + 每格 ToolTip 太吵"，无文字控件挂一条
+  悬停说明属于可发现性刚需。回归锚点 = UiProbe 型号行 V2.18.56 组 12 条。
 - **代码混淆（V2.14.31）**：发布版必须过混淆再部署（防反编译拿类名/方法名/IP/寄存器号/相机指令），工具 `IrisVision/tools/Obfuscar/Obfuscar.Console.exe`（离线单体 exe，策略同 libs 离线），配置 `IrisVision/obfuscar.xml`（全量重命名；**V2.18.10 起 `HideStrings` 必须为 `false`**），一键脚本 `IrisVision/build-obfuscated.ps1`（Release 构建 → 混淆 → 补 dll/config → **IL 健康探针** → 冒烟 → **自动打包上传 zip**，版本号取最近 git tag），产物混淆目录 `bin/Obfuscated/` + 上传包 `bin/IrisVision_{版本号}_obfuscated.zip`（V2.16.0）。**混淆豁免红线：配置模型 `IrisVision.Models*` 命名空间必须 SkipNamespace 跳过**——`ConfigStore.Save` 用小驼峰序列化，属性名=appconfig.json 字段名，混淆属性名会让现场旧配置读不回、新配置字段错乱（改 obfuscar.xml 前先想这条）。新增/修改 P/Invoke（`DllImport`）必须显式写 `EntryPoint="..."`（混淆改方法名后默认按方法名找导出函数会 DllNotFound）。混淆版 PDB 失配不能断点，排查用 Debug 版 + 日志。**【V2.18.10 现场事故红线（2026-12-02）：`HideStrings` 会注入无效 IL】**——Obfuscar 2.2.010716 的字符串加密向 8 个方法写入非法 IL，`S7RelayService.FullRewriteNoLock`（建连即调用）中招导致"连上即崩→断线重连死循环→MES 心跳全丢"，另含 DeveloperModeForm 6 个按钮闭包与 ReportForm.FillStationGrid；**改 `obfuscar.xml` 或升级混淆器后，必须跑 `tools/Check-ObfuscatedIl.ps1` 且 `BAD_METHODS=0` 才能发布**（`build-obfuscated.ps1` 已内置拦截，探针非 0 直接中止打包）；**"混淆版才复现、Debug/Release 未混淆版正常"的怪问题，先跑该探针，不要先怀疑网络/设备**。重新开启 `HideStrings` 的唯一条件 = 升级 Obfuscar + 探针 `BAD_METHODS=0`。**改动混淆相关逻辑必须同步 `docs/IrisVision.md` 第八部分与 `AGENTS.md` 本节**。
 
 ## 铁律（违反即返工）
@@ -357,11 +418,37 @@
   **【V2.18.36 新型号从零建点位（用户实报："新增型号后报没有可用点位"）】**：V2.18.25 删掉"相机程序映射"
   表格后，新型号在每台相机下都没有点位表 → 点位候选 0 条 → `ResolveLayout` 窗口数=max(1,0)=1 →
   双击只能从已有点位里选 → 死胡同。现在补两条入口（**都不往回加表格，全部只写编辑副本**）：
-  ① 型号行【点位表…】`btnEditPointTable`（`OpenPointTableEditor`）：每台相机一行"起点~终点 + 默认程序号"，
-  已有点位保留原程序号、只补缺行，单相机单次上限 200、终点<起点当场拦下；
+  ① 型号行【点位表…】`btnEditPointTable`（`OpenPointTableEditor`）：**V2.18.53 起改为大表格弹窗
+  `Views/PointTableForm.cs`**（旧版是"每台相机一行：起点~终点 + 默认程序号"的三行小窗，用户反馈
+  "乍一眼看完不知道作用是什么"）——一行=一个点位、四列【相机/点位号/程序号/所在窗口】，
+  打开即全量列出、可【新增行】【删除选中】、每格可直接改，**点它自己的【保存】才回传**；
+  回传后本窗写进 `_programEdits`，再点本窗【确定】才落相机配置（三层副本，任一环节取消都不生效）。
+  增删一律走 `ApplyPointTableChange` 收口（重算窗口数/清悬空映射/新点位落空窗/重建矩阵）；
   ② 双击【窗口N】弹窗支持输入新点位（`EditWindowPoint`；V2.18.36 为三列原生控件，**V2.18.37 起改为
   光环转盘**：相机胶囊 + 外环点位 + 内环程序 + 中心手输，能力等价），**输入表里没有的点位号 = 新建点位**，
   提示卡实时说明"将新建 / 在别的窗口将交换 / 未分配 / 本窗口当前点位"。
+  **【V2.18.54 窗口/点位配置页就地新建产品型号（用户需求："这个页面也能新建型号"）】**：
+  型号行新增【新建型号】`btnNewModel`（**V2.18.56 起是 24×24 圆形 + 号按钮**，位置 238,17，
+  紧跟型号下拉、在【点位表…】左侧，四个控件连排同一行、互不重叠）→ 弹 `TextInputForm` 填名字 →
+  建完**自动在下拉选中它并重建矩阵**
+  （新型号无点位表 → 窗口数塌成 1 个空窗口，即"从零配"的起点）→ 接着用【点位表…】建点位，
+  **全程不离开本弹窗**。四条实现红线：① **弹窗只登记不落盘**——`WindowPointForm` 仅把新建名字
+  记进 `_newModels`（对外 `NewModelNames` **返回副本**），点【取消】/关窗整体丢弃；真正写入由
+  `SettingsForm` 在 `DialogResult.OK` 分支调 `ConfigStore.RegisterProductModels`（型号集合唯一权威
+  = `plc.modelIndexes`）+ `SyncProductModelsFromIndexes` 同步候选列表，**两处必须一起动**，
+  否则"新建的型号保存后不见了"；② **名称校验必须走纯函数** `WindowPointForm.ValidateNewModelName`
+  （空/重名忽略大小写/长度 ≤ `plc.productModelLen×2`（每寄存器 2 个 ASCII 字符，默认 10）/
+  只允许可见 ASCII）——超长会被 `PlcService.WriteProductModel` **静默截断**、中文会被替成 `?`，
+  必须提前拦；③ **不要在本窗直接改配置对象**（会让"取消也生效"，与点位表/窗口映射的副本式编辑口径冲突）；
+  ④ `TextInputForm` 是**通用单行输入弹窗**（校验器以 `Func<string,string>` 传入、本类只兜底非空），
+  后续其它"输入一个名字/数值"的场景直接复用它，不要每个功能各写一个输入框。
+  回归锚点 = TestRunner `RegisterProductModels`/`ValidateNewModelName` 共 23 条 + UiProbe 型号行几何 12 条。
+  **【V2.18.53 已删型号的孤儿映射表必须清理（用户实问"这个型号我早删掉了，为什么还能加载出来"）】**：
+  `ConfigStore.EnsureWindowPointMaps` 此前只"补"不"删"——用户在"产品型号配置…"删掉型号后，
+  `display.windowPointMaps` 里那张同名表永久残留（循环只遍历"候选型号 ∪ 当前型号"，孤儿表不在
+  遍历范围，谁也删不到它），现场表现为"删了型号、配置里还能搜到它"。现在补表前先反向清一遍
+  （型号不在候选集合的表一律 `RemoveAll` + 记 Info 日志）；**边界**：候选集合为空（配置异常/
+  尚未初始化）时**不清理**，否则会把用户表全删光。回归锚点 = TestRunner 该组 3 条断言。
   四条实现红线：① **布局与候选一律读 `BuildEditCameraView()` 编辑副本视图**（`ResolveLayout`/
   `DefaultWindowPointMap`/`BuildPointCandidates`/`ApplyMatrixForModel`/`AddWindows`/`_windowEditMap`），
   新建点位未写回原配置，直接读 `_cameras` 会看不见（点数不涨、窗口不增、候选仍为空）；
@@ -589,6 +676,23 @@ ProductModelIndexAddress/ProductModelAddress/ProductModelLen/ModelIndexes`）+ �
   `ReportService.NormalizeMaxRows` 归一化（0/负数→5000、超大→50000，ConfigStore.ApplyDefaults 与
   服务双重兜底），窗口查询与文案统一走 `ReportService.MaxRows`——**禁止界面再写死 2000/5000**；
   结果达到上限时状态栏提示"缩小时间范围或按 SN 查询"，导出仍只导出当前结果并明确告知"仅当前 N 件"。
+  ⑩ **工具条整行垂直居中（V2.18.58 红线，改任何绝对定位工具条都要读）**：报表窗筛选条
+  （`_filterPanel`）原来给每类控件的 `Top` 写死设计常量（标签 15 / 日期框 11 / 胶囊壳 12 / 按钮 9），
+  而这一行**四类控件的高度来源完全不同**：Label 是 AutoSize（高度恒等于字高、**不随 `Control.Scale`
+  变**）、DateTimePicker 高度由字体决定（**设 Height 无效**）、SN 输入框壳带 32px 视觉下限（放大后 40px）、
+  KxPillButton 按设计高 × 缩放（35px）。1.25 倍缩放后垂直中心实测 **27 / 25 / 32 / 28，最大差 7px**，
+  用户实拍"这一行看着太不整齐"。**正解 = `LayoutFilterRow()`**：以筛选条 Padding 内可用区中心为基准，
+  逐个控件算 `Top = 中心 - 自身高/2`；水平方向也改成"前一个控件右缘 + 固定间距"串联（标签 AutoSize，
+  切英文后 "From"/"To" 比中文宽，固定坐标会让空隙忽大忽小）。**三条红线**：① **只写 Top/Left、
+  绝不改尺寸**——布局回调里改尺寸会触发 Resize → 再算一次 → 双重放大（V2.18.43 事故）；② 挂
+  `_filterPanel.Resize` + `Shown`（此时 `UiLayout.FitDialog` 已缩放完、胶囊壳已按最终尺寸生成）；
+  ③ 宿主挪动过输入框后**必须调库内 `KxPillInputConverter.SyncShellFor(tb)`** 把壳重新同步
+  （壳平时只在 `TextBox.Resize` 时跟随，**位置变了不会自己跟**，否则"胶囊和文字错位"）。
+  **筛选条是工具条、不是表单**：库的 32px 输入框壳下限是给弹窗用的，这里按"与日期框齐平"
+  压到 `max(字高+8, 日期框高+4)`（实测 27px），并同步按新壳高重算内缩量/宽度/右侧按钮位置；
+  **只压壳、不动内层 TextBox**，且**只在本窗 `LayoutFilterRow` 里调**（库全局下限对其它窗体照旧生效）。
+  回归锚点 = UiProbe ⑦ 组 V2.18.58 五条（副标题已删 / 菜单栏单行比例 / 整行垂直居中 ≤2px /
+  壳紧凑档 / 横向无重叠）。
 - **相机 FTP 双文件归档 + 点位程序号（V1.12.18；V1.12.24 起取图改"扫目录取最新"，V2.14.37 起"事件路径优先"）**：现场方案是"一台相机=一个 FTP 目录、所有点位图混放"——FTP 目录只当**中转暂存区**：基恩士每次拍照生成 jpeg+iv4p 两个文件（**文件名不保证恒为 `0000`（现场实测有 `0084` 等任意编号），上位机不写死文件名**），上位机等图 = `WaitForFtpImage`：**V2.13.6 起事件信号加速 + 轮询兜底双保险**：
    MainForm.BuildServices 为每台相机 `ImageStore.AddMonitor` 启动 FileSystemWatcher，相机一推图触发
    `FtpFileArrived` → **① 记住"事件实际到达的文件路径"（`_ftpArrivedPath[相机下标]`，V2.14.37）
@@ -738,6 +842,7 @@ OK/NG 才回退标准格式逐位判定。改动相机读应答/判定逻辑必�
 | `IrisVision/Views/ScannerFailForm.cs` | 扫码枪异常提醒对话框（V2.14.32）：扫码枪读码失败（推 ERROR 等错误文本）时弹窗，提醒检查扫码枪或【人工补录】接手本件；外观对齐 LoginForm（蓝横幅+白面板+【人工补录】蓝主按钮/【稍后处理】白次按钮），回 OK 由 MainForm 调 PromptManualSerial 接手；【稍后处理】**不是放行本件**（V2.14.33：PLC 死等 2，需稍后补录覆盖成 1）；**☐ 今日不再提醒 复选框（V2.14.32 增强）**：勾选后 MainForm 记 `_scannerFailMuteDate=Today`，当日后续失败不再弹窗（次日自动恢复，业务照常）；**打开期间读到真码自动关闭（V2.14.48）**：构造新增可选 `scanners` 参数，订阅每台枪 `SerialNumberScanned`，读到真码自动以"稍后处理"语义关闭（免人工补录） |
 | `IrisVision/Views/ModelIndexEditForm.cs` | 产品型号配置对话框（V2.14.14，按钮入口在设置窗体 PLC 区"产品型号配置…"）：表格维护型号↔PLC序号(40007)映射（V2.14.25 起三列=选中勾选列/序号/型号名称，全居中；右上角【新增】/【删除选中】按钮，勾选多行批量删；**V2.14.29 起新增行必须点【新增】按钮（禁用 DataGridView 自带"* 新行"，防"无法删除未提交的新行"异常）；Delete 键与删除按钮共用同一 DeleteRows 逻辑（优先勾选行、无勾选退选中行），编辑单元格中按 Delete 仅删字符不删行**），前几行预载已有映射、确定才写回 `plc.modelIndexes`（编辑副本深拷贝、取消不影响原配置），由设置窗体【保存】统一写盘；外观对齐 LoginForm 横幅+白面板+蓝主按钮。**【V2.18.47 列宽口径（改表格先读）】**：`grid` 必须保持 **`AutoSizeColumnsMode=Fill`**（三列 `FillWeight` 56:128:200、`MinimumWidth` 44/56/80）——**不要改回固定 `Width`**：DataGridView 列宽是固定像素、不随 `Control.Scale` 缩放，`UiLayout.FitDialog` 放大 1.25 后表宽 480 而列宽合计仍 384 → 右侧留 96px 白条（用户实拍"列表没有充满整个区域"）；本工程其余表格（开发者模式账号表 / 设置页三张表 / 报表窗 / 用户管理）全部已是 Fill，本表曾是唯一遗漏。回归锚点 = UiProbe ⑫ 组（3 条：Fill 生效 / 列宽合计铺满 / 表格右缘不出窗体） |
 | `IrisVision/Controls/CameraDisplayControl.cs` | 相机显示窗 + 右下角自绘 OK/NG 徽标（主界面不显示点位标识，点位只走设置界面查询）；左上角窗口编号显隐由配置 `DisplayConfig.WindowIndexVisible` 控制（V2.10.6）。**窗口徽标显隐只随开关走（V2.14.26 还原 V2.14.24 前逻辑）**：`DisplayConfig.WindowOkNgVisible`（默认 true）开着就显示（未判定时默认绿 OK、拿到判定按结果变色），不再受"该窗口是否已拿到相机结果"限制——现场反馈空窗口/未接图时徽标也应在，图异步没取到不能把徽标整个藏掉。**徽标父级与四角（V2.18.31 红线）**：徽标必须挂在**图像区 `_pictureBox`** 里（透明背景只能透出**直接父控件**的内容——挂在 UserControl 上四角露卡片底色，叠照片上就是"直角脏边"），`OkNgBadge` 用 `SupportsTransparentBackColor + BackColor=Transparent`；位置一律走 `LayoutBadge()` 按图像区实际尺寸贴右下角（**不要用 Anchor**：构造时 Dock=Fill 布局未完成，锚边距会算错），图像区 `SizeChanged` 重算；徽标自身也要接 `MouseDoubleClick`（它会吃掉落点双击） |
+| `IrisVision/Controls/CircleAddButton.cs` | **圆形"+"号按钮（V2.18.56）**：品牌蓝正圆（45° 双色渐变：左上略亮→右下略暗）+ 白色加号，用于"新建"这类**语义自明、不需要文字**的入口（当前= `WindowPointForm` 型号行【新建型号】）。**四条实测红线**：① **尺寸 24×24，比同行按钮/下拉小一圈**——圆形实心块的视觉重量远大于同高长方形按钮，做成等高 30px 会被直接说"太大了"（用户实拍坐实）；② **加号必须 `SmoothingMode.None` + 偶数线宽**——AA 模式下 Pen 边界被半透明混合，2px 线在整数中心实测只有 1px 纯白、上下挂 50% 淡边（"发虚的细线"），关 AA 后严格按像素填充、两行纯白零淡边（十字是水平/垂直线不需要抗锯齿）；③ **OnPaint 开头必须铺父容器色**（同 `KxPillButton` 边缘杂色红线）；④ **无文字控件必须给 ToolTip + `AccessibleName`**（否则是"不知道是什么的蓝点"），两者随 `I18n` 同步、ToolTip 由窗体持有并在 `FormClosed` Dispose。实测离屏 24×24：横臂 y=11/12、竖臂 x=11/12，范围都是 `[6..18]`，以 12 严格对称；圆逐行中心恒 12.0/11.5 |
 | `IrisVision/Controls/WindowSlotCell.cs` | **窗口点位格子自绘控件（V2.18.21 双层 → V2.18.25 定稿"序号 + 方块两行" → V2.18.27 去掉方块悬停动效 → V2.18.28 加右上角禁用圆钮）**：左上角是窗口序号固定标签（永不交换）、**右上角是 16×16 自绘禁用/启用圆钮**（`DisableButtonBounds` 纯计算命中区、`HitDisableButton` 唯一命中入口、`DrawDisableButton`：未禁用=红圈禁止符〔点它=禁用〕、已禁用=绿圈对勾〔点它=启用〕，符号全用线画、不用 ⊘/✓ 字符防雅黑缺字形；空窗口或格子过小返回 `Rectangle.Empty`；`DrawBadge` 最大宽度已扣按钮区防压字），下方是一个**方块，内部两行**——第 1 行相机名（`PointLabelBounds`，**仅显示**，V2.18.27）、第 2 行"P001 · 点位1"即程序号+点位号（`ProgramBadgeBounds`，双击入口已上移到窗体层整格，V2.18.32；未配置显示灰字"未配"）。**程序号必须画在方块内部**（用户明确要求）：程序号是点位的属性、拖拽时整体一起走，分成两个框会暗示"程序号属于窗口"。三种模式 `Point/Empty/Disabled`、四种高亮 `None/Selected/DropTarget/SwapDone`（`ApplyState` 唯一入口，**旧签名保留、新重载加程序号**）、80ms 呼吸脉冲 `SetPulse`；**V2.18.27 删除方块全部悬停动效**——无上浮/不变底色/不亮蓝边，两行不再各自提亮，`Hovered`/`ProgramHovered`/`PointLabelHovered` 三属性与 `OnMouseEnter/Leave/Move` 重写均已删除（**别加回来**，用户明确要求红框方块静默）；**拖拽源格必须留空（V2.18.26）**——`OnPaint` 在 `IsDragSource` 时**跳过方块绘制**（只留空槽位底 + 序号徽标）并把三个命中区清空，因为方块已被"拿起来"跟手移动、原位再画一份等于"一个点位同时出现在两处"（圆钮仍保留，它属于槽位不属于方块）；**V2.18.33 方块几何统一（改方块尺寸/布局先读）**——点位方块与空窗口虚线框**唯一几何来源 = `ResolvePillLayout`**，两者**同宽同高同位**（旧版各算各的：点位"格子宽-12、两行高"、空窗口固定 104×22，同一行高度差近一倍，是"小方块被压缩、尺寸不协调"的根因）。四条口径：① 宽度按 **`PillAspect=2.6` 反推并居中**、左右各留 `PillSidePad=8`，**不撑满格子**（宽格子会把方块拉成扁条）；② 高度在徽标下方可用区内垂直居中、夹在"两行文本所需 ~52px"，并按 **4px 档位向下取整**——`TableLayoutPanel` 按百分比分行，相邻行实测差 2px（格子 65/67 → 方块 36/38 忽高忽低），取整后同矩阵所有方块严格同高（取整会低于两行所需时保 needH）；③ 格子过矮（`availH < 两行所需`）**自动降级单行**"上 · P001 · 点1"（`BuildCompactLine` 逐级缩写：完整 → 短名+短点位 → 程序号+点位 → 只留点位），绝不把两行压成一团；单行模式 `PointLabelBounds`/`ProgramBadgeBounds` 都登记整行，**双击整格仍可编辑**（V2.18.34 起矩阵保底格子 112×74，正常窗口数不会触发单行降级，仅容器异常矮/极端 DPI 兜底）；④ 方块底部留 `PillBottomPad=5`；**宽度三级择优**（`P001 · 点位1` → `P1 · 点1` → `P1·1` → 极端窄格只留点位），**绝不整体丢弃程序号**；**Region 与绘制路径同尺寸（`UiRound.RoundPath`/`RoundStrokePath(Rectangle,…)`）、只 Dispose 自建字体副本** |
 | `IrisVision/Controls/DropdownMenu.cs` | **标题栏下拉菜单（V2.18.24，取代旧"一列蓝色胶囊按钮"）**：`DropdownMenuItem.Action/Separator` 组装菜单项 → `DropdownMenu.Show(host, items)` 弹出**无边框圆角卡片**（10px 圆角 + 1px 描边 + 系统投影，越界翻上/左收）；菜单项是**透明底左对齐文字行**，悬停/键盘选中铺浅蓝圆角高亮 + 文字转蓝（**V2.18.31 已删除左侧 3px 蓝色指示条，别加回来**），禁用项灰字，分组画 1px 分隔线；键盘走 **`ProcessCmdKey`**（不是 KeyDown——子控件上方向键会被对话框键机制吃掉）+ 弹出后显式 `Activate()`（否则 ↑↓/点外面收起全不成立）；尺寸纯函数 `ComputeCardSize`（宽=`max(148, 按钮宽, 文本+32)`、高=`12+行×34+线×9`）供回归用例直测。**【设置 ▾】与【登录】两个菜单共用本控件**。**【V2.18.26 可读性红线】**：① 行控件**必须自己铺 `AppTheme.Surface` 底色**（`OnPaint` 先 `FillRectangle`），**不要用 `Color.Transparent`**——透明绘制依赖父窗体 `OnPaintBackground` 配合，无边框 Form + Region 裁剪时不总生效，失效就露系统浅灰白，而文字按主题取色 → **白底浅灰字**（现场实拍）；② 文字色一律走 **`ContrastFore(BackColor, muted)` 按实际底色亮度选**（亮底深字 28,37,48 / 暗底亮字 242,244,247），**不要按 `AppTheme.IsDark` 直接取 `TextPrimary`**——那假设了"底色与文字同源"，主题/时序一错位就低对比度。**【V2.18.30 字体可读性红线】菜单文字字号下限 10pt**（`ResolveMenuFont`：宿主按钮 9pt → 派生同族 10pt 副本；宿主已 ≥10pt 则借用引用不释放），测量/显示/窗体 `Font` 三处必须同源；**不得改回直接 `Font = host.Font`**（9pt 在 96 DPI 下仅 12px，菜单"小一号 + 笔画发细"，用户实拍反馈"字体看不清"）；行底色已不透明，`TextRenderingHint` 用 `ClearTypeGridFit`（旧 `AntiAliasGridFit` 是透明底色时代的遗留） |
 | `IrisVision/Views/DirTreeEditForm.cs` | 图片存储目录结构可视化配置（逐级目录 + 文件名规则 + 实时预览 + 时间戳后缀开关 + 存图保留天数，V2.14.12） |
@@ -747,6 +852,8 @@ OK/NG 才回退标准格式逐位判定。改动相机读应答/判定逻辑必�
 | `ThirdParty/kaleidoscope/Kaleidoscope.UI/WinForms/KxFrostForm.cs` | **全屏毛玻璃弹窗基类（V1.8.0；V1.8.1 实时刷新；V1.8.2 默认按需刷新）**：构造即全屏无边框 + `TopMost` + 跟随鼠标屏 + `Opacity=0`；`PrepareBackdrop()`（**公开幂等**，`OnShown` 自动调、只截一次）截整屏 → `KxFrost` 模糊 → 回调 `OnFrostReady()` → 淡入；`OnPaintBackground` 原样贴缓存图；关闭统一 `CloseWithResult(result)`（130ms 确认窗口期 + 淡出 + 幂等）；背景图与 Timer 在 `Dispose(bool)` 释放；`CenterContent(Size)` 算内容区居中偏移；`FrostEnabled`/`FrostFade`/`FrostOptions` 可配。**V1.8.2 按需刷新（默认）**：打开截首帧 → `ResumeLiveRefresh()`（最小化恢复）或宿主 `RefreshLiveFrameNow()` 补帧；**`LiveRefresh` 默认 false、`LiveRefreshActive` 默认恒 false（刻意行为，不是故障）**；显式 `LiveRefresh=true` 才启动 300ms 周期（`KxCaptureGuard` 排除 + 采样去重 + `Interlocked` 防重入）。**V1.8.2 进程级共享排除表**：所有遮罩 `OnHandleCreated` 登记、`OnHandleDestroyed`/`Dispose` 注销，多层毛玻璃截到同一张干净底层。**新弹窗自绘全屏内容时继承它，别再自己截屏/管淡入**（`PointWheelForm` 是范例）；**"弹窗显示前先截图"必须调 `PrepareBackdrop`，等 `OnShown` 会截到弹窗自己（光晕）** |
 | `ThirdParty/kaleidoscope/Kaleidoscope.UI/WinForms/KxCaptureGuard.cs` | **截图捕获排除守卫（V1.8.1；V1.8.2 改按需短暂生效）**：`EnsureSupported()` 检测 `WDA_EXCLUDEFROMCAPTURE`（Win10 2004+）；`Exclude(IntPtr[])` 对一组窗口句柄设 `SetWindowDisplayAffinity(hwnd, 0x11)` + `DwmFlush`，返回 `Scope`（`Dispose` 恢复 `WDA_NONE`）——只影响截图、不影响显示。**作用域只包 `CopyFromScreen`（~10ms），采样/模糊必须在作用域外**——V1.8.1 把模糊 ~95ms 也包进来，300ms 周期下窗口约 1/3 时间对截图工具不可见（"截图时弹窗消失"的根因）。**P/Invoke 已显式 `EntryPoint`（混淆红线）** |
 | `ThirdParty/kaleidoscope/Kaleidoscope.UI/WinForms/KxFrostDialog.cs` | **存量弹窗一行包装（V1.8.0；V1.8.1 加句柄注册与最小化跟随；V1.8.2 按需补帧）**：`KxFrostDialog.ShowDialog(dlg, owner)` 先显示全屏 `KxFrostForm` 遮罩、**在弹窗显示前调 `overlay.PrepareBackdrop()` 截图**、再以它为 owner `dlg.ShowDialog(overlay)`——弹窗本身零改动、`CenterParent` 天然屏幕居中；只临时 `dlg.TopMost=true` 并 `finally` 恢复；**订阅 `dialog.Resize`：最小化时把遮罩移到屏幕外（`-32000,-32000`）并 `SuspendLiveRefresh()`、恢复时移回（`SyncOverlayBounds`）+ `ResumeLiveRefresh()`（默认模式下它就是"背景跟变"的唯一入口），绝不 `Hide()`——owner 隐藏会连带隐藏弹窗**；**`dialog.Shown` 注册弹窗句柄、`finally` 退订**（补帧时弹窗自身不糊进背景）；`DefaultOptions` 静态属性供宿主同步主题。**本工程所有 Form 弹窗都走它**；已继承 `KxFrostForm` 的弹窗与系统对话框不接 |
+| `IrisVision/Views/PointTableForm.cs` | **点位表维护弹窗·大表格版（V2.18.53，取代 V2.18.36 的"起点~终点 + 默认程序号"三行小窗）**：用户反馈旧弹窗"乍一眼看完不知道作用是什么"，改为**一张全量表格**——**一行 = 一个点位**，四列【相机（下拉，Value 存 CameraId 整数）/ 点位号（1~9999）/ 程序号（下拉：【不切换】=-1 + 0~127）/ 所在窗口（只读，"—"=未分配）】，打开即按"相机顺序 + 点位号升序"全量列出（21 点位一屏看完）。**【保存】才生效（三层副本红线）**：本类构造时再深拷贝一份点位表，未点保存（取消/关窗）时 `Saved=false`、`ResultTables=null`，调用方拿不到数据 → 不生效不落盘；保存后回传 → `WindowPointForm` 写进 `_programEdits` → 点主窗【确定】才落相机配置。**增删行**：【新增行】末尾追加（相机跟随当前行、点位号=该相机最大+1、程序号=不切换；**不用 DataGridView 自带"* 新行"**——未提交新行被删会抛"无法删除未提交的新行"，V2.14.29 现场报错）、【删除选中】/Delete 键（支持 Ctrl/Shift 多选）。**校验**：点位号 1~9999、同相机点位号不可重复（重复会让运行时反查落空、两扇窗抢同一点位）；整表清空需二次确认（清空后该型号窗口数塌成 1）。**深色主题两坑（实拍坐实）**：① `DataGridViewComboBoxColumn` 默认 Standard 模式由系统 ComboBox 引擎绘制、**忽略 `DefaultCellStyle.BackColor`** → 深色下整列白底 + 浅色文字看不见，必须 `FlatStyle=Flat`；② 即使 Flat，下拉小箭头仍由系统按钮渲染器画（白方块）→ `CellPainting` 里连箭头一起自绘。**高度自适应**：`Control.Scale` **不缩放 DataGridView 行高**（固定像素），只按构造期估算定高会在放大 1.25 倍后留大片空白（实拍 21 行时下方空 170px）→ `FitDialog` **之后**由 `AdjustHeightToRows` 按真实行高重算并重新居中，上限=工作区 88%，空表保底 3 行高。**入口 = `WindowPointForm.OpenPointTableEditor`（型号行【点位表…】）**；改交互先读类头注释 |
+| `IrisVision/Views/TextInputForm.cs` | **通用单行文本输入弹窗（V2.18.54 新增）**：工程此前没有通用输入框（补录序列号走 `SerialInputForm`、型号维护走整表弹窗），而"输入一个型号名"弹整张型号表太重，故抽此小窗。外观对齐 `SerialInputForm`（蓝横幅 + 白面板 + 蓝主按钮），回车=确定 / Esc=取消，预填 + 全选 + 聚焦。**校验规则由调用方以委托传入**（`Func<string,string>`：返回 null/空=通过、返回文案=不通过并留在窗内），本类只做"非空兜底 + 报错留在窗内"——新增用途不用改本类。对外 `Value`（Trim 后；仅 `DialogResult.OK` 时有意义）。`pnlHeader.Tag = UiRound.HeaderTag`（已有自绘横幅，补标题栏只补关闭钮）。**首个使用者 = `WindowPointForm` 的【新建型号…】**；后续其它"输入一个名字/数值"的场景直接复用它，**不要每个功能各写一个输入框** |
 | `IrisVision/Views/PointWheelForm.cs` | **窗口点位编辑弹窗·全屏毛玻璃遮罩版（V2.18.40；V2.18.41 改继承库 KxFrostForm；V2.18.39 截屏假透明；再上一版 V2.18.38 白色圆盘、V2.18.37 深色卡片、V2.18.36 三列原生弹窗）**：**全屏无边框窗体由库基类 `KxFrostForm` 设定**（Bounds=鼠标所在屏幕、TopMost、StartPosition.Manual、Opacity=0、不设 Region，多屏各糊各屏）——本类构造**不要再自己设这些属性**；原 560×560 内容区**屏幕居中**（`_ox/_oy` + `ContentPoint`，全部控件/提示坐标加偏移）。**背景/淡入/关闭全部由库基类负责（V2.18.41）**：`PrepareBackdrop()`（`OnShown` 自动调）截整屏 → `KxFrost.CreateBackdrop` → 预放大 → `OnPaintBackground` 原样贴 → 淡入；关闭走基类 `CloseWithResult`（130ms 确认期 + 淡出 + 幂等）。**本类只 override 三处**：`FrostOptions`（`KxFrostOptions.ForTheme(AppTheme.IsDark)`，浅色 α90 / 深色 α100——**alpha 不能调太高**，168 会糊成纯白）、`OnFrostReady`（`_wheel.BeginIntro()` + 焦点）、`OnFrostCloseRequested`（确定时 `PlayConfirmPulse`、退出中心手输）。**旧的自建字段/方法已全部删除，别再往回加**：`_backdrop`/`_fadeTimer`/`_closeTimer`/`_fadeDir`/`_closing`/`_pendingResult`、`OnPaintBackground`/`OnShown`/`CaptureBackdrop`/`OnFadeTick`/`OnCloseTick`/子类 `CloseWithResult`（与基类同名会隐藏基类实现、关闭幂等失效）/`OnFormClosed`。**转盘/按钮自身实底**（转盘由 `WheelDial` 铺 `_colDiscFill` 实底盘、关闭钮圆内实底），**不要再画白色 `Clear`/淡蓝实边/柔光**。**不用 `TransparencyKey`**（空白处点击穿透 + 抗锯齿键色杂边）、**不用 `UpdateLayeredWindow`**（分层窗口下子控件渲染异常）、**不用 DWM 模糊**（Win7/远程桌面不可用）。**关闭钮在右上**（`CloseX = 428`、`CloseY = 96`；**不要换回库 `KxCloseButton`**——它是 Label + 无条件铺满 `NormalBackColor` 白方块）。**拖动已全部删除（V2.18.40 末，用户明确"就固定不动也可以"）**：`DragMoveHelper.cs` 已删、`OnMouseDown` 重写与 5 处 `Attach` 已删，弹窗固定居中，**别再加回来**。布局锚点（内容区坐标）：转盘 `(80,80,400,400)`、顶部相机胶囊 `(TabY=30,TabH=36)`、**右上小 ✕ `(428,96,36,36)`**、左下【手输点位】`(72,430,96,36)`、**右下悬浮圆形确定按钮 `(428,428,56,56)`（V2.18.41 从 412 移出转盘圆面；点击即 `DialogResult.OK` 关闭，Enter 同效）**、底部一行四态彩色提示 `(InfoY=484)`。中心手输 1~9999（点中心大数字或【手输点位】进入，Enter 确认 / Esc 取消）、全局 Esc/Enter。**`AutoScaleMode=None` 固定像素；`_txtCenter.AutoSize=false`**（否则 44px 被压成 36px、中心偏上）。**内环一律 `animate=false`**（`LoadCamera` 无 `animateInner` 参数）：外环换候选/点位时内环直接到位，消除"中心副标题写 P000、内环却高亮中间项"的错位。**z-order 红线**：`Controls.Add` 把控件加到最底层，后添加的确定/手输按钮会被 400×400 转盘盖住——`BuildControls` 末尾必须统一 `BringToFront()`。对外 `SelectedCameraId/SelectedStationNo/SelectedProgramNo`；**入口 = `WindowPointForm.EditWindowPoint`（双击格子）**，改交互先读类头注释 |
 | `docs/IrisVision.md` | **项目文档（V2.10 合并版）**：① 用户使用说明（操作手册）② 系统总览与设备清单 ③ 扫码枪对接 ④ 相机对接 ⑤ PLC 通讯对接与对外协议定义（§5.5）⑥ 计数与结果流转 ⑦ IP/参数速查 ⑧ 版本演进 |
 | `docs/上位机通讯封装范式.md` | 通讯架构技术总结（连接/心跳/重连/UI 解耦范式，跨项目可复用，独立保留） |

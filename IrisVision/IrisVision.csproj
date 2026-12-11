@@ -173,6 +173,22 @@
     <Compile Include="Views\PointWheelForm.cs">
       <SubType>Form</SubType>
     </Compile>
+    <!-- V2.18.52：点位表维护弹窗（大表格：一行=一个点位，相机/点位号/程序号/所在窗口，
+         可增删行、可直改，点【保存】才回传——取代 V2.18.36 的"起点~终点"三行小窗） -->
+    <Compile Include="Views\PointTableForm.cs">
+      <SubType>Form</SubType>
+    </Compile>
+    <Compile Include="Views\PointTableForm.Designer.cs">
+      <DependentUpon>PointTableForm.cs</DependentUpon>
+    </Compile>
+    <!-- V2.18.54：通用单行文本输入弹窗（窗口/点位配置里"新建型号…"用；外观对齐 SerialInputForm，
+         校验规则由调用方以委托传入，便于复用到其它输入场景） -->
+    <Compile Include="Views\TextInputForm.cs">
+      <SubType>Form</SubType>
+    </Compile>
+    <Compile Include="Views\TextInputForm.Designer.cs">
+      <DependentUpon>TextInputForm.cs</DependentUpon>
+    </Compile>
     <!-- DeveloperModeForm：开发者模式窗体（原名 DevTestForm；V1.12.0 起开发者账号 dev 登录进入，
          PLC/相机通讯手动验证 + V2.15.10 账号管理） -->
     <Compile Include="Views\DeveloperModeForm.cs">
@@ -245,6 +261,10 @@
     <Compile Include="Controls\DropdownMenu.cs" />
     <!-- V2.18.37：双环"光环转盘"选择控件（外环=点位号、内环=程序号，拖/滚/点/键盘 + 弹簧惯性动画） -->
     <Compile Include="Controls\WheelDial.cs" />
+    <!-- V2.18.56：圆形"+"号按钮（品牌蓝正圆 + 白色加号，用于"新建型号"这类无文字入口） -->
+    <Compile Include="Controls\CircleAddButton.cs">
+      <SubType>Component</SubType>
+    </Compile>
     <Compile Include="Models\AppConfig.cs" />
     <Compile Include="Models\WindowData.cs" />
     <Compile Include="Services\PlcService.cs" />

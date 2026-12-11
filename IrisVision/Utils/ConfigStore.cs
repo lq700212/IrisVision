@@ -622,6 +622,47 @@ namespace IrisVision.Utils
         }
 
         /// <summary>
+        /// 【V2.18.54】把一批"新建的产品型号"登记进型号集合（纯内存，不写盘）。
+        /// <para><b>为什么要有这个收口</b>：型号集合的唯一权威是 `plc.modelIndexes`
+        /// （见 <see cref="SyncProductModelsFromIndexes"/> 注释）。"窗口/点位配置"弹窗里
+        /// 新建的型号必须走同一条路落进映射表，否则候选列表（ProductModels）与映射表会漂移，
+        /// 出现"新建的型号保存后不见了 / 被 EnsureModelIndexes 补号时错位"。</para>
+        /// <para><b>序号规则</b>：新行序号 = 现有最大序号 + 1（空表从 1 起），与
+        /// <see cref="EnsureModelIndexes"/> 的补号规则一致；现场可按 MES 点表在
+        /// "产品型号配置…"弹窗里改成正确序号。</para>
+        /// <para><b>幂等</b>：已存在（忽略大小写）的型号不加行，只跳过；空名忽略。</para>
+        /// </summary>
+        /// <param name="cfg">目标配置（就地修改 Plc.ModelIndexes）。null 时直接返回空列表。</param>
+        /// <param name="models">待登记的型号名（可含 null/空白，内部过滤）。</param>
+        /// <returns>本次真正新增的型号名（按入参顺序；已存在的不会出现在这里）。</returns>
+        public static List<string> RegisterProductModels(Models.AppConfig cfg, IEnumerable<string> models)
+        {
+            var added = new List<string>();
+            if (cfg == null || models == null) return added;
+
+            // Plc 段可能被手改配置置空，这里兜底建一个（与 EnsureModelIndexes 同口径）。
+            if (cfg.Plc == null) cfg.Plc = new Models.PlcConfig();
+            var map = cfg.Plc.ModelIndexes
+                      ?? (cfg.Plc.ModelIndexes = new List<Models.ModelIndexItem>());
+
+            int maxIndex = 0;
+            foreach (var it in map)
+                if (it != null && it.ModelIndex > maxIndex) maxIndex = it.ModelIndex;
+
+            foreach (var raw in models)
+            {
+                string name = (raw ?? "").Trim();
+                if (name.Length == 0) continue;
+                if (map.Any(x => x != null
+                        && string.Equals(x.ModelName, name, StringComparison.OrdinalIgnoreCase)))
+                    continue;                       // 已存在：幂等跳过
+                map.Add(new Models.ModelIndexItem { ModelName = name, ModelIndex = ++maxIndex });
+                added.Add(name);
+            }
+            return added;
+        }
+
+        /// <summary>
         /// 保存配置到 json 文件；目录不存在会自动创建。
         /// </summary>
         public static void Save(Models.AppConfig config)
@@ -887,6 +928,25 @@ namespace IrisVision.Utils
                 if (string.IsNullOrWhiteSpace(m)) continue;
                 if (models.FindIndex(x => string.Equals(x, m, StringComparison.OrdinalIgnoreCase)) < 0)
                     models.Add(m);
+            }
+
+            // 【V2.18.53 清理孤儿型号表（现场"删掉的型号还能看到"的根因）】
+            // 本方法此前只"补"不"删"：用户在"产品型号配置…"里删掉型号后，型号候选列表
+            // 与 plc.modelIndexes 都被清掉（SyncProductModelsFromIndexes），但
+            // display.windowPointMaps 里那张同名的表**永远留着**——因为循环只遍历
+            // "候选型号 ∪ 当前型号"，孤儿表压根不在遍历范围里，谁也删不到它。
+            // 现场表现：删了型号，appconfig.json 里仍能搜到它（还带着点位映射），
+            // 让人以为"型号没删干净/又复活了"。
+            // 这里在补表之前先反向清一遍：型号不在候选集合里的表一律移除。
+            // ⚠️ 只在候选集合**非空**时清理——候选为空说明配置异常/尚未初始化
+            // （ApplyDefaults 会兜底默认型号），此时清理会把用户的表全删光。
+            if (models.Count > 0)
+            {
+                int removed = maps.RemoveAll(m => m != null
+                    && !string.IsNullOrWhiteSpace(m.ModelName)
+                    && models.FindIndex(x => string.Equals(x, m.ModelName.Trim(), StringComparison.OrdinalIgnoreCase)) < 0);
+                if (removed > 0)
+                    LogHelper.Info($"配置清理：移除 {removed} 个已删除型号的窗口↔点位映射表（型号不在候选列表中）");
             }
 
             foreach (var model in models)

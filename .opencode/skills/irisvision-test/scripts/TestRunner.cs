@@ -2771,6 +2771,38 @@ internal static class TestRunner
         Check("合法改序表保留", m4.Display.WindowPointMaps[0].Points[0].StationNo == customPts[0].StationNo
             && m4.Display.WindowPointMaps[0].Points[0].StationNo != 1);
 
+        // —— V2.18.53 孤儿型号表清理（现场"删掉的型号还能在配置里搜到"的根因）——
+        // 用户在"产品型号配置…"里删掉型号后，候选列表与 plc.modelIndexes 都清了，但
+        // display.windowPointMaps 里那张同名表此前只"补"不"删"，会永久残留。
+        var m5 = new AppConfig { Cameras = CameraConfig.DefaultCameras(), ProductModel = "U171-A" };
+        m5.ProductModels.Add("U171-A");
+        // 模拟"daf 已被删除"：候选里没有它，但映射表里还留着（旧版遗留）
+        m5.Display.WindowPointMaps.Add(new ModelWindowPointMap
+        {
+            ModelName = "daf",
+            Points = new List<WindowPointItem> { null }
+        });
+        m5.Display.WindowPointMaps.Add(new ModelWindowPointMap
+        {
+            ModelName = "U171-A",
+            Points = DisplayConfig.DefaultWindowPointMap(m5.Cameras, "U171-A", 21)
+        });
+        alignMaps(m5);
+        Check("已删型号的孤儿表被清理",
+            !m5.Display.WindowPointMaps.Any(x => string.Equals(x.ModelName, "daf", StringComparison.OrdinalIgnoreCase)));
+        Check("孤儿表清理不影响在册型号",
+            m5.Display.WindowPointMaps.Any(x => string.Equals(x.ModelName, "U171-A", StringComparison.OrdinalIgnoreCase)));
+        // 边界：候选集合为空（配置异常/尚未初始化）时**不得**清理，否则会把用户表全删光
+        var m6 = new AppConfig { Cameras = CameraConfig.DefaultCameras(), ProductModel = "", ProductModels = new List<string>() };
+        m6.Display.WindowPointMaps.Add(new ModelWindowPointMap
+        {
+            ModelName = "keepme",
+            Points = new List<WindowPointItem> { null }
+        });
+        alignMaps(m6);
+        Check("候选为空时不清理（防误删光）",
+            m6.Display.WindowPointMaps.Any(x => string.Equals(x.ModelName, "keepme", StringComparison.OrdinalIgnoreCase)));
+
         // —— EnsureModelIndexes 双向对齐 ——
         var e1 = new AppConfig();
         e1.Plc.ModelIndexes.Clear();
@@ -2841,6 +2873,69 @@ internal static class TestRunner
         string smCur3 = ConfigStore.SyncProductModelsFromIndexes(sm3, "B");
         Check("映射表空时不动候选", sm3.ProductModels.Count == 2 && sm3.ProductModels[0] == "A");
         Eq("映射表空时当前型号原样返回", "B", smCur3);
+
+        // —— V2.18.54 RegisterProductModels：窗口/点位配置里新建型号落进映射表 ——
+        // 背景：型号集合唯一权威是 plc.modelIndexes；弹窗只记"新建了哪些名字"，
+        // 回到设置页 OK 分支调本方法统一写入，再 Sync 候选列表（两者必须一起动）。
+        var rm1 = new AppConfig();
+        rm1.Plc.ModelIndexes = new List<ModelIndexItem>
+        {
+            new ModelIndexItem { ModelName = "Z121-A", ModelIndex = 1 },
+            new ModelIndexItem { ModelName = "U171-A", ModelIndex = 2 },
+        };
+        rm1.ProductModels = new List<string> { "Z121-A", "U171-A" };
+        var rmAdded = ConfigStore.RegisterProductModels(rm1, new List<string> { "NEW-1" });
+        Eq("新建型号被登记（1 条）", 1, rmAdded.Count);
+        Eq("新建型号名正确", "NEW-1", rmAdded[0]);
+        Check("新建型号进映射表", rm1.Plc.ModelIndexes.Any(x => x.ModelName == "NEW-1"));
+        Eq("新建型号序号=现有最大+1", 3,
+            rm1.Plc.ModelIndexes.First(x => x.ModelName == "NEW-1").ModelIndex);
+        // 再 Sync 一次候选列表（设置页 OK 分支就是这么做的），新型号必须出现在候选里。
+        ConfigStore.SyncProductModelsFromIndexes(rm1, "Z121-A");
+        Check("新建型号进候选列表", rm1.ProductModels.Contains("NEW-1"));
+
+        // 幂等：同名（忽略大小写）不重复加行、返回空新增列表。
+        var rmDup = ConfigStore.RegisterProductModels(rm1, new List<string> { "new-1", " Z121-A " });
+        Eq("重复型号不新增（幂等）", 0, rmDup.Count);
+        Eq("映射表条数不变", 3, rm1.Plc.ModelIndexes.Count);
+
+        // 空名/null 元素忽略，不影响其它条目。
+        var rmBlank = ConfigStore.RegisterProductModels(rm1,
+            new List<string> { null, "", "   ", "NEW-2" });
+        Eq("空名被忽略、只加 NEW-2", 1, rmBlank.Count);
+        Eq("NEW-2 序号接着排", 4,
+            rm1.Plc.ModelIndexes.First(x => x.ModelName == "NEW-2").ModelIndex);
+        // null 配置/null 列表：不炸、返回空。
+        Eq("cfg=null 安全返回空", 0, ConfigStore.RegisterProductModels(null, new List<string> { "X" }).Count);
+        Eq("models=null 安全返回空", 0, ConfigStore.RegisterProductModels(rm1, null).Count);
+        // Plc 段被手改置空时兜底建段（不能 NRE）。
+        var rmNoPlc = new AppConfig { Plc = null };
+        Eq("Plc 段为空时仍能登记", 1,
+            ConfigStore.RegisterProductModels(rmNoPlc, new List<string> { "P1" }).Count);
+        Check("Plc 段为空时自动建段", rmNoPlc.Plc != null && rmNoPlc.Plc.ModelIndexes.Count == 1);
+
+        // —— V2.18.54 ValidateNewModelName：新建型号的名称校验（纯函数） ——
+        var existModels = new List<string> { "Z121-A", "U171-A" };
+        Eq("空名被拒", true,
+            WindowPointForm.ValidateNewModelName("", existModels, 10) != null);
+        Eq("纯空白被拒", true,
+            WindowPointForm.ValidateNewModelName("   ", existModels, 10) != null);
+        Eq("重名被拒（忽略大小写）", true,
+            WindowPointForm.ValidateNewModelName("z121-a", existModels, 10) != null);
+        Eq("合法名通过", null,
+            WindowPointForm.ValidateNewModelName("Z121-D", existModels, 10));
+        Eq("前后空格被 Trim 后通过", null,
+            WindowPointForm.ValidateNewModelName("  Z121-D  ", existModels, 10));
+        Eq("超长被拒（默认 5 寄存器=10 字符）", true,
+            WindowPointForm.ValidateNewModelName("ABCDEFGHIJK", existModels, 10) != null);
+        Eq("恰好 10 字符通过", null,
+            WindowPointForm.ValidateNewModelName("ABCDEFGHIJ", existModels, 10));
+        Eq("非 ASCII（中文）被拒", true,
+            WindowPointForm.ValidateNewModelName("型号A", existModels, 10) != null);
+        Eq("空候选集合也能通过", null,
+            WindowPointForm.ValidateNewModelName("NEW", new List<string>(), 10));
+        Eq("候选为 null 不炸", null,
+            WindowPointForm.ValidateNewModelName("NEW", null, 10));
 
         // —— EnsureStationMap 对齐：缺补 true，多截断 ——
         var s1 = new AppConfig { Cameras = CameraConfig.DefaultCameras(), ProductModel = "U171-A" };

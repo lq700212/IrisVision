@@ -671,11 +671,45 @@ namespace IrisVision.Views
                                                      chkAutoFit.Checked,
                                                      _currentModel ?? "",
                                                      _cfg.Display.WindowPointMaps,
-                                                     modelLink))
+                                                     modelLink,
+                                                     // V2.18.54：型号区寄存器数——本窗"新建型号"按它算
+                                                     // 名称长度上限（每寄存器 2 个 ASCII 字符），与写 PLC 同口径。
+                                                     _cfg.Plc?.ProductModelLen ?? 5))
                 {
-                    KxFrostDialog.ShowDialog(dlg, this);
+                    if (KxFrostDialog.ShowDialog(dlg, this) == DialogResult.OK)
+                    {
+                        // 【V2.18.54】把本窗新建的产品型号写进"型号→PLC 序号"映射表——
+                        // 这是型号集合的唯一权威入口（见 ConfigStore.SyncProductModelsFromIndexes 注释），
+                        // 之后候选列表、主界面型号下拉、EnsureModelIndexes 补号都会自动跟上。
+                        // 点【取消】/直接关窗不会走到这里，新建的型号整体丢弃（不生效、不落盘）。
+                        EnsureNewModelsRegistered(dlg.NewModelNames);
+                    }
                 }
             };
+        }
+
+        /// <summary>
+        /// 【V2.18.54】把"窗口/点位配置"弹窗里新建的产品型号登记进型号集合。
+        /// <para><b>为什么由设置页做、而不是弹窗自己做</b>：型号集合的唯一权威是
+        /// `plc.modelIndexes`（见 <see cref="ConfigStore.SyncProductModelsFromIndexes"/> 注释），
+        /// 而 WindowPointForm 只拿到候选列表的副本、也没有配置对象；让它在弹窗里改配置会让
+        /// "取消也生效"。所以弹窗只负责记录"用户建了哪些名字"，回到这里在 OK 分支统一落库。</para>
+        /// <para>真正的写入规则收口在 <see cref="ConfigStore.RegisterProductModels"/>（纯内存纯函数，
+        /// 供回归用例直测），本方法只负责取配置、调它、记日志。</para>
+        /// </summary>
+        /// <param name="models">弹窗新建的型号名列表（null/空 = 什么都没建，直接返回）。</param>
+        private void EnsureNewModelsRegistered(List<string> models)
+        {
+            if (models == null || models.Count == 0) return;
+
+            var added = ConfigStore.RegisterProductModels(_cfg, models);
+            // 映射表 → 候选列表同步（含"当前型号仍有效"修正）。即使没新增行也调一次：
+            // 保证候选列表与映射表在这条路径后始终一致。
+            _currentModel = ConfigStore.SyncProductModelsFromIndexes(_cfg, _currentModel);
+
+            if (added.Count > 0)
+                LogHelper.Info("从窗口/点位配置新建产品型号：" + string.Join("/", added)
+                    + "（已写入型号映射表；当前型号=" + (_currentModel ?? "") + "）");
         }
 
         /// <summary>

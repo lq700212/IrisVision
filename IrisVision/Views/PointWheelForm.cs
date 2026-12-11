@@ -286,6 +286,13 @@ namespace IrisVision.Views
             // 正常路径下背景是基类生成的毛玻璃全屏图。
             BackColor = ColBg;
 
+            // 【V2.18.57 恢复全屏模糊背景】V2.18.55 曾在此设 FrostEnabled = false
+            // （用户当时要求"去掉所有弹窗的全屏模糊背景遮挡"），现按用户要求恢复：
+            // 不再显式赋值，用基类默认（true）——基类会自动截整屏 → 缩小 → 盒式模糊
+            // → 叠磨砂色 → 放大铺满，底下的界面被雾化但仍看得出轮廓。
+            // 本窗直接继承 KxFrostForm（不走 KxFrostDialog 的全局开关），
+            // 所以"恢复"就是**把那一行删掉**，与 AppTheme 侧同一口径（宿主不干预库默认）。
+
             // 内容区（560×560）在屏幕上居中：所有控件坐标 = _ox/_oy + 原布局常量。
             // 屏幕比内容区小（罕见）时夹到 0，宁可溢出也不出现负坐标。
             // （ClientSize 在基类构造里已按鼠标所在屏幕定好，这里直接用。）
@@ -305,6 +312,10 @@ namespace IrisVision.Views
         /// 毛玻璃观感参数：宿主主题（AppTheme）→ 库参数。
         /// <para>库不依赖宿主主题类型，所以由本类把深/浅色磨砂色转过去；
         /// 参数档位仍是库内实拍定档（2× 缩图 + 半径 3 + 2 轮）。</para>
+        /// <para>【V2.18.57】全屏模糊背景已恢复（V2.18.55 曾关闭）：本窗直接继承
+        /// <see cref="KxFrostForm"/>，用基类默认 <see cref="KxFrostForm.FrostEnabled"/>
+        /// = true，构造里**不再显式关闭**——打开时截整屏 → 缩小 → 盒式模糊 → 叠磨砂色
+        /// → 放大铺满，转盘下方是被雾化但仍可辨认轮廓的产线界面。</para>
         /// </summary>
         protected override KxFrostOptions FrostOptions =>
             KxFrostOptions.ForTheme(AppTheme.IsDark);

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -257,6 +257,16 @@ namespace IrisVision.Views
         /// <summary>提示浮层自动隐藏定时器（每次 ShowHint 重新计时；窗体关闭时释放）。</summary>
         private Timer _toastTimer;
 
+        /// <summary>
+        /// 【V2.18.56】型号行圆钮的悬停说明。
+        /// <para>为什么又引入 ToolTip（V2.18.29 曾把所有 ToolTip 删光）：那次的诉求是
+        /// "页面常驻说明 + 每格 ToolTip 太多、看着烦"；而圆形"+"号**没有任何文字**，
+        /// 不解释就成了"不知道是什么的蓝点"。这里只给这一个控件挂一条悬停提示——
+        /// 平时不可见、不占布局，只解决"可发现性"，与"页面干净"不冲突。</para>
+        /// <para>实例由本类持有、随窗体 Dispose（不是静态，不会根住控件造成泄漏）。</para>
+        /// </summary>
+        private ToolTip _tip;
+
         /// <summary>程序号下拉的"不切换"选项文案（V2.15.0 双语）：显示、判断三处共用同一个
         /// 取值，确保英文模式下"No switch"既能显示、字符串比对也匹配。</summary>
         private static string NoSwitch => I18n.T("不切换", "No switch");
@@ -287,6 +297,14 @@ namespace IrisVision.Views
 
         /// <summary>当前产品型号（V2.12.0，构建传入：用于初始化矩阵铺排与点位表解析）。</summary>
         private readonly string _productModel;
+
+        /// <summary>
+        /// 【V2.18.54】PLC 型号区寄存器个数（`plc.productModelLen`，默认 5）。
+        /// <para>只用于"新建型号"时算型号名长度上限（每寄存器 2 个 ASCII 字符），
+        /// 与 <see cref="Services.PlcService.WriteProductModel"/> 的打包口径一致——
+        /// 超长会被静默截断，界面与 PLC/MES 看到的型号就不一致了，必须提前拦下。</para>
+        /// </summary>
+        private readonly int _modelNameRegisters;
 
         /// <summary>当前矩阵正在铺排用的产品型号（V2.12.1）：初始=构建传入当前型号，
         /// 用户在矩阵上方的"型号"下拉切型号时矩阵跟随重建（见 ApplyMatrixForModel）。</summary>
@@ -326,6 +344,25 @@ namespace IrisVision.Views
         /// <summary>全量型号候选（_productModel ∪ _productModels，型号下拉候选，见 InitModelSelector）。</summary>
         private List<string> _allModels = new List<string>();
 
+        /// <summary>
+        /// 【V2.18.54】本次在弹窗里**新建**的产品型号名（按创建顺序）。
+        /// <para>为什么要单独记：型号集合的唯一权威是 `plc.modelIndexes`（见 ConfigStore
+        /// 的 SyncProductModelsFromIndexes 注释），而本窗只拿到候选列表的副本，无法安全地
+        /// 直接改配置。故这里只记录"用户新建了哪些型号"，由调用方（SettingsForm）在
+        /// <see cref="DialogResult"/> = OK 时统一写进映射表——点【取消】则整体丢弃，
+        /// 与点位表/窗口映射的"副本式编辑"口径完全一致。</para>
+        /// </summary>
+        private readonly List<string> _newModels = new List<string>();
+
+        /// <summary>
+        /// 【V2.18.54】本次新建的产品型号名（只读语义，供调用方在 OK 后写进型号集合）。
+        /// 未新建任何型号时为空列表。
+        /// </summary>
+        public List<string> NewModelNames
+        {
+            get { return new List<string>(_newModels); }
+        }
+
         /// <summary>初始化型号下拉期间置 true，抑制 SelectedIndexChanged 重入（避免构造期误触发矩阵重建）。</summary>
         private bool _syncing;
 
@@ -339,7 +376,8 @@ namespace IrisVision.Views
 
 public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfig> cameras,
             List<bool> enabledTarget, List<string> productModels, bool autoFit, string productModel,
-            List<ModelWindowPointMap> windowPointMaps, Action<string> onModelChanged = null)
+            List<ModelWindowPointMap> windowPointMaps, Action<string> onModelChanged = null,
+            int modelNameRegisters = 5)
         {
             // 注意：targetMap（WindowStationMap）参数仍接收但 V2.12.1 起不再写回（点位由相机点位表
             // 决定），保留参数仅为兼容调用方签名；本窗体实际落盘的只有 WindowEnabled + 相机点位表
@@ -349,6 +387,9 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
             _autoFit = autoFit;
             _productModel = productModel ?? "";
             _onModelChanged = onModelChanged;
+            // V2.18.54：PLC 型号区寄存器数（新建型号时的名称长度上限依据），钳到 1~20
+            // 与 PlcService.WriteProductModel 一致，异常配置也不会算出离谱的上限。
+            _modelNameRegisters = Math.Max(1, Math.Min(20, modelNameRegisters));
             _windowPointMapsTarget = windowPointMaps ?? new List<ModelWindowPointMap>();
 
             // 矩阵当前铺排用的产品型号（V2.12.1）：初始=构建传入的当前运营型号；之后用户在下部
@@ -449,6 +490,9 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
                 if (_toast != null) _toast.Visible = false;
             };
             Controls.Add(_toast);
+            // V2.18.56：圆钮悬停说明（只有这一个控件挂 ToolTip，见 _tip 字段注释）。
+            // 建在这里（WireEvents 之前）——WireEvents 里会往里 SetToolTip。
+            _tip = new ToolTip();
             FormClosed += (s, e) =>
             {
                 _flashTimer?.Stop();
@@ -457,6 +501,9 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
                 _toastTimer?.Stop();
                 _toastTimer?.Dispose();
                 _toastTimer = null;
+                // ToolTip 内部持有窗口句柄，必须显式 Dispose（不 Dispose 会随进程泄漏一个隐藏窗）。
+                _tip?.Dispose();
+                _tip = null;
                 if (_dragGhost != null)
                 {
                     Controls.Remove(_dragGhost);
@@ -777,6 +824,127 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
         }
 
         /// <summary>
+        /// 【V2.18.54】产品型号名校验（纯函数，供"新建型号"弹窗与回归用例共用）。
+        /// <para>规则与"产品型号配置…"弹窗同口径，多一条 PLC 传输限制：</para>
+        /// <list type="number">
+        /// <item>不能为空（空白串视为空）；</item>
+        /// <item>不能与已有型号重名（忽略大小写）——否则点位表/PLC 型号序号反查会出现
+        ///       "两张同名表、谁生效看顺序"的歧义；</item>
+        /// <item>长度 ≤ <paramref name="maxChars"/>（PLC 型号区寄存器数 × 2 个 ASCII 字符），
+        ///       超长会被 <see cref="Services.PlcService.WriteProductModel"/> 静默截断，
+        ///       界面与 PLC/MES 看到的型号就不一致了；</item>
+        /// <item>只允许可见 ASCII（0x20~0x7E）——型号区按 ASCII 打包，中文等字符会被替成 '?'。</item>
+        /// </list>
+        /// </summary>
+        /// <param name="value">待校验的型号名（本方法内部会 Trim）。</param>
+        /// <param name="existing">已有型号候选（含本次已新建的），null 视为空集合。</param>
+        /// <param name="maxChars">允许的最大字符数（已按 PLC 型号区换算好）。</param>
+        /// <returns>null/空串 = 通过；非空串 = 不通过的原因（直接展示给用户）。</returns>
+        public static string ValidateNewModelName(string value, IEnumerable<string> existing, int maxChars)
+        {
+            string name = (value ?? "").Trim();
+            if (name.Length == 0)
+                return I18n.T("型号名称不能为空。", "Model name cannot be empty.");
+
+            if (existing != null)
+            {
+                foreach (var m in existing)
+                {
+                    if (string.Equals((m ?? "").Trim(), name, StringComparison.OrdinalIgnoreCase))
+                        return I18n.T($"型号「{name}」已存在，请换一个名称。",
+                                      $"Model \"{name}\" already exists. Please use another name.");
+                }
+            }
+
+            int limit = Math.Max(1, maxChars);
+            if (name.Length > limit)
+                return I18n.T($"型号名称最多 {limit} 个字符（受 PLC 型号区长度限制），当前 {name.Length} 个。",
+                              $"Model name allows at most {limit} characters (limited by the PLC model area); got {name.Length}.");
+
+            foreach (char ch in name)
+            {
+                if (ch > 0x7E || ch < 0x20)
+                    return I18n.T("型号名称只能用英文字母、数字和常见符号（PLC 型号区按 ASCII 传输）。",
+                                  "Use ASCII letters, digits and common symbols only (the PLC model area is ASCII).");
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// 【V2.18.54】就地新建产品型号（用户需求："这个页面也能新建型号，和产品型号配置页
+        /// 新增型号的功能一样"）。
+        /// <para><b>为什么放在这里</b>：用户在配窗口点位时才发现"这个型号还没建"，旧流程要
+        /// 退出弹窗 → 回设置页 → 开"产品型号配置…" → 新增一行 → 确定 → 再打开本窗，来回四趟。
+        /// 现在型号下拉右边直接给一个入口，建完立刻选中它、接着用【点位表…】配点位。</para>
+        /// <para><b>写入时机（红线）</b>：这里**只登记到 <see cref="_newModels"/> + 本窗下拉候选**，
+        /// 绝不直接改配置——型号集合的唯一权威是 `plc.modelIndexes`，由调用方
+        /// （SettingsForm）在本窗返回 OK 时统一写进映射表并同步候选列表。用户点【取消】
+        /// 或直接关窗，新建的型号整体丢弃，不生效、不落盘。</para>
+        /// <para><b>校验（与"产品型号配置…"弹窗同口径）</b>：
+        /// ① 不能为空；② 不能与已有型号重名（忽略大小写，否则 PLC 型号反查/点位表查表
+        /// 会出现"两张表撞名、谁生效看顺序"的歧义）；③ 长度受 PLC 型号区限制——
+        /// `plc.productModelLen` 个寄存器 × 2 字符/寄存器（默认 5 → 10 字符），超长会被
+        /// `PlcService.WriteProductModel` 静默截断，MES/PLC 侧看到的型号与界面不一致，
+        /// 故在这里当场拦下；④ 型号名按 ASCII 传输，禁止非 ASCII 字符（会被替成 '?'）。</para>
+        /// </summary>
+        private void NewModel()
+        {
+            // 长度上限：按 PLC 型号区寄存器数换算（每寄存器 2 个 ASCII 字符）。
+            // 与 PlcService.WriteProductModel 的 PackAsciiToRegisters 同一口径，
+            // 但配置在手改后可能异常，这里钳 1~20 寄存器（同 WriteProductModel）。
+            int regCount = Math.Max(1, Math.Min(20, _modelNameRegisters));
+            int maxChars = regCount * 2;
+
+            using (var dlg = new TextInputForm(
+                I18n.T("新建产品型号", "New Product Model"),
+                I18n.T("型号名称:", "Model name:"),
+                "",
+                I18n.T($"最多 {maxChars} 个字符（字母/数字/符号），不能与已有型号重名。",
+                       $"Up to {maxChars} characters (letters/digits/symbols); must not duplicate an existing model."),
+                value =>
+                {
+                    // 校验逻辑抽成静态纯函数，供回归用例直测（见 ValidateNewModelName）。
+                    return ValidateNewModelName(value, _allModels, maxChars);
+                }))
+            {
+                if (KxFrostDialog.ShowDialog(dlg, this) != DialogResult.OK) return;
+                string name = dlg.Value;
+                if (string.IsNullOrWhiteSpace(name)) return;
+
+                // ① 登记到本窗"新建型号"清单（OnOk 时由调用方写进型号集合）。
+                if (!_newModels.Any(x => string.Equals(x, name, StringComparison.OrdinalIgnoreCase)))
+                    _newModels.Add(name);
+
+                // ② 并入下拉候选（用户建完立刻就能选中它去配点位）。
+                if (!_allModels.Any(x => string.Equals(x, name, StringComparison.OrdinalIgnoreCase)))
+                    _allModels.Add(name);
+
+                // ③ 重建下拉并选中新型号：SelectedIndex 会触发 cmbModel.SelectedIndexChanged，
+                //    进而 ApplyMatrixForModel（新型号没有点位表 → 窗口数塌成 1 个空窗口），
+                //    这正是我们要的"新型号从零开始配"的起点。
+                _syncing = true;
+                try
+                {
+                    cmbModel.Items.Clear();
+                    foreach (var m in _allModels) cmbModel.Items.Add(m);
+                    int idx = _allModels.FindIndex(x => string.Equals(x, name, StringComparison.OrdinalIgnoreCase));
+                    if (idx >= 0) cmbModel.SelectedIndex = idx;
+                }
+                finally { _syncing = false; }
+
+                // _syncing 抑制了 SelectedIndexChanged，这里显式重建矩阵（等价于用户手动切到该型号）。
+                if (!string.Equals(name, _matrixModel, StringComparison.OrdinalIgnoreCase))
+                    ApplyMatrixForModel(name);
+                _onModelChanged?.Invoke(name);
+
+                LogHelper.Info($"新建产品型号「{name}」（点本窗【确定】后写入配置；当前点位表为空，"
+                             + "请用【点位表…】为它建点位）");
+                ShowHint(I18n.T($"已新建型号「{name}」，请用【点位表…】为它建点位",
+                    $"Model \"{name}\" created. Use [Points…] to add its points."));
+            }
+        }
+
+        /// <summary>
         /// 查"相机 + 当前型号 + 点位"的程序号；-1 = 未配置（运行时不切程序）。
         /// <para>查表顺序与 ProductionCoordinator.ResolveProgramForStation 一致：型号表命中即定论
         /// （点位不在表里也不回退默认表），型号没配表才回退 StationPrograms。</para>
@@ -1039,249 +1207,109 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
         }
 
         /// <summary>
-        /// 【点位表…】按钮（V2.18.36，型号行中部）：给当前型号按相机批量建点位。
-        /// <para><b>解决什么</b>：新增产品型号（如 daf）后，该型号在每台相机下都没有点位表，
-        /// 窗口数塌成 1 个、双击也选不到任何点位——V2.18.25 删掉"相机程序映射"表格后，
-        /// 用户没有任何从零建表的入口。本弹窗对每台相机给出"起点~终点 + 默认程序号"，
-        /// 一次补齐一批点位（已有点位原样保留），比双击格子逐个建快得多。</para>
-        /// <para><b>只改编辑副本</b>：点位落在 _programEdits，点本窗【确定】才写回相机配置；
-        /// 取消则整体丢弃。程序号选【不切换】也照样建点位行（点位行=这台相机负责这个点位，
-        /// 与"拍之前切不切程序"是两件事）。</para>
-        /// <para><b>默认区间</b>：起点 1、终点 = 该相机已有点位最大值（无点位时 1）。
-        /// 这样"补建漏掉的点位"不会默认把整段重刷一遍；新型号想一次建 1~20 直接改终点即可。</para>
+        /// 【点位表…】按钮（V2.18.36 引入；**V2.18.53 改为大表格弹窗**）：维护当前型号的点位表。
+        /// <para><b>V2.18.53 为什么重做</b>：旧实现是"每台相机一行：已有点位 / 起点 / 终点 /
+        /// 默认程序号"的小窗，用户反馈"乍一眼看完不知道作用是什么"——它只能按区间批量补点位，
+        /// 看不到该型号到底有哪些点位、每个点位对应哪个程序号、挂在哪扇窗。
+        /// 现在改为 <see cref="PointTableForm"/> 全量表格：一行=一个点位（相机/点位号/程序号/
+        /// 所在窗口），可增行、可删行、每格可直接改，改完点【保存】才生效。</para>
+        /// <para><b>两层编辑副本（红线）</b>：<see cref="PointTableForm"/> 内部再深拷贝一份，
+        /// 用户点它自己的【保存】才把结果交回这里 → 本方法写进 _programEdits（本窗编辑副本）→
+        /// 用户点本窗【确定】才由 OnOk 写进相机配置。任一环节取消都不改任何配置，
+        /// "没点保存直接退出不生效"由这三层保证。</para>
+        /// <para><b>点位增删后的统一收口</b>：无论新增还是删除，一律走
+        /// <see cref="ApplyPointTableChange"/> 重算窗口数/清悬空映射/重建矩阵，
+        /// 禁止在这里另写一套重排逻辑。</para>
         /// </summary>
         private void OpenPointTableEditor()
         {
             // 收集可用相机（跳过 null；相机 ID 口径与界面/编辑副本一致：>0 用真编号，否则行序）。
-            var camIdxList = new List<int>();
             var camIds = new List<int>();
-            var camNames = new List<string>();
             for (int i = 0; i < _cameras.Count; i++)
             {
                 var cam = _cameras[i];
                 if (cam == null) continue;
-                int camId = cam.CameraId > 0 ? cam.CameraId : i + 1;
-                camIdxList.Add(i);
-                camIds.Add(camId);
-                camNames.Add(string.IsNullOrWhiteSpace(cam.Name)
-                    ? I18n.T($"相机{camId}", $"Cam{camId}")
-                    : cam.Name.Trim());
+                camIds.Add(cam.CameraId > 0 ? cam.CameraId : i + 1);
             }
-            if (camIdxList.Count == 0)
+            if (camIds.Count == 0)
             {
                 ShowHint(I18n.T("当前没有可用的相机（请先在设置页添加相机）",
                     "No camera available (add one in Settings first)"));
                 return;
             }
 
-            const int rowHeight = 40;
-            const int firstRowTop = 74;
-            int buttonTop = firstRowTop + camIdxList.Count * rowHeight + 8;
-            int clientHeight = buttonTop + 28 + 16;
-
-            var starts = new List<NumericUpDown>();
-            var ends = new List<NumericUpDown>();
-            var progs = new List<Kaleidoscope.UI.WinForms.KxPillComboBox>();
-            var pickedStart = new List<int>();
-            var pickedEnd = new List<int>();
-            var pickedProg = new List<int>();
-            bool confirmed = false;
-
-            using (var f = new Form
+            // ① 汇总各相机在当前型号下的点位表初值（从编辑副本取，未保存的新点位也要看得见）。
+            var initial = new Dictionary<int, List<StationProgramItem>>();
+            for (int i = 0; i < _cameras.Count; i++)
             {
-                Text = I18n.T("点位表 - " + _matrixModel, "Point table - " + _matrixModel),
-                FormBorderStyle = FormBorderStyle.FixedDialog,
-                MaximizeBox = false,
-                MinimizeBox = false,
-                StartPosition = FormStartPosition.CenterParent,
-                ClientSize = new Size(620, clientHeight)
-            })
-            {
-                var lblTitle = new Label
-                {
-                    Text = I18n.T(
-                        $"只给型号「{_matrixModel}」建点位：已有点位保留原程序号，点【确定】后生效。",
-                        $"Create points for model \"{_matrixModel}\" only; existing points keep their programs (applies on OK)."),
-                    Location = new Point(16, 12),
-                    Size = new Size(588, 34),
-                    AutoSize = false,
-                    ForeColor = AppTheme.TextSecondary
-                };
-                f.Controls.Add(lblTitle);
-
-                var headCam = new Label { Text = I18n.T("相机", "Camera"), Location = new Point(16, 50), AutoSize = true, ForeColor = AppTheme.TextSecondary };
-                var headHas = new Label { Text = I18n.T("已有点位", "Existing"), Location = new Point(140, 50), AutoSize = true, ForeColor = AppTheme.TextSecondary };
-                var headStart = new Label { Text = I18n.T("起点", "From"), Location = new Point(248, 50), AutoSize = true, ForeColor = AppTheme.TextSecondary };
-                var headEnd = new Label { Text = I18n.T("终点", "To"), Location = new Point(316, 50), AutoSize = true, ForeColor = AppTheme.TextSecondary };
-                var headProg = new Label { Text = I18n.T("默认程序号", "Default program"), Location = new Point(384, 50), AutoSize = true, ForeColor = AppTheme.TextSecondary };
-                f.Controls.Add(headCam); f.Controls.Add(headHas); f.Controls.Add(headStart);
-                f.Controls.Add(headEnd); f.Controls.Add(headProg);
-
-                for (int i = 0; i < camIdxList.Count; i++)
-                {
-                    int y = firstRowTop + i * rowHeight;
-                    int camIdx = camIdxList[i];
-
-                    var lblName = new Label
-                    {
-                        Text = camNames[i],
-                        Location = new Point(16, y + 8),
-                        Size = new Size(120, 20),
-                        AutoSize = false,
-                        AutoEllipsis = true,
-                        ForeColor = AppTheme.TextPrimary
-                    };
-                    var lblHas = new Label
-                    {
-                        Text = I18n.T($"{CountStations(camIdx)} 个", $"{CountStations(camIdx)}"),
-                        Location = new Point(140, y + 8),
-                        Size = new Size(90, 20),
-                        AutoSize = false,
-                        ForeColor = AppTheme.TextSecondary
-                    };
-
-                    // 默认区间 [1, 已有点位最大值]：无点位时 1~1。
-                    int maxStation = Math.Max(1, NextStationNo(camIdx) - 1);
-                    var nudStart = new NumericUpDown
-                    {
-                        Location = new Point(248, y + 4),
-                        Width = 60,
-                        Minimum = 1,
-                        Maximum = 9999,
-                        Value = 1,
-                        TextAlign = HorizontalAlignment.Center
-                    };
-                    var nudEnd = new NumericUpDown
-                    {
-                        Location = new Point(316, y + 4),
-                        Width = 60,
-                        Minimum = 1,
-                        Maximum = 9999,
-                        Value = maxStation,
-                        TextAlign = HorizontalAlignment.Center
-                    };
-                    var cmbProg = new Kaleidoscope.UI.WinForms.KxPillComboBox
-                    {
-                        DropDownStyle = ComboBoxStyle.DropDownList,
-                        Location = new Point(384, y + 2),
-                        Width = 200,
-                        Height = 30
-                    };
-                    cmbProg.Items.Add(NoSwitch);
-                    for (int p = 0; p <= 127; p++)
-                        cmbProg.Items.Add(p.ToString(System.Globalization.CultureInfo.InvariantCulture));
-                    cmbProg.SelectedIndex = 0;   // 默认【不切换】：只建点位、不动相机程序
-
-                    f.Controls.Add(lblName); f.Controls.Add(lblHas);
-                    f.Controls.Add(nudStart); f.Controls.Add(nudEnd); f.Controls.Add(cmbProg);
-                    starts.Add(nudStart); ends.Add(nudEnd); progs.Add(cmbProg);
-                }
-
-                var ok = new Kaleidoscope.UI.WinForms.KxPillButton
-                {
-                    Text = I18n.T("确定", "OK"),
-                    DialogResult = DialogResult.OK,
-                    Location = new Point(424, buttonTop),
-                    Width = 80,
-                    Height = 28,
-                    Accent = AppTheme.PrimaryBlue,
-                    ForeColor = Color.White
-                };
-                var cancel = new Kaleidoscope.UI.WinForms.KxPillButton
-                {
-                    Text = I18n.T("取消", "Cancel"),
-                    DialogResult = DialogResult.Cancel,
-                    Location = new Point(514, buttonTop),
-                    Width = 90,
-                    Height = 28,
-                    Accent = AppTheme.SecondaryButtonBackground,
-                    ForeColor = AppTheme.TextPrimary,
-                    BorderColor = AppTheme.Border,
-                    BorderWidth = 1
-                };
-                f.Controls.Add(ok); f.Controls.Add(cancel);
-                f.AcceptButton = ok; f.CancelButton = cancel;
-
-                // 区间校验放在 FormClosing（点【确定】但输入非法时拦下、不关闭弹窗）：
-                // 终点 < 起点、单相机跨度 > 200 都直接提示，避免误输 1~9999 一次生成上千点位。
-                f.FormClosing += (s, e) =>
-                {
-                    if (f.DialogResult != DialogResult.OK) return;
-                    for (int i = 0; i < starts.Count; i++)
-                    {
-                        int a = (int)starts[i].Value;
-                        int b = (int)ends[i].Value;
-                        if (b < a)
-                        {
-                            e.Cancel = true;
-                            MessageBox.Show(
-                                I18n.T($"【{camNames[i]}】的终点（{b}）不能小于起点（{a}）。",
-                                    $"For {camNames[i]}, \"To\" ({b}) must be >= \"From\" ({a})."),
-                                I18n.T("提示", "Notice"), MessageBoxButtons.OK, MessageBoxIcon.Information);
-                            return;
-                        }
-                        if (b - a + 1 > 200)
-                        {
-                            e.Cancel = true;
-                            MessageBox.Show(
-                                I18n.T($"【{camNames[i]}】单次最多建 200 个点位（当前 {b - a + 1} 个）。",
-                                    $"At most 200 points per camera per run (currently {b - a + 1})."),
-                                I18n.T("提示", "Notice"), MessageBoxButtons.OK, MessageBoxIcon.Information);
-                            return;
-                        }
-                    }
-                };
-
-                if (KxFrostDialog.ShowDialog(f, this) == DialogResult.OK)
-                {
-                    confirmed = true;
-                    for (int i = 0; i < camIdxList.Count; i++)
-                    {
-                        pickedStart.Add((int)starts[i].Value);
-                        pickedEnd.Add((int)ends[i].Value);
-                        pickedProg.Add(progs[i].SelectedIndex <= 0 ? -1 : progs[i].SelectedIndex - 1);
-                    }
-                }
+                var cam = _cameras[i];
+                if (cam == null) continue;
+                int camId = cam.CameraId > 0 ? cam.CameraId : i + 1;
+                if (initial.ContainsKey(camId)) continue;
+                initial[camId] = CloneTable(EnsureProgramTable(i));
             }
-            if (!confirmed) return;
 
-            // 把各相机的区间点位补进编辑副本：已有点位保留原程序号，只新增缺的行。
-            var added = new List<WindowPointItem>();
-            for (int i = 0; i < camIdxList.Count; i++)
+            // ② 记录改动前的点位集合，用于事后算"新增了哪些"（新增点位要自动落进空窗口）。
+            var before = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var kv in initial)
+                foreach (var it in kv.Value)
+                    if (it != null && it.StationNo > 0) before.Add(kv.Key + ":" + it.StationNo);
+
+            // ③ 打开大表格弹窗（全量点位，可增删改）。
+            Dictionary<int, List<StationProgramItem>> result;
+            using (var f = new PointTableForm(_matrixModel, _cameras, initial, _windowEditMap()))
             {
-                var table = EnsureProgramTable(camIdxList[i]);
+                // 普通弹窗一律走全屏毛玻璃遮罩（V2.18.41 口径）；取消/关窗都返回非 OK。
+                if (KxFrostDialog.ShowDialog(f, this) != DialogResult.OK || !f.Saved) return;
+                result = f.ResultTables;
+            }
+            if (result == null) return;
+
+            // ④ 把结果整体写回各相机的编辑副本（先清空再加，保证"表格里删掉的行"真的消失）。
+            var added = new List<WindowPointItem>();
+            int removed = 0;
+            var after = new HashSet<string>(StringComparer.Ordinal);
+            for (int i = 0; i < _cameras.Count; i++)
+            {
+                var cam = _cameras[i];
+                if (cam == null) continue;
+                int camId = cam.CameraId > 0 ? cam.CameraId : i + 1;
+                if (!result.TryGetValue(camId, out var rows) || rows == null) continue;
+
+                var table = EnsureProgramTable(i);
                 if (table == null) continue;
-                for (int st = pickedStart[i]; st <= pickedEnd[i]; st++)
+
+                // 该相机原有集合（用于统计删除数）
+                var oldKeys = new HashSet<string>(table
+                    .Where(x => x != null && x.StationNo > 0)
+                    .Select(x => camId + ":" + x.StationNo), StringComparer.Ordinal);
+
+                table.Clear();
+                foreach (var it in rows)
                 {
-                    if (table.Exists(x => x != null && x.StationNo == st)) continue;
-                    table.Add(new StationProgramItem { StationNo = st, ProgramNo = pickedProg[i] });
-                    added.Add(new WindowPointItem { CameraId = camIds[i], StationNo = st });
+                    if (it == null || it.StationNo < 1) continue;
+                    table.Add(new StationProgramItem { StationNo = it.StationNo, ProgramNo = it.ProgramNo });
+                    string key = camId + ":" + it.StationNo;
+                    after.Add(key);
+                    if (!before.Contains(key))
+                        added.Add(new WindowPointItem { CameraId = camId, StationNo = it.StationNo });
                 }
                 table.Sort((a, b) => a.StationNo.CompareTo(b.StationNo));
+
+                removed += oldKeys.Count(k => !after.Contains(k));
             }
 
-            if (added.Count == 0)
-            {
-                ShowHint(I18n.T("没有新增点位（所选区间内的点位都已存在）",
-                    "No new point added (all points in the range already exist)"));
-                return;
-            }
-
+            // ⑤ 统一收口：窗口数随点位数重算、清悬空/重复映射、新增点位自动落空窗口、重建矩阵。
+            //    即使"只有程序号变化"也要走一次——它同时负责刷新格子上的 Pxxx 徽标。
             ApplyPointTableChange(added, -1);
-            LogHelper.Info($"型号「{_matrixModel}」批量新建 {added.Count} 个点位（点确定后生效）");
-            ShowHint(I18n.T($"已新增 {added.Count} 个点位（点确定后生效）",
-                $"{added.Count} point(s) created (applies on OK)"));
-        }
 
-        /// <summary>某相机在当前型号编辑副本里的点位数（点位表弹窗的"已有点位"摘要用）。</summary>
-        private int CountStations(int camIdx)
-        {
-            if (camIdx < 0 || camIdx >= _cameras.Count) return 0;
-            if (camIdx < _programEdits.Count
-                && _programEdits[camIdx].TryGetValue(_matrixModel, out var list) && list != null)
-                return list.Count(x => x != null && x.StationNo > 0);
-            var table = _cameras[camIdx]?.ProgramsFor(_matrixModel);
-            return table == null ? 0 : table.Count(x => x != null && x.StationNo > 0);
+            int totalAfter = after.Count;
+            LogHelper.Info($"型号「{_matrixModel}」点位表已更新：共 {totalAfter} 个点位" +
+                           (added.Count > 0 ? $"，新增 {added.Count} 个" : "") +
+                           (removed > 0 ? $"，删除 {removed} 个" : "") +
+                           "（点本窗【确定】后生效）");
+            ShowHint(I18n.T($"点位表已更新：共 {totalAfter} 个点位（点【确定】后生效）",
+                $"Point table updated: {totalAfter} point(s) (applies on OK)"));
         }
 
         /// <summary>
@@ -1369,6 +1397,15 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
             btnAddWindow.Click += (s, e) => AddWindows((int)nudAddCount.Value);
             // V2.18.36：点位表…（型号行中部）——按相机批量建点位，解决"新增型号没有点位表"。
             btnEditPointTable.Click += (s, e) => OpenPointTableEditor();
+            // V2.18.56：新建型号圆钮（型号下拉右侧的蓝色 + 号，取代 V2.18.54 的文字按钮）
+            // ——就地创建产品型号，建完自动选中它，接着用【点位表…】配点位。
+            // 只登记不落盘，点本窗【确定】才由 SettingsForm 写进型号集合。
+            btnNewModel.Click += (s, e) => NewModel();
+            // 圆钮没有文字，作用靠 ToolTip 说明（悬停即见；不占布局宽度）。
+            // ToolTip 实例挂窗体 components 上随窗体 Dispose，不单独泄漏。
+            _tip.SetToolTip(btnNewModel, I18n.T(
+                "新建产品型号（建完自动选中，可接着用【点位表…】配点位）",
+                "Create a product model (auto-selected; then use [Points…] to add its points)"));
             btnOk.Click += (s, e) => OnOk();
             // V2.18.29：常驻说明标签 lblHint 与其 ToolTip 整体删除（用户："显示的东西太多了，看着烦"），
             // 提示改为事件式浮层（见 ShowHint）。这里无需再挂任何"文案变化重算高度"的线。
@@ -2507,6 +2544,13 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
             Text = I18n.T("窗口/点位与相机程序配置", "Window/Point & Camera Program Config");
             lblModel.Text = I18n.T("型号：", "Model:");
             btnReset.Text = I18n.T("恢复默认", "Reset Default");
+            // V2.18.56：新建型号由文字按钮改为圆形"+"号（无文字），文案只走 ToolTip +
+            // 无障碍名（读屏软件/库的语义识别用 AccessibleName）。这里同步两者，
+            // 保证切换语言后悬停说明与无障碍名都跟着变。
+            string newModelTip = I18n.T("新建产品型号（建完自动选中，可接着用【点位表…】配点位）",
+                                        "Create a product model (auto-selected; then use [Points…] to add its points)");
+            btnNewModel.AccessibleName = I18n.T("新建产品型号", "New product model");
+            if (_tip != null) _tip.SetToolTip(btnNewModel, newModelTip);
             // V2.18.36：新增按钮（Designer 里的中文只是默认值，这里按当前语言覆盖）。
             btnEditPointTable.Text = I18n.T("点位表…", "Points…");
             btnAddWindow.Text = I18n.T("增加窗口", "Add Window");

@@ -7,7 +7,9 @@ namespace IrisVision.Views
     /// 布局请对照 WindowPointForm.cs 类注释里的 ASCII 布局图：
     ///   型号选择行（lblModel + cmbModel，V2.18.25 从"程序映射区"上移到矩阵上方，
     ///     用于在矩阵里预览/预配别的产品型号，不改主界面运营型号）
-    ///   型号行中部：点位表…（V2.18.36 新增，按相机批量建点位——新型号从零点位表的入口）
+    ///   型号行中部：新建型号圆钮（V2.18.56 由 V2.18.54 的 110×30 文字按钮改为 30×30
+    ///     品牌蓝正圆 + 白色加号，紧跟型号下拉——就地创建产品型号，不用绕去设置页的
+    ///     "产品型号配置…"弹窗）+ 点位表…（V2.18.36 新增，按相机批量建点位）
     ///   窗口↔点位矩阵（pnlMatrix + tblMatrix，格子是运行时代码生成的 WindowSlotCell，
     ///     不在设计器里；V2.18.21 起可拖拽换位；V2.18.25 起格子里直接显示/编辑相机程序号；
     ///     V2.18.28 起每格右上角自带禁用/启用小按钮）
@@ -60,6 +62,7 @@ namespace IrisVision.Views
         {
             this.lblModel = new System.Windows.Forms.Label();
             this.cmbModel = new Kaleidoscope.UI.WinForms.KxPillComboBox();
+            this.btnNewModel = new IrisVision.Controls.CircleAddButton();
             this.btnEditPointTable = new Kaleidoscope.UI.WinForms.KxPillButton();
             this.pnlMatrix = new System.Windows.Forms.Panel();
             this.tblMatrix = new System.Windows.Forms.TableLayoutPanel();
@@ -90,14 +93,29 @@ namespace IrisVision.Views
             this.cmbModel.Size = new System.Drawing.Size(150, 27);
             this.cmbModel.TabIndex = 16;
             // 
+            // btnNewModel（V2.18.56：圆形"+"号按钮，取代 V2.18.54 的 110×30 文字按钮）
+            // 
+            // 【用户需求】"新建型号的按钮去掉吧，直接在（型号下拉箭头右侧）添加一个圆形的 + 号按钮，
+            // 简洁易懂。"
+            // 【为什么用正圆 + 号】"新建"在配置类界面里是通用语义，一个蓝色圆加号人人看得懂，
+            // 比"新建型号…"四个字省 80px 宽度，让型号行更清爽；悬停有 ToolTip 说明作用。
+            // 【位置】紧跟型号下拉右侧：78+150=228，留 10px 间距 → 238；
+            // 尺寸 24×24（正方形=正圆），Top=17 与 cmbModel（16..43，中心 29.5）垂直居中
+            // （17+12=29 与 29.5 差 0.5px，肉眼无差；比同高按钮小一圈，不抢视线）。
+            this.btnNewModel.Location = new System.Drawing.Point(238, 17);
+            this.btnNewModel.Name = "btnNewModel";
+            this.btnNewModel.Size = new System.Drawing.Size(24, 24);
+            this.btnNewModel.TabIndex = 17;
+            this.btnNewModel.Accent = System.Drawing.Color.FromArgb(((int)(((byte)(52)))), ((int)(((byte)(152)))), ((int)(((byte)(219)))));
+            // 
             // btnEditPointTable（V2.18.36：型号行中部，按相机批量建点位）
             // 
-            // 位置紧跟型号下拉（78+150=228，留 10px 间距），不与右上角【恢复默认】抢位置；
-            // 宽 110 / 高 30 / Top=14 与 cmbModel（16..43）垂直居中，同一套尺寸口径。
-            this.btnEditPointTable.Location = new System.Drawing.Point(238, 14);
+            // V2.18.56：左侧【新建型号】由 110px 文字按钮缩成 24px 圆钮，本按钮随之左移
+            // 92px（356 → 264），仍与型号下拉同一行、仍落在【恢复默认】（730）左侧，不与任何控件重叠。
+            this.btnEditPointTable.Location = new System.Drawing.Point(272, 14);
             this.btnEditPointTable.Name = "btnEditPointTable";
             this.btnEditPointTable.Size = new System.Drawing.Size(110, 30);
-            this.btnEditPointTable.TabIndex = 17;
+            this.btnEditPointTable.TabIndex = 18;
             this.btnEditPointTable.Text = "点位表…";
             this.btnEditPointTable.UseVisualStyleBackColor = true;
             // 
@@ -202,6 +220,7 @@ namespace IrisVision.Views
             this.Controls.Add(this.btnReset);
             this.Controls.Add(this.pnlMatrix);
             this.Controls.Add(this.cmbModel);
+            this.Controls.Add(this.btnNewModel);
             this.Controls.Add(this.btnEditPointTable);
             this.Controls.Add(this.lblModel);
             this.Font = new System.Drawing.Font("微软雅黑", 10F);
@@ -222,6 +241,7 @@ namespace IrisVision.Views
         // 设计器声明的字段（命名遵循匈牙利前缀规范）
         private Label lblModel;
         private Kaleidoscope.UI.WinForms.KxPillComboBox cmbModel;
+        private IrisVision.Controls.CircleAddButton btnNewModel;
         private Kaleidoscope.UI.WinForms.KxPillButton btnEditPointTable;
         private Panel pnlMatrix;
         private TableLayoutPanel tblMatrix;
