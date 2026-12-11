@@ -6,7 +6,7 @@
 它派两台基恩士相机切程序开拍，每张图一个 OK/NG 徽标落进大屏窗口矩阵，
 判定立刻写回 PLC 放行，图片按 SN 全量归档。**
 
-![version](https://img.shields.io/badge/version-V2.18.51-blue)
+![version](https://img.shields.io/badge/version-V2.18.63-blue)
 ![framework](https://img.shields.io/badge/-.NET%20Framework%204.7.2%20WinForms-5C2D91?logo=dotnet)
 ![language](https://img.shields.io/badge/language-C%23%207.3-239120?logo=csharp)
 ![platform](https://img.shields.io/badge/platform-Windows-0078D6?logo=windows)

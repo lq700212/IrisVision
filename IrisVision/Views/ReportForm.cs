@@ -79,6 +79,16 @@ namespace IrisVision.Views
         private const int HTCAPTION = 0x2;           // 命中区域=标题栏
         private const int EM_SETCUEBANNER = 0x1501;  // TextBox 占位提示（wParam=1 表示有焦点时也显示）
 
+        // ── 菜单栏几何常量（V2.18.59）──
+        // 【为什么要有这几个常量】菜单栏高度不再写死设计值，而是"内容高 + 上下留白"现算：
+        //   标题 12.5pt 粗体的**行高只有 24px**、图标缩放后 25px，而设计高 44 经
+        //   `UiLayout.FitDialog` 放大 1.25 倍变成 55px → 蓝条上下各空 15px，
+        //   用户实拍"标题栏的 height 太大了"。下面三个值把高度夹在"够放内容、又不空旷"的区间。
+        private const int TitleBarPadV = 7;          // 标题/图标上下各留的呼吸空间（当前像素）
+        private const int TitleBarMinH = 34;         // 菜单栏高度下限（再矮三按钮点不中）
+        private const int TitleBarMaxH = 50;         // 菜单栏高度上限（再高就回到"空旷蓝条"）
+        private const int TitleBarPadLeft = 16;      // 左侧起始留白（图标左缘）
+
         private readonly ReportService _report;
 
         // ── 自定义菜单栏（V2.18.3，替代原生标题栏）──
@@ -94,6 +104,7 @@ namespace IrisVision.Views
         private Bitmap _titleIconImage;             // 菜单栏图标位图（归本窗口，Dispose 时释放）
         private bool _isMax;                        // 当前是否处于"最大化（铺满工作区）"
         private Rectangle _restoreBounds;           // 最大化前的位置尺寸（还原用）
+        private bool _layingOutTitleBar;            // LayoutTitleBar 防重入（它会改 Height → 触发 Resize）
 
         // ── 筛选条 ──
         private Panel _filterPanel;                 // 筛选条（边缘条：Dock=Top）
@@ -216,12 +227,16 @@ namespace IrisVision.Views
                 Format = DateTimePickerFormat.Custom, CustomFormat = "yyyy-MM-dd HH:mm",
                 Width = 155, Location = new Point(52, 12)
             };
+            // 【V2.18.60】点整块都能弹日历/时间面板（原生只有右侧 17px 小箭头能弹，
+            // 用户实拍要求"点击整个控件都弹出日期+时钟选择框"）。实现见 Utils/DtpClickAnywhere.cs。
+            DtpClickAnywhere.Attach(_dtpFrom);
             _lblTo = new Label { AutoSize = true, Text = "结束", Location = new Point(216, 15), ForeColor = AppTheme.TextPrimary };
             _dtpTo = new DateTimePicker
             {
                 Format = DateTimePickerFormat.Custom, CustomFormat = "yyyy-MM-dd HH:mm",
                 Width = 155, Location = new Point(256, 12)
             };
+            DtpClickAnywhere.Attach(_dtpTo);
             _lblSn = new Label { AutoSize = true, Text = "SN", Location = new Point(420, 15), ForeColor = AppTheme.TextPrimary };
             // V2.18.40：SN 框支持"输部分关键词"模糊查询（后端 LIKE '%kw%'）——
             // 禁用输入法（SN 都是半角字母数字，中文全角会让 LIKE 匹配落空），
@@ -313,10 +328,15 @@ namespace IrisVision.Views
         /// "按件记录 SN、上下相机结果与每个点位明细（数据来自本机 SQLite，不参与生产流程）"
         /// 信息冗余（窗口标题已说明是报表，表格列头也自解释），却白占 12px 高度。
         /// 删掉后菜单栏高度 56 → 44，省下的空间给表格。</para>
+        /// <para>【V2.18.59 高度不再写死 44】这里给的 44 只是"设计期基准"，
+        /// 运行期由 <see cref="LayoutTitleBar"/> 按"标题字高 / 图标高"重算并夹在
+        /// 36~48px。原因：44 经 `UiLayout.FitDialog` 放大 1.25 倍变 55px，而里面
+        /// 图标只有 25px、标题墨迹 18px → 蓝条上下各空 15px，用户实拍
+        /// "标题栏的 height 太大了"。</para>
         /// </summary>
         private void BuildTitleBar()
         {
-            // 高度 44：单行标题（12.5pt 粗体，实际行高 ~24）上下各留 10px 呼吸空间。
+            // 高度 44 = 设计期基准（运行期由 LayoutTitleBar 按内容重算，见该方法注释）。
             _titleBar = new Panel { Dock = DockStyle.Top, Height = 44, BackColor = AppTheme.PrimaryBlue };
 
             _picIcon = new PictureBox
@@ -325,13 +345,17 @@ namespace IrisVision.Views
                 SizeMode = PictureBoxSizeMode.Zoom, BackColor = Color.Transparent
             };
 
-            // 标题：AutoSize=false + 固定高 24，垂直位置由 LayoutTitleBar 按"菜单栏中心"算。
+            // 标题：AutoSize=false + 高度由 LayoutTitleBar 按真实行高现算（V2.18.59）。
+            // 【为什么 TextAlign 必须 MiddleLeft】WinForms Label 默认 TopLeft：框被
+            // `Control.Scale` 拉高后文字仍贴框顶 → 墨迹中心比蓝条中心偏上 3.5px
+            // （用户实拍"没有上下居中对齐"的直接原因）。
             _lblTitle = new Label
             {
                 AutoSize = false, Height = 24, Location = new Point(52, 10),
                 Font = new Font("Microsoft YaHei UI", 12.5F, FontStyle.Bold),
                 ForeColor = Color.White, Text = "本地数据报表",
-                AutoEllipsis = true, BackColor = Color.Transparent
+                AutoEllipsis = true, BackColor = Color.Transparent,
+                TextAlign = ContentAlignment.MiddleLeft
             };
 
             // 三个自绘按钮（46×34，紧贴右上角，与 Windows 标题栏一致的顺序：最小化/最大化/关闭）
@@ -371,31 +395,107 @@ namespace IrisVision.Views
         }
 
         /// <summary>
-        /// 菜单栏内部排版：三按钮靠右、标题宽度让出按钮区（窗口缩放/最大化时重算）。
-        /// <para>【V2.18.58 垂直居中】所有子控件的 Top 一律按"菜单栏可视高 - 自身高)/2"现算，
-        /// **不再写死设计常量**——`UiLayout.FitDialog` 会把菜单栏从 44 放大到 55（1.25 倍），
-        /// 而子控件高度各有各的缩放结果（按钮 34→43、标题 24→30、图标 20→25），
-        /// 用固定 TOP=11 会让三者中心差 5~7px，肉眼一眼看出"没对齐"。</para>
+        /// 菜单栏内部排版：**先按内容算菜单栏高度**，再让三按钮满高贴右、标题/图标垂直居中
+        /// （窗口缩放/最大化时重算）。
+        ///
+        /// <para>【V2.18.59 为什么高度要现算】设计高 44 经 `UiLayout.FitDialog` 放大 1.25 倍
+        /// 变 55px，而里面真正有内容的只有：标题 12.5pt 粗体（**行高 24px**，缩放后 Label
+        /// 框高 30 但墨迹只有 17px）、图标 20×20（缩放后 25）。用户实拍"标题栏的 height
+        /// 太大了"——55px 的蓝条里，文字只占中间 17px，上下各空 19px。</para>
+        /// <para>做法：<c>高度 = max(标题行高, 图标高) + 上下留白 ×2</c>，再夹到
+        /// [<see cref="TitleBarMinH"/>, <see cref="TitleBarMaxH"/>]。只在数值真的变化时才
+        /// 赋值（否则 Resize → LayoutTitleBar → 改高度 → Resize 无限递归）。</para>
+        ///
+        /// <para>【V2.18.59 为什么按钮要满高】原实现把三按钮固定成 46×34 垂直居中，
+        /// 55px 高的蓝条里上下各空 10px → 用户实拍"右上角按钮的高亮区域都有很大的间隔"
+        /// （悬停时只有中间一小块变亮，上下还是蓝底）。现改为**按钮高度 = 菜单栏高度**、
+        /// 宽度按设计比例 46:34 折算，悬停高亮就是整条，与 Windows 标题栏一致。</para>
+        ///
+        /// <para>【V2.18.59 为什么标题要 MiddleLeft】WinForms `Label` 默认
+        /// `TextAlign = TopLeft`：框被 `Control.Scale` 拉高到 30px 后，文字仍贴在框顶
+        /// （实测墨迹中心比蓝条中心偏上 3.5px，用户实拍"没有上下居中对齐"）。
+        /// 设成 `MiddleLeft` 后文字在框内垂直居中，框再居中于蓝条，两级居中叠加才真的对齐。</para>
         /// </summary>
         private void LayoutTitleBar()
         {
-            if (_titleBar == null) return;
-            const int BW = 46, BH = 34;
-            int w = _titleBar.ClientSize.Width;
-            int h = _titleBar.ClientSize.Height;
-            int top = Math.Max(0, (h - BH) / 2);          // 三按钮垂直居中
-            _btnCloseBar.Bounds = new Rectangle(w - BW, top, BW, BH);
-            _btnMax.Bounds = new Rectangle(w - BW * 2, top, BW, BH);
-            _btnMin.Bounds = new Rectangle(w - BW * 3, top, BW, BH);
+            if (_titleBar == null || _titleBar.IsDisposed) return;
+            // 防重入：下面会改 _titleBar.Height，而它订阅了 Resize → LayoutTitleBar。
+            if (_layingOutTitleBar) return;
+            _layingOutTitleBar = true;
+            try
+            {
+                // ── ① 高度按内容算（标题行高 / 图标高 取大者 + 上下留白）──
+                int titleLineH = _lblTitle != null && !_lblTitle.IsDisposed
+                    ? MeasureTitleLineHeight() : 0;
+                int iconH = _picIcon != null && _picIcon.Visible && !_picIcon.IsDisposed
+                    ? _picIcon.Height : 0;
+                int contentH = Math.Max(titleLineH, iconH);
+                int wantH = Math.Max(TitleBarMinH,
+                             Math.Min(TitleBarMaxH, contentH + TitleBarPadV * 2));
+                if (_titleBar.Height != wantH) _titleBar.Height = wantH;
 
-            int left = _picIcon != null && _picIcon.Visible ? 52 : 16;
-            int textWidth = Math.Max(120, w - left - BW * 3 - 12);
-            _lblTitle.Left = left;
-            _lblTitle.Top = Math.Max(0, (h - _lblTitle.Height) / 2);
-            _lblTitle.Width = textWidth;
-            // 图标与标题同一水平中心（图标是 20×20 设计尺寸，缩放后实际大小由系统按 DPI 处理）
-            if (_picIcon != null && _picIcon.Visible)
-                _picIcon.Top = Math.Max(0, (h - _picIcon.Height) / 2);
+                int w = _titleBar.ClientSize.Width;
+                int h = _titleBar.ClientSize.Height;
+
+                // ── ② 三按钮：满高贴右（宽度按设计比例 46:34 折算，形状不失真）──
+                int bh = h;
+                int bw = Math.Max(30, (int)Math.Round(bh * 46f / 34f));
+                _btnCloseBar.Bounds = new Rectangle(w - bw, 0, bw, bh);
+                _btnMax.Bounds = new Rectangle(w - bw * 2, 0, bw, bh);
+                _btnMin.Bounds = new Rectangle(w - bw * 3, 0, bw, bh);
+
+                // ── ③ 图标 + 标题：都在蓝条内垂直居中 ──
+                // Top 用"四舍五入"而不是整除：(h-内容高) 常是奇数，整除会丢 0.5px，
+                // 叠加到 Label 内部的 0.5px 偏差后实测墨迹偏上 1px（Probe 坐实）。
+                if (_picIcon != null && !_picIcon.IsDisposed && _picIcon.Visible)
+                {
+                    _picIcon.Left = TitleBarPadLeft;
+                    _picIcon.Top = Math.Max(0, (int)Math.Round((h - _picIcon.Height) / 2.0));
+                }
+                if (_lblTitle != null && !_lblTitle.IsDisposed)
+                {
+                    // 标题左缘紧跟图标右缘（间距取图标宽的一半，约等于设计稿的 12px），
+                    // 图标隐藏时退回左侧留白——不再写死 52 这个未缩放的常量。
+                    int left = (_picIcon != null && !_picIcon.IsDisposed && _picIcon.Visible)
+                        ? _picIcon.Right + Math.Max(6, _picIcon.Width / 2)
+                        : TitleBarPadLeft;
+                    int textWidth = Math.Max(120, w - left - bw * 3 - 12);
+                    _lblTitle.Left = left;
+                    _lblTitle.Width = textWidth;
+                    // 文字在 Label 框内垂直居中（默认 TopLeft 会让文字贴框顶，见方法注释）
+                    _lblTitle.TextAlign = ContentAlignment.MiddleLeft;
+                    // Label 框高若比实际行高大得多，会把"两级居中"放大成偏差：
+                    // 框高统一压到行高（只改高度、不改字号），保证墨迹严格落在蓝条中线上。
+                    int wantLabelH = Math.Max(titleLineH, _lblTitle.Font.Height);
+                    if (_lblTitle.Height != wantLabelH) _lblTitle.Height = wantLabelH;
+                    _lblTitle.Top = Math.Max(0, (int)Math.Round((h - _lblTitle.Height) / 2.0));
+                }
+            }
+            finally
+            {
+                _layingOutTitleBar = false;
+            }
+        }
+
+        /// <summary>
+        /// 量标题文本的真实行高（像素）。用 TextRenderer（与 Label 实际绘制同一套
+        /// GDI 度量，NoPadding 去掉默认 3px 内边距），**不要用 Font.Height**：
+        /// 12.5pt 雅黑粗体 Font.Height=22，而实际行高 24，差 2px 会让居中偏上。
+        /// </summary>
+        private int MeasureTitleLineHeight()
+        {
+            try
+            {
+                string text = string.IsNullOrEmpty(_lblTitle.Text) ? "报表" : _lblTitle.Text;
+                Size sz = TextRenderer.MeasureText(text, _lblTitle.Font,
+                    new Size(int.MaxValue, int.MaxValue), TextFormatFlags.NoPadding);
+                return Math.Max(1, sz.Height);
+            }
+            catch
+            {
+                // 极端情况（字体被释放等）退回 Font.Height，不拦布局
+                return Math.Max(1, _lblTitle != null ? _lblTitle.Font.Height : 24);
+            }
         }
 
         /// <summary>
@@ -697,6 +797,9 @@ namespace IrisVision.Views
             _gridStations.Columns[6].HeaderText = I18n.T("时间", "Time");
             // V2.18.40：SN 占位提示按当前语言重设（句柄未创建时由 HandleCreated 事件补设）
             ApplySnCueBanner();
+            // 【V2.18.59】切语言后标题文字变了（"本地数据报表" / "Local Data Report"），
+            // 行高与宽度都要重新量 → 重排一次菜单栏（含高度重算）。
+            LayoutTitleBar();
         }
 
         /// <summary>

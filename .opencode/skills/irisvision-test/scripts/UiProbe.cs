@@ -3135,6 +3135,263 @@ internal static class UiProbe
                 }
             Check("V2.18.58 筛选条控件横向无重叠", !rowOverlap);
 
+            // ── V2.18.59：菜单栏高度收敛 + 三按钮满高 + 标题墨迹垂直居中 ──────────
+            // 用户实拍两处：① "标题栏的 height 太大了"；② "右上角按钮的高亮区域都有
+            // 很大的间隔"（悬停时只有中间一小块变亮、上下仍是蓝底）。
+            // 【根因】设计高 44 经 `UiLayout.FitDialog` 放大 1.25 倍 = 55px，而里面真正有
+            // 内容的只有标题 12.5pt 粗体（**行高 24px**，Label 框虽被 Scale 拉到 30 但
+            // 墨迹只有 17px）与 20×20 图标（缩放后 25）→ 蓝条上下各空 19px；三按钮又
+            // 固定 46×34 垂直居中 → 上下各空 10px 蓝底，悬停高亮就是"中间一小条"。
+            // 【修法】① 高度 = max(标题行高, 图标高) + 上下留白×2，夹在 [34,50]；
+            //         ② 三按钮高度 = 栏高（宽度按 46:34 折算），悬停高亮整条铺满；
+            //         ③ 标题 Label 设 MiddleLeft（默认 TopLeft 会贴框顶 → 墨迹偏上 3.5px）。
+            int barH = titleBar.ClientSize.Height;
+            Check("V2.18.59 菜单栏高度收敛到 34~50px（不再被放大成 55 的旷蓝条）",
+                barH >= 34 && barH <= 50);
+            var btnMinProbe = (Control)btnMin;
+            var btnMaxProbe = (Control)btnMax;
+            var btnCloseProbe = (Control)btnCloseBar;
+            Check("V2.18.59 三按钮满高（高度 = 菜单栏高度，悬停区无上下间隔）",
+                btnMinProbe.Height == barH && btnMaxProbe.Height == barH && btnCloseProbe.Height == barH);
+            Check("V2.18.59 三按钮纵向正好铺满（Top=0 且 Bottom=栏高）",
+                btnMinProbe.Top == 0 && btnMaxProbe.Top == 0 && btnCloseProbe.Top == 0
+                && btnMinProbe.Bottom == barH && btnMaxProbe.Bottom == barH && btnCloseProbe.Bottom == barH);
+            Check("V2.18.59 关闭钮右缘贴窗口右缘、三按钮互不重叠",
+                btnCloseProbe.Right == titleBar.ClientSize.Width
+                && btnMinProbe.Right <= btnMaxProbe.Left && btnMaxProbe.Right <= btnCloseProbe.Left);
+            Check("V2.18.59 标题 Label 文字垂直居中（TextAlign=MiddleLeft，不再贴框顶）",
+                lblTitleProbe != null && lblTitleProbe.TextAlign == ContentAlignment.MiddleLeft);
+            // 墨迹居中：离屏绘制取白色像素包围盒，中心与蓝条中心偏差 ≤2px
+            // （改前实测 -3.5px；只改 TextAlign 不改 Top 舍入时残留 -1px，故一并锁住）
+            if (lblTitleProbe != null && titleBar.Width > 0 && barH > 0)
+            {
+                using (var bmp = new Bitmap(titleBar.Width, barH))
+                {
+                    titleBar.DrawToBitmap(bmp, new Rectangle(0, 0, titleBar.Width, barH));
+                    int inkTop = int.MaxValue, inkBottom = -1;
+                    int x0 = lblTitleProbe.Left;
+                    int x1 = Math.Min(lblTitleProbe.Right, lblTitleProbe.Left + 200);
+                    for (int y = 0; y < barH; y++)
+                        for (int x = x0; x < x1; x++)
+                        {
+                            Color c = bmp.GetPixel(x, y);
+                            if (c.R > 190 && c.G > 210 && c.B > 235)
+                            {
+                                if (y < inkTop) inkTop = y;
+                                if (y > inkBottom) inkBottom = y;
+                            }
+                        }
+                    double inkC = (inkTop + inkBottom) / 2.0;
+                    double barC = (barH - 1) / 2.0;
+                    Check("V2.18.59 标题墨迹垂直居中（与蓝条中心偏差 ≤2px）",
+                        inkBottom > 0 && Math.Abs(inkC - barC) <= 2.0);
+                    Check("V2.18.59 标题上下留白对称（差 ≤3px）",
+                        inkBottom > 0 && Math.Abs(inkTop - ((barH - 1) - inkBottom)) <= 3);
+                }
+            }
+            // 幂等：LayoutTitleBar 会改 Height → 触发 Resize → 再进本方法，
+            // 防重入令牌失效就会无限递归/高度自增。连调 5 次高度必须不变。
+            var layoutTitleBar = t.GetMethod("LayoutTitleBar", BindingFlags.NonPublic | BindingFlags.Instance);
+            int barHBefore = titleBar.Height;
+            for (int i = 0; i < 5; i++) layoutTitleBar.Invoke(frm, null);
+            Eq("V2.18.59 LayoutTitleBar 幂等（连调 5 次高度不变）", barHBefore, titleBar.Height);
+            // 最大化后同样收敛（ToggleMaximize 会重排，不能只在构造期算一次）
+            var toggleMaxProbe = t.GetMethod("ToggleMaximize", BindingFlags.NonPublic | BindingFlags.Instance);
+            toggleMaxProbe.Invoke(frm, null);
+            Application.DoEvents();
+            int barHMax = titleBar.ClientSize.Height;
+            Check("V2.18.59 最大化后菜单栏高度仍 34~50px",
+                barHMax >= 34 && barHMax <= 50);
+            Check("V2.18.59 最大化后三按钮仍满高且贴右",
+                btnMinProbe.Height == barHMax && btnMaxProbe.Height == barHMax
+                && btnCloseProbe.Height == barHMax
+                && btnCloseProbe.Right == titleBar.ClientSize.Width);
+            toggleMaxProbe.Invoke(frm, null);
+            Application.DoEvents();
+
+            // ── V2.18.61/62：日期框 → 「日历 + 时钟表盘」弹层 ──────────────────────
+            // 需求演进：V2.18.60 让点整块也能弹（用 F4，但原生只弹月历、没有时分）→
+            // V2.18.61 自绘弹层（含时分）→ V2.18.62 把两个数字框换成**圆形时钟表盘**
+            // （用户："我要的是时钟，你这个太丑了"）。
+            // 实现 = Utils/DtpClickAnywhere.Attach（子类化吞 WM_LBUTTONDOWN，点击走
+            //        Controls/DateTimePickerPopup.Show，内部用 Controls/ClockDial 画表盘）。
+            // 【为什么探针只锁静态契约、不模拟点击】弹层是**非模态**窗口，合成点击后
+            // 它的 Deactivate/激活时序在无桌面会话下不稳定；真实点击行为已在开发期
+            // 用 PostMessage 探针逐条验证（弹出 / 选时分写回 / 切换收起 / Esc 取消 /
+            // MinDate 夹紧）。这里锁"挂接正确 + 幂等 + 控件未被替换 + 表盘纯函数正确"，
+            // 这几条足以防住"改坏接线"的回归。
+            var dtpFromProbe2 = (DateTimePicker)t.GetField("_dtpFrom", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(frm);
+            var dtpToProbe2 = (DateTimePicker)t.GetField("_dtpTo", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(frm);
+            Check("V2.18.61 开始日期框已挂接「整块可点弹日期+时钟」",
+                dtpFromProbe2 != null && DtpClickAnywhere.IsAttached(dtpFromProbe2));
+            Check("V2.18.61 结束日期框已挂接「整块可点弹日期+时钟」",
+                dtpToProbe2 != null && DtpClickAnywhere.IsAttached(dtpToProbe2));
+            // 幂等：重复 Attach 不得抛、不得重复挂（重复子类化会"弹两次/弹完立刻收"）
+            bool attachIdempotent = true;
+            try
+            {
+                DtpClickAnywhere.Attach(dtpFromProbe2);
+                DtpClickAnywhere.Attach(dtpFromProbe2);
+            }
+            catch { attachIdempotent = false; }
+            Check("V2.18.61 DtpClickAnywhere.Attach 幂等（重复调用不抛）", attachIdempotent);
+            Check("V2.18.61 日期框仍是原生 DateTimePicker（未被换成自绘控件）",
+                dtpFromProbe2.GetType() == typeof(DateTimePicker)
+                && dtpToProbe2.GetType() == typeof(DateTimePicker));
+
+            // 弹层卡片尺寸：常量必须与"各段之和"一致（改布局忘了同步会露出空白/裁切）
+            Check("V2.18.62 弹层卡片尺寸自洽（宽=Pad*2+日历+间距+表盘）",
+                DateTimePickerPopup.CardWidth == 14 * 2 + 210 + 16 + 186);
+            Check("V2.18.62 弹层卡片尺寸自洽（高=各行之和）",
+                DateTimePickerPopup.CardHeight == 14 + 46 + 8 + 186 + 8 + 1 + 8 + 32 + 14);
+
+            // 时钟表盘纯函数：角度换算 + 命中测试（绘制/命中/指针共用同一套，防漂移）
+            // 小时模式：12 个位置均分整圈 → 3 点在 90°、6 点在 180°、9 点在 270°
+            Check("V2.18.62 表盘小时角度：3 点 = 90°",
+                Math.Abs(ClockDial.ValueToAngle(3, ClockDial.DialMode.Hour) - 90f) < 0.01f);
+            Check("V2.18.62 表盘小时角度：6 点 = 180°",
+                Math.Abs(ClockDial.ValueToAngle(6, ClockDial.DialMode.Hour) - 180f) < 0.01f);
+            Check("V2.18.62 表盘小时角度：12/0 点 = 0°（12 与 0 同角度、靠内外环区分）",
+                Math.Abs(ClockDial.ValueToAngle(12, ClockDial.DialMode.Hour) - 0f) < 0.01f
+                && Math.Abs(ClockDial.ValueToAngle(0, ClockDial.DialMode.Hour) - 0f) < 0.01f);
+            Check("V2.18.62 表盘分钟角度：15 分 = 90°",
+                Math.Abs(ClockDial.ValueToAngle(15, ClockDial.DialMode.Minute) - 90f) < 0.01f);
+            // 命中测试：正上方（dx=0, dy=-1）在外环 = 12 时、在内环 = 0 时
+            Check("V2.18.62 命中测试：正上方 + 外环 = 12 时",
+                ClockDial.HitTestValue(0f, -100f, 100f, 50f, ClockDial.DialMode.Hour) == 12);
+            Check("V2.18.62 命中测试：正上方 + 内环 = 0 时",
+                ClockDial.HitTestValue(0f, -20f, 20f, 50f, ClockDial.DialMode.Hour) == 0);
+            Check("V2.18.62 命中测试：正右方 + 外环 = 15 时（3 点位置的外环值）",
+                ClockDial.HitTestValue(100f, 0f, 100f, 50f, ClockDial.DialMode.Hour) == 15);
+            Check("V2.18.62 命中测试：正右方 + 内环 = 3 时（同一角度的内环值）",
+                ClockDial.HitTestValue(20f, 0f, 20f, 50f, ClockDial.DialMode.Hour) == 3);
+            Check("V2.18.62 命中测试：分钟模式正下方 = 30 分",
+                ClockDial.HitTestValue(0f, 100f, 100f, 50f, ClockDial.DialMode.Minute) == 30);
+
+            // ── 表盘交互（反射驱动，不建可见窗口）：点/拖/键盘都能改值 ──
+            // 【为什么用反射而不是合成鼠标】表盘是自绘控件，值变化只依赖
+            // OnMouseDown/Move/Up 里拿到的坐标，反射直接调这三个方法即可完整覆盖
+            // "角度→值"的换算链路，且不依赖桌面焦点/消息队列（离屏探针稳定）。
+            var dialProbe = new ClockDial { Width = 186, Height = 186 };
+            try
+            {
+                var md = typeof(ClockDial).GetMethod("OnMouseDown", BindingFlags.NonPublic | BindingFlags.Instance);
+                var mu = typeof(ClockDial).GetMethod("OnMouseUp", BindingFlags.NonPublic | BindingFlags.Instance);
+                const int cx = 93, cy = 93;
+
+                dialProbe.Mode = ClockDial.DialMode.Hour;
+                md.Invoke(dialProbe, new object[] { new MouseEventArgs(MouseButtons.Left, 1, cx + 78, cy, 0) });
+                mu.Invoke(dialProbe, new object[] { new MouseEventArgs(MouseButtons.Left, 1, cx + 78, cy, 0) });
+                Check("V2.18.62 表盘点击正右方外环 → 15 时", dialProbe.Hour == 15);
+
+                md.Invoke(dialProbe, new object[] { new MouseEventArgs(MouseButtons.Left, 1, cx + 55, cy, 0) });
+                mu.Invoke(dialProbe, new object[] { new MouseEventArgs(MouseButtons.Left, 1, cx + 55, cy, 0) });
+                Check("V2.18.62 表盘点击正右方内环 → 3 时", dialProbe.Hour == 3);
+
+                dialProbe.Mode = ClockDial.DialMode.Minute;
+                md.Invoke(dialProbe, new object[] { new MouseEventArgs(MouseButtons.Left, 1, cx, cy + 78, 0) });
+                mu.Invoke(dialProbe, new object[] { new MouseEventArgs(MouseButtons.Left, 1, cx, cy + 78, 0) });
+                Check("V2.18.62 表盘点击正下方（分钟）→ 30 分", dialProbe.Minute == 30);
+
+                // 键盘：→ 加 1、← 减 1（IsInputKey 已声明方向键为输入键）
+                var kd = typeof(ClockDial).GetMethod("OnKeyDown", BindingFlags.NonPublic | BindingFlags.Instance);
+                dialProbe.Mode = ClockDial.DialMode.Hour;
+                dialProbe.Hour = 10;
+                kd.Invoke(dialProbe, new object[] { new KeyEventArgs(Keys.Right) });
+                bool rightOk = dialProbe.Hour == 11;
+                kd.Invoke(dialProbe, new object[] { new KeyEventArgs(Keys.Left) });
+                Check("V2.18.62 表盘方向键改值（→ 11 时、← 10 时）", rightOk && dialProbe.Hour == 10);
+            }
+            finally
+            {
+                try { dialProbe.Dispose(); } catch { }
+            }
+
+            // ── V2.18.63：弹层内部控件不得互相重叠 ────────────────────────────
+            // 【血泪】底部预览标签原来写死 Width=200（右缘 214），而【此刻】按钮
+            // 左缘是 200 —— 标签的白底把按钮左侧 14px 盖掉，用户实拍"控件显示不全"
+            // （看起来像按钮被裁了一块，实际是另一个控件压在它上面）。
+            // 正确口径：**同一行的控件用"前一个的右缘 + 间距"串联，禁止各写绝对坐标**。
+            // 这里用真实卡片实例做"两两不相交"断言，覆盖所有内部控件。
+            {
+                Form cardProbe = null;
+                try
+                {
+                    DateTimePickerPopup.Show(dtpFromProbe2);
+                    Application.DoEvents();
+                    foreach (Form f in Application.OpenForms)
+                    {
+                        if (f == null || f.IsDisposed || f.FormBorderStyle != FormBorderStyle.None) continue;
+                        foreach (Control c in f.Controls)
+                            if (c.GetType().Name == "ClockDial") { cardProbe = f; break; }
+                        if (cardProbe != null) break;
+                    }
+
+                    Check("V2.18.63 弹层卡片可正常打开（用于内部重叠检查）", cardProbe != null);
+                    if (cardProbe != null)
+                    {
+                        // 底部三个按钮：必须互不相交、且都在卡片内
+                        var bottomBtns = new System.Collections.Generic.List<Button>();
+                        foreach (Control c in cardProbe.Controls)
+                        {
+                            var b = c as Button;
+                            if (b != null) bottomBtns.Add(b);
+                        }
+                        Check("V2.18.63 弹层含【此刻】【取消】【确定】三个按钮", bottomBtns.Count == 3);
+
+                        bool btnOverlap = false;
+                        for (int i = 0; i < bottomBtns.Count; i++)
+                            for (int j = i + 1; j < bottomBtns.Count; j++)
+                                if (bottomBtns[i].Bounds.IntersectsWith(bottomBtns[j].Bounds))
+                                    btnOverlap = true;
+                        Check("V2.18.63 三个按钮互不重叠", !btnOverlap);
+
+                        bool btnSameH = true;
+                        foreach (Button b in bottomBtns)
+                            if (b.Height != DateTimePickerPopup.CardHeight - 14 - 46 - 8 - 186 - 8 - 1 - 8 - 14)
+                                btnSameH = false;
+                        Check("V2.18.63 三个按钮等高（同一底行口径）", btnSameH);
+
+                        // 所有可见控件两两不相交（重叠 = 某个控件被盖住 = "显示不全"）
+                        var all = new System.Collections.Generic.List<Control>();
+                        foreach (Control c in cardProbe.Controls)
+                        {
+                            var lbl = c as Label;
+                            if (lbl != null && string.IsNullOrEmpty(lbl.Text)) continue;   // 空标签不参与
+                            all.Add(c);
+                        }
+                        var overlaps = new System.Collections.Generic.List<string>();
+                        for (int i = 0; i < all.Count; i++)
+                            for (int j = i + 1; j < all.Count; j++)
+                                if (all[i].Bounds.IntersectsWith(all[j].Bounds))
+                                    overlaps.Add((all[i].Text ?? all[i].GetType().Name)
+                                        + " ∩ " + (all[j].Text ?? all[j].GetType().Name));
+                        if (overlaps.Count > 0)
+                            Console.WriteLine("   重叠明细: " + string.Join(" | ", overlaps.ToArray()));
+                        Check("V2.18.63 弹层内部控件两两不重叠（防「控件被盖住」）", overlaps.Count == 0);
+
+                        // 每个控件都必须完整落在卡片客户区内
+                        bool inside = true;
+                        foreach (Control c in all)
+                            if (c.Left < 0 || c.Top < 0
+                                || c.Right > cardProbe.ClientSize.Width
+                                || c.Bottom > cardProbe.ClientSize.Height)
+                                inside = false;
+                        Check("V2.18.63 弹层内所有控件都在卡片范围内（不被裁切）", inside);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine("   弹层重叠检查异常: " + ex.Message);
+                    Check("V2.18.63 弹层内部重叠检查可执行", false);
+                }
+                finally
+                {
+                    try { if (cardProbe != null && !cardProbe.IsDisposed) cardProbe.Close(); } catch { }
+                    Application.DoEvents();
+                }
+            }
+
             bool shellOverlap = filterShells.Any(sh =>
                 sh.Bounds.IntersectsWith(btnQuery.Bounds) || sh.Bounds.IntersectsWith(btnExport.Bounds));
             Check("V2.18.43 壳几何不得盖住查询/导出按钮（双重放大回归）", !shellOverlap);

@@ -691,8 +691,43 @@ ProductModelIndexAddress/ProductModelAddress/ProductModelLen/ModelIndexes`）+ �
   **筛选条是工具条、不是表单**：库的 32px 输入框壳下限是给弹窗用的，这里按"与日期框齐平"
   压到 `max(字高+8, 日期框高+4)`（实测 27px），并同步按新壳高重算内缩量/宽度/右侧按钮位置；
   **只压壳、不动内层 TextBox**，且**只在本窗 `LayoutFilterRow` 里调**（库全局下限对其它窗体照旧生效）。
+  ⑪ **菜单栏高度与三按钮（V2.18.59 红线，改无边框窗自绘标题栏都要读）**：`_titleBar` 高度
+  **不写死**，由 `LayoutTitleBar` 按 `max(标题真实行高, 图标高) + TitleBarPadV×2` 现算并夹在
+  `[34,50]`——设计 44 经 `UiLayout.FitDialog` 放大 1.25 倍会变 55px，而标题墨迹只有 17px、
+  图标 25px，蓝条上下各空 19px（用户实拍"标题栏的 height 太大了"），现算后实测 **39px**。
+  四条实现红线：① **量行高必须 `TextRenderer.MeasureText(..., NoPadding)`**，`Font.Height`
+  是 22 而实际行高 24，差 2px 会让居中算偏；② **本方法会改 `_titleBar.Height`，而
+  `_titleBar.Resize` 又订阅了它** → 必须有 `_layingOutTitleBar` 防重入令牌、且只在数值变化时才赋值，
+  否则 Resize→改高→Resize 自激（幂等锚点：连调 5 次高度不变）；③ **三按钮高度 = 栏高、宽度按
+  46:34 折算**——原来固定 46×34 垂直居中，55px 栏高里上下各空 10px，悬停只有中间一小条变亮
+  （用户实拍"高亮区域都有很大的间隔"），满高后逐像素验证上下各 1px 都是高亮色；
+  ④ **标题 Label 必须 `TextAlign = MiddleLeft` + 框高压到真实行高 + `Top` 用 `Math.Round`**——
+   Label 默认 `TopLeft`，框被 `Control.Scale` 拉高后文字仍贴框顶，实测墨迹中心比蓝条中心偏上 3.5px
+  （用户实拍"没有上下居中对齐"）；整除 `(h-高)/2` 会丢 0.5px，叠加后残留 -1px。
   回归锚点 = UiProbe ⑦ 组 V2.18.58 五条（副标题已删 / 菜单栏单行比例 / 整行垂直居中 ≤2px /
-  壳紧凑档 / 横向无重叠）。
+  壳紧凑档 / 横向无重叠）+ **V2.18.59 十二条**（高度收敛 / 三按钮满高 / Top=0 且 Bottom=栏高 /
+  关闭钮贴右不重叠 / TextAlign=MiddleLeft / **离屏 DrawToBitmap 取墨迹包围盒断言中心偏差 ≤2px** /
+  上下留白对称 / LayoutTitleBar 幂等 / 最大化后高度仍收敛 / 最大化后三按钮仍满高贴右）。
+  ⑫ **DateTimePicker「点整块弹日期+时钟」（V2.18.60 引入，V2.18.62 定稿，改日期框交互先读）**：
+  原生 `DateTimePicker`（DTM 控件）**只有右侧约 17px 的下拉小箭头能展开**，且**原生月历
+  里没有时/分选择**——用户明确要求"要有时钟、能选具体时间"，故最终方案是**自绘弹层**：
+  `Utils/DtpClickAnywhere.Attach(dtp)`（幂等，`ConditionalWeakTable` 记录）+ 
+  `Controls/DateTimePickerPopup`（日历 + 时钟盘卡片）+ `Controls/ClockDial`（圆形表盘）。
+  **五条红线（缺一必现"点了没反应"或"两套面板并存"）**：
+  ① **必须子类化（`NativeWindow`）吞 `WM_LBUTTONDOWN`**——只订阅 `MouseDown` 无法阻止
+  原生在箭头区自己弹月历，会出现"点文字区弹新卡片（有时间）、点箭头弹原生月历（没时间）"
+  两套面板并存；**只拦 DOWN 不拦 UP**（连 UP 一起吞会让控件高亮卡住）。
+  ② **吞消息前先 `Focus()`**：消息被吞后系统不给控件焦点，不手动聚焦会让键盘焦点留在别处。
+  ③ **卡片构造失败必须 `base.WndProc` 放行**：宁可退回原生月历，也不能"点了完全没反应"。
+  ④ **不能走 `KxFrostDialog`/继承 `KxFrostForm`**：那是模态弹窗专用，非模态下拉卡片套
+  整屏毛玻璃会截屏闪屏；本卡片按 `DropdownMenu` 范式做无边框 + Region 圆角 + 投影 + 失焦关闭。
+  ⑤ **表盘必须"只给当前环画数字"**：24 个数字同屏（双环各 12 / 单环 24）实拍都嫌挤
+  （用户："太丑了"）；正解 = 当前环（0~11 内 / 12~23 外）显示数字、另一环只画小圆点，
+  **视野里永远只有 12 个数字**。绘制/命中/指针三处共用 `ValueToAngle`/`HitTestValue`。
+  **离屏探针不要合成真实鼠标**（非模态窗的激活/失焦时序在无桌面会话下不稳定）：只锁
+  "挂接正确 / 幂等 / 仍是原生控件 / 卡片尺寸自洽 / 角度换算与命中测试纯函数"，
+  交互链路用**反射直接调 `OnMouseDown/Move/Up`** 验证（已覆盖点击取 15 时 vs 3 时）。
+  回归锚点 = UiProbe ⑦ 组 V2.18.61/62 共 17 条。
 - **相机 FTP 双文件归档 + 点位程序号（V1.12.18；V1.12.24 起取图改"扫目录取最新"，V2.14.37 起"事件路径优先"）**：现场方案是"一台相机=一个 FTP 目录、所有点位图混放"——FTP 目录只当**中转暂存区**：基恩士每次拍照生成 jpeg+iv4p 两个文件（**文件名不保证恒为 `0000`（现场实测有 `0084` 等任意编号），上位机不写死文件名**），上位机等图 = `WaitForFtpImage`：**V2.13.6 起事件信号加速 + 轮询兜底双保险**：
    MainForm.BuildServices 为每台相机 `ImageStore.AddMonitor` 启动 FileSystemWatcher，相机一推图触发
    `FtpFileArrived` → **① 记住"事件实际到达的文件路径"（`_ftpArrivedPath[相机下标]`，V2.14.37）
@@ -820,13 +855,16 @@ OK/NG 才回退标准格式逐位判定。改动相机读应答/判定逻辑必�
 | `IrisVision/Services/S7RelayService.cs` | **S7-300 / MES 协议中转（V2.18.0，V2.18.7 改按位写，V2.18.11 加新件清零）**：把本件 SN / 判定(OK=1,NG=2) / 心跳写进 S7 的 DB1（**已实测：D4200 = DBB4200 字节偏移；4 个布尔共享 DBB4200 的 bit0~bit3，按位写**），客户 MES 只读 DB1。采集与写入解耦（业务只更缓存、后台 200ms 写）、指数退避重连、条码截断 18 位、Read_ready 三拍握手、**新件开始时在安全窗口清零 DB1 旧结论（`clearOnNewPiece`，写本件 SN + Result=0、不置 READY）**。**改动先读下方"S7-300 / MES 协议中转"十三条红线** |
 | `IrisVision/Views/S7RelayConfigForm.cs` | S7 中转配置弹窗（V2.18.0；V2.18.7 改布尔区；V2.18.11 加新件清零）：编辑 `s7Relay` 段全部参数（IP/CPU/Rack/Slot/DB/超时/两周期/**布尔字节偏移 + 4 个位号**/条码偏移/判定偏移/条码长度/**新件清零开关**）；**位号唯一性硬校验**（重复会互相覆盖，禁止保存）；编辑副本深拷贝、取消不影响原配置 |
 | `IrisVision/Services/ReportService.cs` | **本地数据报表（V2.18.2）**：SQLite 两级表 `piece_report`（SN/型号/时间/上相机/下相机/总结果/点位数/OK/NG/耗时）+ `station_report`（相机/点位/程序号/结果/耗时/归档图片路径）；复用 `KxSqliteStore` 唯一写线程（业务只入队）、过期清理定时器、`QueryPieces/QueryStations` 查询。**改动先读下方"本地数据报表"八条红线** |
-| `IrisVision/Views/ReportForm.cs` | 本地数据报表窗口（V2.18.2 引入，V2.18.3 改版：无边框 + 自定义蓝色菜单栏〔图标/标题/副标题 + 右上角最小化/最大化/关闭，可拖动、双击最大化，最大化用 Bounds=屏幕工作区不盖任务栏〕；【导出 Excel】生成 .xlsx 两张表；主界面【设置】→【数据报表…】）：时间+SN 查件级、选中件看点位明细、双击明细打开归档图；查询/导出后台线程，`AppTheme`/`I18n` 双语 |
+| `IrisVision/Views/ReportForm.cs` | 本地数据报表窗口（V2.18.2 引入，V2.18.3 改版：无边框 + 自定义蓝色菜单栏〔图标/标题 + 右上角最小化/最大化/关闭，可拖动、双击最大化，最大化用 Bounds=屏幕工作区不盖任务栏〕；**V2.18.58 删副标题、V2.18.59 菜单栏高度按内容现算〔39px〕+ 三按钮满高 + 标题 `TextAlign=MiddleLeft` 真居中**；【导出 Excel】生成 .xlsx 两张表；主界面【设置】→【数据报表…】）：时间+SN 查件级、选中件看点位明细、双击明细打开归档图；查询/导出后台线程，`AppTheme`/`I18n` 双语 |
 | `IrisVision/Utils/SimpleXlsxWriter.cs` | **零依赖 XLSX 生成器（V2.18.3）**：`System.IO.Compression.ZipArchive` + 手写最小 OOXML（不引 NPOI/ClosedXML），支持多工作表、表头加粗灰底、冻结首行、自定义/自动列宽、inlineStr 文本 + 数字单元格、XML 转义与非法控制字符过滤、表名清洗/重名加序号；报表窗口导出 Excel 用 |
 | `IrisVision/Models/AppConfig.cs` | 全部可配置项模型（相机/PLC/显示/图像/扫码/安全/S7 中转/本地报表）。**V2.18.22 起不再有 `sn`（SN 去向）配置段**——SN 只走 S7-300 中转。**V2.18.32 起 `ModelWindowPointMap.ExtraWindows` + `ResolveLayout(..., extraWindows)` 决定窗口总数（= max(旧口径, 点位数+额外窗口)，尾部不满整行不建窗）；`DisplayConfig.ExtraWindowsFor` 是四层共用的查询入口** |
 | `IrisVision/Utils/ConfigStore.cs` | appconfig.json 读写（小驼峰序列化） |
 | `IrisVision/Utils/I18n.cs` | 界面国际化（V2.15.0）：`I18n.T("中文","English")` 双参内联翻译，`I18n.Language`（zh-CN/en-US，默认中文，setter 触发 LanguageChanged 由 MainForm 热刷新）；日志保持中文，OK/NG/PLC/IP/SN 专有名词不翻译。新增界面文本一律用 `I18n.T` 双语。**切换入口在主界面标题栏【设置 ▾】下拉菜单（V2.17.0 起收进菜单，V2.18.16 随按钮更名；V2.18.19 起菜单前部按权限插入系统配置/软件调试两项，语言项位置不再固定为第一；此前 V2.15.1 为独立 `btnToggleLanguage`，点击即切即存）** |
 | `IrisVision/Utils/AppTheme.cs` | 界面深浅色主题（V2.16.2，与 I18n 对等）：`AppTheme.Theme`（Light/Dark，默认浅色，setter 触发 ThemeChanged 由 MainForm.ApplyTheme 热刷新）+ `ApplyTo/ApplyOne` 递归上色 + `ApplyGridTheme` 表格适配 + `IsSemanticColor` 语义色保留（OK绿/NG红/PLC黄/主按钮蓝/白字命中保留，新增语义色先加进它）。**切换入口在【设置 ▾】下拉菜单（V2.17.0 起收进菜单，V2.18.16 随按钮更名；V2.18.19 起位置不再固定为第二——前部按权限插入系统配置/软件调试；此前为独立 `btnToggleTheme`，点击即切即存）**；新窗体构造末尾调 `ApplyTheme()`（模态打开瞬间上色，无需订阅事件）；老式 csproj 新文件须显式注册 Compile Include，否则 CS0103 |
 | `IrisVision/Utils/UiLayout.cs` | **屏幕适配唯一入口（V2.18.42；V2.18.44 加 WindowedBounds，所有窗体强制）**：`WorkingArea`（Owner 屏→自身屏→主屏）、`ScaleFor`（纯函数，宽高取较小者，0.80~1.25）、`FitDialog`（弹窗等比缩放+居中+夹紧，缩放前清空 MinimumSize/MaximumSize）、`WindowedBounds`（**主窗体还原尺寸纯函数**：设计客户区+非客户区、**只缩不放**、居中、工作区 92%、非法入参兜底）、`FillWorkingArea`（**无边框**窗体铺满鼠标所在屏工作区；**有边框主窗体改用 WindowState.Maximized**，见 MainForm.OnShown）、`ClampToScreen`（超小屏兜底压进工作区）。**红线：所有弹窗必须在 `UiRound.MakeFormRound` 之后调用**（先补 32px 自绘标题栏再算设计基准）；禁止订阅 Resize 反复 Scale。全局规范见 `~/.config/opencode/AGENTS.md` 的"WinForms 屏幕适配规范" |
+| `IrisVision/Utils/DtpClickAnywhere.cs` | **DateTimePicker「点整块弹日期+时钟」（V2.18.60 引入，V2.18.62 定稿）**：原生 DTM 只有右侧 ~17px 小箭头能展开、且**原生月历没有时/分选择**；本类用 `NativeWindow` **子类化吞掉 `WM_LBUTTONDOWN`**，点任意位置都弹 `Controls/DateTimePickerPopup` 卡片。`Attach(dtp)`（幂等，`ConditionalWeakTable`）+ `IsAttached(dtp)`（探针断言）。**五条红线**：① 必须子类化（只订阅 MouseDown 会让箭头仍弹原生月历 → 两套面板并存）；**只拦 DOWN 不拦 UP**（连 UP 吞会让高亮卡住）；② 吞消息前先 `Focus()`；③ 卡片构造失败必须 `base.WndProc` 放行（宁可退回原生月历，不能"点了没反应"）；④ 不走 `KxFrostDialog`（模态专用，非模态下拉套整屏毛玻璃会闪屏）；⑤ 表盘只给当前环画数字（24 个数字同屏太挤）。回归锚点 = UiProbe ⑦ 组 V2.18.61/62 共 17 条 |
+| `IrisVision/Controls/DateTimePickerPopup.cs` | **日期 + 时钟一体弹层（V2.18.61 引入，V2.18.62 改时钟盘）**：非模态圆角卡片（对齐 `DropdownMenu` 范式：无边框 + Region 圆角 + 1px 描边 + `CS_DROPSHADOW` 投影 + 失焦关闭）。布局 = 左日历（7×30 日格 + 月份导航）+ 右时钟盘 186×186，顶部大号 `14 : 30`（点数字或下方"时/分"小标签切换编辑维度），底部预览 +【此刻】【取消】【确定】。卡片 440×317（`CardWidth`/`CardHeight` 常量，改布局必须同步算式）。**底行必须"前一个右缘 + 间距"串联，禁止各写绝对坐标**（V2.18.63 血泪：预览标签写死 `W=200`、右缘 214 压住【此刻】左缘 200，白底盖掉按钮左侧 14px，用户实拍"控件显示不全"）。**写回前必须夹到 `dtp.MinDate/MaxDate`**（越界抛异常）；**关闭要 `_closing` 防重入**（`Deactivate` 里关窗会再触发 `Deactivate`）。`OnDialChanged` **两个维度都要同步**（不能按 `_editingHour` 只同步一个，否则"直接改分钟"会被丢掉） |
+| `IrisVision/Controls/ClockDial.cs` | **圆形时钟表盘（V2.18.62）**：小时模式**内外双环**（外 12~23 / 内 0~11）、分钟模式单环 60 刻度。**核心口径 = 只给"当前环"画数字、另一环只画小圆点** → 视野里永远 12 个数字（24 个同屏实拍嫌挤，两轮返工的结论）。视觉 = 径向渐变盘底 + 品牌蓝已选弧 + 指针 + 尖端圆泡（白字）+ 中心转轴；深浅主题两套配色。交互 = 拖动跟手 / 单击跳值 / ←→↑↓ ±1；值变指针平滑转（角度差先归一到 [-180,180]，否则 350°→10° 会反绕一圈）。**纯函数 `ValueToAngle`/`HitTestValue` 供探针直测**，绘制/命中/指针三处共用，杜绝"指针指的和选中的不一致"；**拖动时必须 `_animTimer.Stop()`**（否则动画抢角度、指针追不上手） |
 | `IrisVision/Utils/SecurityUtil.cs` | SHA-256 哈希 + DPAPI 加解密底层工具（账号体系上层已收口到 `UserStore`/`LoginStore`；本类保留给旧配置播种与兼容调用） |
 | `IrisVision/Utils/UserStore.cs` | **用户账号体系（V2.18.16）**：`UserRoles`（dev/user/operator 三常量 + `Normalize`）、`UserAccount`、`UserStore`（账号表 `Config\Users.ini`：`Load/Save/Verify`（返回 1/2/3）/`SetPassword`/`AddUser`/`DeleteUser`/首次从 `SecurityConfig` 播种）、`LoginStore`（按账号 DPAPI 记住密码 + 上次账号/历史）、`SessionPolicy.IsExpired`（会话时效纯函数）、`IniLite`。**路径版 `*In` 仅供回归探针临时目录直测**，生产代码只用无参版。界面禁止自行比对哈希，一律走 `UserStore.Verify` |
 | `IrisVision/Views/UserManagerForm.cs` | 用户管理窗体（V2.18.16）：账号表格 + 新增/重置/删除；内置 admin/dev/Operator 与当前账号禁删，自定义账号一律 user 角色；入口=主界面【登录】菜单（仅开发者）或开发者模式账号区双击；`UiRound.MakeFormRound` |

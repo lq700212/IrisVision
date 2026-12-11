@@ -265,6 +265,12 @@
     <Compile Include="Controls\CircleAddButton.cs">
       <SubType>Component</SubType>
     </Compile>
+    <!-- V2.18.61：日期 + 时钟 一体选择弹层（原生 F4 只弹月历、选不了时分） -->
+    <Compile Include="Controls\DateTimePickerPopup.cs" />
+    <!-- V2.18.62：圆形时钟表盘（拖动指针选时/分，替代两个数字框） -->
+    <Compile Include="Controls\ClockDial.cs" />
+    <!-- V2.18.61：把 DateTimePicker 的点击接到上面的卡片（子类化吞 WM_LBUTTONDOWN） -->
+    <Compile Include="Utils\DtpClickAnywhere.cs" />
     <Compile Include="Models\AppConfig.cs" />
     <Compile Include="Models\WindowData.cs" />
     <Compile Include="Services\PlcService.cs" />
