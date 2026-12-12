@@ -136,6 +136,8 @@ internal static class TestRunner
         TestMenuPermission();       // ㉘ V2.18.19 设置菜单权限（系统配置 ≥ admin / 软件调试仅开发者）
         TestUiLayout();             // ㉙ V2.18.42 屏幕适配纯函数（ScaleFor 宽高取小/上下限/非法入参）
         TestIconGlyphPaths();       // ㉚ V2.18.64 图标路径几何（自绘标题栏图标按钮，纯函数）
+        TestInputDropArrow();       // ㉛ V2.18.68 历史账号下拉箭头几何（登录框，纯函数）
+        TestDialogWindowPolicy();   // ㉜ V2.18.70 弹窗窗口策略（两栈共享：不进任务栏/owner/覆盖矩形/离场）
         TestI18n();               // ⑧ 放最后（改全局语言状态）
     }
 
@@ -2568,6 +2570,10 @@ internal static class TestRunner
         Eq("上Z121-A点位7→P019", 19, defs[0].ProgramsFor("Z121-A").Find(x => x.StationNo == 7).ProgramNo);
         Eq("上Z121-B点位7→P030", 30, defs[0].ProgramsFor("Z121-B").Find(x => x.StationNo == 7).ProgramNo);
         Eq("上Z121-C点位7→P031", 31, defs[0].ProgramsFor("Z121-C").Find(x => x.StationNo == 7).ProgramNo);
+        // V2.18.70 客户 2026-12-12 定稿：Z121-B 点位 18 → P024（旧预置 P027 写错）；A/C 不变
+        Eq("上Z121-B点位18→P024", 24, defs[0].ProgramsFor("Z121-B").Find(x => x.StationNo == 18).ProgramNo);
+        Eq("上Z121-A点位18→P027", 27, defs[0].ProgramsFor("Z121-A").Find(x => x.StationNo == 18).ProgramNo);
+        Eq("上Z121-C点位18→P027", 27, defs[0].ProgramsFor("Z121-C").Find(x => x.StationNo == 18).ProgramNo);
 
         // —— V2.18.48 旧型号迁移：Z121 → Z121-A/B/C、U171 → U171-A（模拟现场旧 appconfig.json）——
         // 旧配置特征：相机表只有 U171/Z121 两张（U171 点位5 仍为旧程序号 P002）；
@@ -2666,6 +2672,33 @@ internal static class TestRunner
         InvokePrivateStatic(tStore, "ApplyDefaults", legacy);
         Eq("迁移幂等：相机表数不变", legacyCamTables, legacy.Cameras.Sum(c => c.ModelStationPrograms.Count));
         Eq("迁移幂等：映射表数不变", legacyMaps, legacy.Display.WindowPointMaps.Count);
+
+        // —— V2.18.70：Z121-B 点位 18 存量配置定向修正（旧默认 27 → 24；现场自定义不动；幂等）——
+        // 现场旧 appconfig.json 里的 Z121-B 表是 V2.18.48 按旧默认复制的（18→27），
+        // 光改 DefaultCameras() 不会动它 → 由 FixZ121BStation18 在 ApplyDefaults 里就地修正。
+        var fixB = new AppConfig { Cameras = CameraConfig.DefaultCameras() };
+        fixB.Cameras[0].ModelStationPrograms.Find(x => x.ModelName == "Z121-B")
+            .Programs.Find(x => x.StationNo == 18).ProgramNo = 27;      // 模拟现场旧值
+        var fixBKeep = new AppConfig { Cameras = CameraConfig.DefaultCameras() };
+        fixBKeep.Cameras[0].ModelStationPrograms.Find(x => x.ModelName == "Z121-B")
+            .Programs.Find(x => x.StationNo == 18).ProgramNo = 31;      // 模拟现场自定义程序
+        InvokePrivateStatic(tStore, "ApplyDefaults", fixB);
+        InvokePrivateStatic(tStore, "ApplyDefaults", fixBKeep);
+        Eq("V2.18.70 旧值27→24", 24,
+            fixB.Cameras[0].ModelStationPrograms.Find(x => x.ModelName == "Z121-B")
+                .Programs.Find(x => x.StationNo == 18).ProgramNo);
+        Eq("V2.18.70 现场自定义31不被覆盖", 31,
+            fixBKeep.Cameras[0].ModelStationPrograms.Find(x => x.ModelName == "Z121-B")
+                .Programs.Find(x => x.StationNo == 18).ProgramNo);
+        Eq("V2.18.70 A/C 点位18 仍为27", "27/27",
+            fixB.Cameras[0].ModelStationPrograms.Find(x => x.ModelName == "Z121-A")
+                .Programs.Find(x => x.StationNo == 18).ProgramNo + "/"
+            + fixB.Cameras[0].ModelStationPrograms.Find(x => x.ModelName == "Z121-C")
+                .Programs.Find(x => x.StationNo == 18).ProgramNo);
+        InvokePrivateStatic(tStore, "ApplyDefaults", fixB);
+        Eq("V2.18.70 修正幂等（二次仍24）", 24,
+            fixB.Cameras[0].ModelStationPrograms.Find(x => x.ModelName == "Z121-B")
+                .Programs.Find(x => x.StationNo == 18).ProgramNo);
 
         // —— EnsureCameraIdentity 三遍补号（反射，纯内存）——
         Func<List<CameraConfig>, List<CameraConfig>> ident = list =>
@@ -4433,5 +4466,156 @@ internal static class TestRunner
             coreBtn.MotionDurationMs = 1;
             Eq("动效时长下限夹到 80ms", KxIconButtonCore.MinMotionDurationMs, coreBtn.MotionDurationMs);
         }
+    }
+
+    // ─────────────────── ㉜ 弹窗窗口策略（V2.18.70，两栈共享）───────────────────
+    /// <summary>
+    /// 弹窗窗口策略 <see cref="KxDialogWindowPolicy"/> 的纯函数与常量（库 V1.10.4 / 本工程 V2.18.70 接入）。
+    /// <para>【为什么单列一组】用户实诉两个现场问题：① 弹窗也在任务栏占一个图标；
+    /// ② 从其它应用切回本软件时，弹窗不回到前台。这两条都不能靠探针真跑 ShowDialog 验证
+    /// （模态会阻塞），所以把口径抽成零 UI 依赖的共享纯函数在这里直测：任务栏开关、
+    /// owner/弹窗/屏幕三者算出的覆盖矩形、最小化离场哨兵。</para>
+    /// <para>WinForms（KxFrostDialog）与 WPF（ChromeDialogWindow）链接同一份源文件，
+    /// 这里断言的口径就是两栈共同遵守的口径（改口径必须同时过这一组）。</para>
+    /// </summary>
+    private static void TestDialogWindowPolicy()
+    {
+        Group("㉜ 弹窗窗口策略 KxDialogWindowPolicy（V2.18.70 不进任务栏/owner 关联/覆盖矩形/离场哨兵）");
+
+        // ① 常量口径：任务栏只该有主窗一个图标；最小化"移出屏幕"而不是 Hide
+        Check("弹窗默认不进任务栏（任务栏只留主窗一个图标）",
+            !KxDialogWindowPolicy.DialogShowsInTaskbar);
+        Eq("离场哨兵=-32000（最小化移出屏幕，绝不 Hide——owner 隐藏会带走弹窗）",
+            -32000, KxDialogWindowPolicy.OffscreenOffset);
+
+        // ② KxRect 基础运算（共享层自带结构：WPF 目标不引 System.Drawing、WinForms 不用 double）
+        var rect = new KxRect(10, 20, 100, 50);
+        Eq("KxRect 右缘/下缘", "110/70", rect.Right + "/" + rect.Bottom);
+        Check("KxRect 正尺寸非空", !rect.IsEmpty);
+        Check("KxRect 零宽视为空", new KxRect(0, 0, 0, 50).IsEmpty);
+        Check("KxRect 负高视为空", new KxRect(0, 0, 50, -1).IsEmpty);
+        Eq("KxRect.Union 有空格→直接返回另一矩形（不把原点算进去）",
+            rect, KxRect.Union(rect, KxRect.Empty));
+        Eq("KxRect.Union 左空→返回另一矩形", rect, KxRect.Union(KxRect.Empty, rect));
+        Eq("KxRect.Union 并集包住两者", new KxRect(10, 20, 200, 105),
+            KxRect.Union(rect, new KxRect(150, 100, 60, 25)));
+        Eq("KxRect.Intersect 不重叠→Empty", KxRect.Empty,
+            KxRect.Intersect(new KxRect(0, 0, 10, 10), new KxRect(50, 50, 10, 10)));
+        Eq("KxRect.Intersect 相邻边不算重叠→Empty", KxRect.Empty,
+            KxRect.Intersect(new KxRect(0, 0, 10, 10), new KxRect(10, 0, 10, 10)));
+        Eq("KxRect.CenteredIn 居中", new KxRect(120, 140, 100, 50),
+            KxRect.CenteredIn(new KxRect(20, 40, 300, 250), 100, 50));
+
+        // ③ 弹窗最终位置推算（四档定位语义 + 边界）
+        var scr = new KxRect(0, 0, 1920, 1080);
+        var own = new KxRect(300, 200, 900, 600);
+        Eq("Manual 直接用调用方坐标", new KxRect(500, 400, 420, 300),
+            KxDialogWindowPolicy.ResolveDialogBounds(
+                420, 300, 500, 400, KxDialogStartPosition.Manual, own, scr));
+        Eq("CenterScreen 屏幕居中", new KxRect(750, 390, 420, 300),
+            KxDialogWindowPolicy.ResolveDialogBounds(
+                420, 300, 0, 0, KxDialogStartPosition.CenterScreen, own, scr));
+        Eq("CenterOwner owner 居中", new KxRect(540, 350, 420, 300),
+            KxDialogWindowPolicy.ResolveDialogBounds(
+                420, 300, 0, 0, KxDialogStartPosition.CenterOwner, own, scr));
+        Eq("Default（未指定）同 owner 居中", new KxRect(540, 350, 420, 300),
+            KxDialogWindowPolicy.ResolveDialogBounds(
+                420, 300, 0, 0, KxDialogStartPosition.Default, own, scr));
+        Eq("CenterOwner 无 owner→退回屏幕居中", new KxRect(750, 390, 420, 300),
+            KxDialogWindowPolicy.ResolveDialogBounds(
+                420, 300, 0, 0, KxDialogStartPosition.CenterOwner, KxRect.Empty, scr));
+        Eq("尺寸 ≤0 按 1 处理（绝不返回负宽高）", new KxRect(959, 539, 1, 1),
+            KxDialogWindowPolicy.ResolveDialogBounds(
+                0, -5, 0, 0, KxDialogStartPosition.CenterScreen, own, scr));
+
+        // ④ 覆盖矩形：owner ∪ 弹窗 → 夹进屏幕（遮罩只糊应用区域，不遮任务栏/截图工具）
+        var smallDlg = KxDialogWindowPolicy.ResolveDialogBounds(
+            420, 300, 0, 0, KxDialogStartPosition.CenterOwner, own, scr);
+        Eq("覆盖矩形=owner 矩形（弹窗完全在 owner 内）", own,
+            KxDialogWindowPolicy.ResolveCoverBounds(own, smallDlg, scr));
+        var bigDlg = KxDialogWindowPolicy.ResolveDialogBounds(
+            1400, 900, 0, 0, KxDialogStartPosition.CenterOwner, own, scr);
+        Eq("覆盖矩形=并集（弹窗超出 owner 时内容不被裁）", new KxRect(50, 50, 1400, 900),
+            KxDialogWindowPolicy.ResolveCoverBounds(own, bigDlg, scr));
+        Eq("owner 为空→Empty（调用方退回全屏旧行为）", KxRect.Empty,
+            KxDialogWindowPolicy.ResolveCoverBounds(KxRect.Empty, smallDlg, scr));
+        Eq("屏幕为空→Empty", KxRect.Empty,
+            KxDialogWindowPolicy.ResolveCoverBounds(own, smallDlg, KxRect.Empty));
+        Eq("完全在屏幕外→Empty（不返回负尺寸）", KxRect.Empty,
+            KxDialogWindowPolicy.ResolveCoverBounds(
+                new KxRect(3000, 2000, 100, 100), new KxRect(3000, 2000, 200, 150), scr));
+        Eq("部分越界→夹进屏幕", new KxRect(1800, 1000, 120, 80),
+            KxDialogWindowPolicy.ResolveCoverBounds(
+                new KxRect(1800, 1000, 100, 60), new KxRect(1800, 1000, 120, 80), scr));
+
+        // ⑤ 遮罩当前矩形：最小化移出屏幕、恢复回覆盖区域（尺寸保持不变，恢复时直接移回）
+        var overlayRect = new KxRect(120, 140, 640, 420);
+        Eq("未最小化→覆盖矩形原样", overlayRect,
+            KxDialogWindowPolicy.ResolveOverlayBounds(overlayRect, false));
+        Eq("最小化→移到屏幕外且尺寸不变",
+            new KxRect(-32000, -32000, 640, 420),
+            KxDialogWindowPolicy.ResolveOverlayBounds(overlayRect, true));
+    }
+
+    // ───────────────────────── ㉛ 历史账号下拉箭头几何（V2.18.68）─────────────────────────
+    /// <summary>
+    /// 登录框"历史账号下拉箭头"的纯几何（V2.18.68）。
+    /// <para>箭头必须落在"文本框右缘之外、用户名壳右端圆角之内"，垂直居中；
+    /// 0.80~1.25 倍缩放下都成立、极端尺寸不抛。抽成纯函数后不用开窗体即可断言——
+    /// 尤其"无登录历史时箭头隐藏"的机器上探针拿不到运行时几何，这里是唯一稳定锚点。</para>
+    /// </summary>
+    private static void TestInputDropArrow()
+    {
+        Group("㉛ 历史账号下拉箭头几何（V2.18.68 登录框用户名下拉）");
+
+        // ① 设计态（100% 缩放）：壳 (112,22,240,34)、内层文本框内缩后 (131,30,202,18)
+        //    —— 与 LoginForm.Designer.cs 的 txtUser 几何、KxPillInputConverter 的
+        //    19px 水平内缩口径一致（改设计器尺寸必须同步这里）。
+        var shell = new Rectangle(112, 22, 240, 34);
+        var tb = new Rectangle(131, 30, 202, 18);
+        var b = InputDropdownArrow.ComputeBounds(shell, tb);
+        Check("设计态箭头非空", b.Width > 0 && b.Height > 0);
+        Check("设计态箭头左缘不压文本框（≥ 文本框右缘 333）", b.Left >= tb.Right);
+        Check("设计态箭头右缘在壳内（≤ 壳右缘-2 = 350）", b.Right <= shell.Right - 2);
+        Check("设计态箭头垂直居中（与壳中心差 ≤1px）",
+            Math.Abs((b.Top + b.Height / 2) - (shell.Top + shell.Height / 2)) <= 1);
+        Check("设计态箭头尺寸匹配壳高（12~20px）",
+            b.Width >= 12 && b.Width <= 20 && b.Height >= 12 && b.Height <= 20);
+        Eq("设计态箭头为正方形（绘制按内切尺寸取三角，不歪）", b.Width, b.Height);
+
+        // ② 1.25 倍缩放（大屏 FitDialog 上限）：壳 240×34 → 300×43、文本框随内缩放大。
+        var shell125 = new Rectangle(140, 28, 300, 43);
+        var tb125 = new Rectangle(164, 38, 252, 22);
+        var b125 = InputDropdownArrow.ComputeBounds(shell125, tb125);
+        Check("1.25 倍：仍在文本框右侧且不越壳",
+            b125.Left >= tb125.Right && b125.Right <= shell125.Right - 2);
+        Check("1.25 倍：尺寸随壳增高（16~20px）", b125.Width >= 16 && b125.Width <= 20);
+
+        // ③ 0.80 倍缩放（小屏 FitDialog 下限）：壳 192×27、箭头仍有可点面积。
+        var shell080 = new Rectangle(90, 18, 192, 27);
+        var tb080 = new Rectangle(105, 24, 162, 14);
+        var b080 = InputDropdownArrow.ComputeBounds(shell080, tb080);
+        Check("0.80 倍：仍在文本框右侧且不越壳",
+            b080.Left >= tb080.Right && b080.Right <= shell080.Right - 2);
+        Check("0.80 倍：尺寸不小于 12px（保持可点击）", b080.Width >= 12 && b080.Height >= 12);
+
+        // ④ 防御：空矩形返回 Empty、不抛；壳窄到放不下箭头时也返回 Empty，
+        //    绝不画到壳外/相邻控件上。注意"壳比文本框还窄"属于脏数据（文本框通常在内缩后
+        //    比壳窄 38px），此时按"宁压文本框右侧空白也不吞入口"的口径仍返回非空。
+        Eq("空矩形返回 Empty、不抛",
+            Rectangle.Empty, InputDropdownArrow.ComputeBounds(Rectangle.Empty, Rectangle.Empty));
+        var tooNarrow = InputDropdownArrow.ComputeBounds(
+            new Rectangle(100, 20, 20, 20), new Rectangle(100, 20, 40, 20));
+        Check("异常布局（文本框比壳宽）仍给出可点箭头、且不越壳",
+            tooNarrow.Width >= 12 && tooNarrow.Right <= 100 + 20 - 1);
+        var ultraNarrow = InputDropdownArrow.ComputeBounds(
+            new Rectangle(100, 20, 5, 20), Rectangle.Empty);
+        Check("壳窄到放不下箭头时返回 Empty（不画到壳外）", ultraNarrow == Rectangle.Empty);
+
+        // ⑤ 文本控件兜底：壳未取到（套壳失败）时传文本框矩形——箭头退到文本框内部右端
+        //    （文字左对齐、右端通常无字），保证入口不消失、也不越出控件。
+        var fallback = InputDropdownArrow.ComputeBounds(tb, tb);
+        Check("壳缺失回退文本框矩形：非空、仍在控件内、尺寸可点",
+            fallback.Width >= 12 && fallback.Right <= tb.Right - 1 && fallback.Left >= tb.Left);
     }
 }

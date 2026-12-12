@@ -184,7 +184,14 @@ namespace IrisVision.Controls
         /// </summary>
         /// <param name="host">触发菜单的按钮（取字体、宽度与弹出锚点）</param>
         /// <param name="items">菜单项（顺序=显示顺序；可含分隔线）</param>
-        public static void Show(Control host, IList<DropdownMenuItem> items)
+        /// <param name="topMost">
+        /// 是否让菜单窗置顶（默认 false）。<para>宿主显式传 true 的场景 = 宿主本身是
+        /// <c>KxFrostDialog</c> 打开的模态弹窗（登录框）：它的 owner 是覆盖本应用区域的
+        /// 毛玻璃遮罩窗，普通 owned 菜单可能被遮罩/弹窗压住——表现为"点箭头没反应"。</para>
+        /// <para>菜单失焦即自动关闭，置顶不会妨碍用户切到其它应用；普通窗口（主界面
+        /// 标题栏）保持 false，避免菜单盖住其它置顶程序。</para>
+        /// </param>
+        public static void Show(Control host, IList<DropdownMenuItem> items, bool topMost = false)
         {
             if (host == null || items == null) return;
 
@@ -354,6 +361,10 @@ namespace IrisVision.Controls
             form.Location = topLeft;
 
             // owner 传主窗体：主窗体最小化时菜单跟着藏、任务栏不单独出现一项。
+            // 【TopMost 必须显式设置】登录框由 KxFrostDialog 套毛玻璃遮罩打开，它的
+            // owner 是遮罩窗；owned 菜单可能被遮罩/弹窗压住（用户看到"点箭头没反应"）。
+            // V2.18.69 起遮罩不再置顶，但菜单置顶仍是最稳做法：失焦即关，不影响切应用。
+            if (topMost) form.TopMost = true;
             Form owner = host.FindForm();
             if (owner != null && !owner.IsDisposed) form.Show(owner);
             else form.Show();

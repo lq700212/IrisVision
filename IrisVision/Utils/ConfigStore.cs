@@ -82,6 +82,10 @@ namespace IrisVision.Utils
             // V2.18.48：旧型号 "U171" 更名为 "U171-A"（客户侧现在只有 U171-A 这一款），
             // 同上必须在 ProductModels 兜底与 EnsureModelIndexes 之前执行。
             MigrateU171Rename(cfg);
+            // V2.18.70：Z121-B 上相机"点位 18"程序号修正（P027 → P024，客户 2026-12-12 定稿）。
+            // 必须在两个型号迁移之后执行：MigrateZ121Split 会用**新**默认表补 Z121-B（已是 24），
+            // 本步只负责把"早已拆好、表里仍带旧值 27"的现场配置就地改掉（只改旧默认值，见方法注释）。
+            FixZ121BStation18(cfg);
             // V2.13.8：扫码枪空列表也兜底一台现场默认 TCP 扫码枪（此前只兜底 null、空列表时
             // 主界面/测试窗体【完全没有扫码枪】——表现为"扫码枪状态未连接/测试页找不到选项"，
             // 即使扫码枪网络可达（Test-NetConnection 通）也不会接入）。与 Cameras 空列表兜底
@@ -455,6 +459,54 @@ namespace IrisVision.Utils
             if (migrated)
                 LogHelper.Info("配置迁移（V2.18.48）：旧型号 U171 已更名为 U171-A，"
                     + "相机点位表/型号候选/当前型号/PLC 序号/窗口点位映射均已自动迁移（旧 U171 映射已删除）。");
+        }
+
+        /// <summary>
+        /// 【V2.18.70】Z121-B 上相机"点位 18 → 程序号"预置值修正：P027 → P024。
+        ///
+        /// 【为什么需要单独一步】V2.18.48 分发 Z121-A/B/C 预置表时，Z121-B 的点位 18 误写成
+        /// P027（客户 2026-12-12 核实真实程序号是 P024，与点位 13~17 同一程序）。只改
+        /// <see cref="Models.CameraConfig.DefaultCameras"/> 只能影响"新装/空配置"——现场已有
+        /// appconfig.json 里的表是当初按旧默认复制进去的，不改就还是 P027、触发时切错程序
+        /// （拍出来的图不是该点位的工位/参数，判定跟着错）。
+        ///
+        /// 【修正策略：只认旧默认值，绝不覆盖现场自定义】
+        ///   - 命中条件 = 型号名 Z121-B（忽略大小写/首尾空格）+ 存在点位 18 + 程序号恰好 = 27；
+        ///   - 现场若手工改成别的值（例如相机程序库调整后真实值是 31），说明是人为决策，
+        ///     **一律不动**（这是"自动迁移"与"擅自改配置"的分界线）；
+        ///   - 下相机 Z121-B 只有点位 1~3、没有点位 18，天然不会命中；
+        ///   - 改完值为 24，第二次调用不再命中 → 幂等。
+        /// </summary>
+        private static void FixZ121BStation18(Models.AppConfig cfg)
+        {
+            const string Model = "Z121-B";
+            const int Station = 18;
+            const int OldProgram = 27;   // V2.18.48 误写入预置表/迁移副本的值
+            const int NewProgram = 24;   // 客户定稿：与点位 13~17 同程序（P024）
+            bool fixedAny = false;
+
+            if (cfg.Cameras != null)
+            {
+                foreach (var cam in cfg.Cameras)
+                {
+                    var table = cam?.ModelStationPrograms;
+                    if (table == null) continue;
+                    foreach (var m in table)
+                    {
+                        if (m == null) continue;
+                        if (!string.Equals((m.ModelName ?? "").Trim(), Model, StringComparison.OrdinalIgnoreCase))
+                            continue;
+                        var item = m.Programs?.Find(x => x != null && x.StationNo == Station);
+                        if (item == null || item.ProgramNo != OldProgram) continue;
+                        item.ProgramNo = NewProgram;
+                        fixedAny = true;
+                    }
+                }
+            }
+
+            if (fixedAny)
+                LogHelper.Info("配置修正（V2.18.70）：Z121-B 点位 18 的相机程序号已由 P027 修正为 P024"
+                    + "（客户定稿；现场自定义值不会被动）。");
         }
 
         /// <summary>

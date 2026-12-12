@@ -294,6 +294,16 @@
   操作员与未登录两个入口都不出现。
 - **会话保持**：登录一次默认 30 分钟空闲超时（`security.sessionTimeoutMinutes`，0=本次运行不过期），
   会话只存内存、重启必须重新登录。
+- **登录框用户名支持"历史账号下拉"（V2.18.68）**：用户名输入框右端内置一个小箭头，点开列出
+  **本机登录成功过的账号**（最多 10 个、最近登录的置顶），点选即回填账号；若该账号勾选过
+  【记住密码】，密码一并填入并自动勾选，焦点直接落到密码框。**没有历史账号时箭头不显示**，
+  仍可正常手输。**V2.18.69 起菜单与输入框左缘对齐、同宽**（锚点用输入框外壳而非内层文本框）。
+- **弹窗背景模糊只作用于本应用（V2.18.69）**：登录/设置等弹窗打开时，毛玻璃遮罩只覆盖
+  "本应用窗口 + 弹窗"范围，不再全屏置顶——任务栏、其它程序、微信截图等截图工具均不受影响，
+  可以正常切换应用与截屏。
+- **弹窗不占任务栏、切回应用时回到前台（V2.18.70）**：所有弹窗在任务栏**不再各占一个图标**
+  （只留主窗一个）；弹窗经 owner 关系挂在主窗名下——从其它应用点任务栏图标或 Alt+Tab
+  切回本软件时，**弹窗仍在最前面**（不靠 TopMost，任务栏/其它程序/截图工具照旧不受影响）。
 - **登录框内置修改密码**：验证原密码 → 新密码两次一致且 ≥6 位 → 保存。
 - **用户管理（V2.18.16）**：开发者登录后从【登录】菜单→【用户管理】进入（也可在开发者模式账号区
   双击表格）。表格列出全部账号（密码只显示掩码），可**新增 / 重置密码 / 删除**；
@@ -652,7 +662,9 @@
    （点位 1→P000、2→P001、3/4→P002、5/6→P004、7→P003、8→P005、9→P006、10→P008、11→P009、
    12/13/15/16→P010、14→P011、17→P012）；上相机 **Z121-A/B/C**=点位1~18/P013~P031（三者仅点位 7/8
    不同：A=7→P019、8→P020；B=7→P030、8→P030；C=7→P031、8→P020；其余 16 条相同：1→P013、
-   2→P014、3→P028、4→P015、5→P016、6→P018、9/10→P021、11/12→P023、13~17→P024、18→P027）；
+   2→P014、3→P028、4→P015、5→P016、6→P018、9/10→P021、11/12→P023、13~17→P024、
+   18→P027〔**Z121-B 为 P024**：客户 2026-12-12 定稿，V2.18.70 起预置值已修正、
+   旧配置由 `FixZ121BStation18` 自动迁移（只认旧默认 27，现场自定义值不动）〕）；
    下相机 U171-A=P000~P003；Z121-A/B/C 均为 P005~P007（三者相同）。
    **新增相机（设置表加一行）
   自动有自己的空表**，配好后点保存映射不会丢。
@@ -1127,7 +1139,7 @@ jpeg 先到 iv4p 迟到（或未推/被误删）时返回 `iv4p=null` 记 WARN�
 | `readResultCommand` | 单独读判定指令 | `"RT"` |
 | `programNo` | ~~触发前 PW 切换的相机程序号（V1.12.18）~~ **V1.12.25 起废弃**，由映射表接管，仅旧配置兼容 | `-1`（不再被触发逻辑读取） |
 | `stationPrograms` | **本相机的默认"点位→程序号"映射表（V1.12.25 每相机一张；V1.12.26 下拉选择）**：触发前按本轮点位查表、命中先 `PW,nnn` 切程序再触发 | `[{ "stationNo":点位号, "programNo":程序号 }]`，如点位1→P000、点位3→P002 配 `[{"stationNo":1,"programNo":0},{"stationNo":3,"programNo":2}]`；**点位=窗口点位（数量=窗口数）**；程序号 `0`~`127` 合法（**0 也是程序，必须发 `PW,000`**）、-1=不切换（**V2.18.36 起保留点位行**：点位存在与切不切程序是两件事）；**程序数量/编号按相机程序库动态配，与窗口数无关**；**某点位不归这台相机拍就不配该行**（入口在 WindowPointForm：双击窗口格子改单点、型号行【点位表…】批量建点位；**新增相机自动有自己的空表，配好点保存不丢**） |
-| `modelStationPrograms` | **按产品型号分表的"点位→程序号"映射（V2.8）**：每型号一张表（结构同 `stationPrograms`），运行时按当前产品型号查对应型号的表，型号没配表回退 `stationPrograms` 默认表 | `[{"modelName":"U171-A","programs":[{"stationNo":1,"programNo":0},…]},…]`；现场预置（V2.18.48 客户换型）：上相机 U171-A=点位1~17/P000~P012（点位 3/4→2、5/6→4、8→5、10→8、11→9、12/13/15/16→10、14→11、17→12）、Z121-A/B/C=点位1~18/P013~P031（仅点位 7/8 不同：A=19/20、B=30/30、C=31/20；其余 1→13、2→14、3→28、4→15、5→16、6→18、9/10→21、11/12→23、13~17→24、18→27）、下相机 U171-A=P000~P003、Z121-A/B/C=P005~P007（`DefaultCameras()` 与默认配置一致） |
+| `modelStationPrograms` | **按产品型号分表的"点位→程序号"映射（V2.8）**：每型号一张表（结构同 `stationPrograms`），运行时按当前产品型号查对应型号的表，型号没配表回退 `stationPrograms` 默认表 | `[{"modelName":"U171-A","programs":[{"stationNo":1,"programNo":0},…]},…]`；现场预置（V2.18.48 客户换型）：上相机 U171-A=点位1~17/P000~P012（点位 3/4→2、5/6→4、8→5、10→8、11→9、12/13/15/16→10、14→11、17→12）、Z121-A/B/C=点位1~18/P013~P031（仅点位 7/8 不同：A=19/20、B=30/30、C=31/20；其余 1→13、2→14、3→28、4→15、5→16、6→18、9/10→21、11/12→23、13~17→24、18→27（**Z121-B 为 24**，V2.18.70 客户定稿修正，A/C 仍 27））、下相机 U171-A=P000~P003、Z121-A/B/C=P005~P007（`DefaultCameras()` 与默认配置一致） |
 | `outputFormat` | 判定输出格式（V1.12.18） | `"00"` 标准（默认）/ `"01"` 详细 / `"02"` 标准主控 / `"03"` 详细主控；**必须恰好 2 位数字，非法配置会让该相机触发直接失败** |
 | `okChar` | 判定合格字符 | `"0"` |
 | `readResultFromCamera` | 判定是否来自相机 | `true`；未配判定则 `false`（FTP 图到即记 OK） |
@@ -2082,6 +2094,61 @@ SubDirs 为空时用模型默认含 `{相机}` 的四层 `{年月日}/{SN}/{相�
 # 第八部分 版本
 
 > 本部分保留原 `通讯接入.md` 的版本演进记录，最新在前。
+
+- V2.18.70（2026-12-12，弹窗不占任务栏 + 切回应用弹窗回前台 + Z121-B 点位 18 修正）：
+  ① **跨栈共享窗口策略（库 V1.10.4 / WPF V2.7.4）**：新增
+  `Kaleidoscope.UI/Shared/KxDialogWindowPolicy.cs`——零 UI 框架依赖、自带整数矩形 `KxRect`，
+  含 `KxDialogStartPosition`（Default/Manual/CenterScreen/CenterOwner）、
+  `DialogShowsInTaskbar=false`（任务栏只留主窗）、`OffscreenOffset=-32000`，
+  以及 `ResolveDialogBounds`/`ResolveCoverBounds`/`ResolveOverlayBounds` 三个纯函数；
+  两个库 csproj 用 `<Compile Link>` 链接同一份源文件。② **WinForms**：
+  `KxFrostDialog.ShowDialog` 两处（毛玻璃正常路径 + `FrostOverlayEnabled=false` 早退路径）
+  都给弹窗设 `ShowInTaskbar = KxDialogWindowPolicy.DialogShowsInTaskbar`；遮罩
+  `Owner` 挂宿主 `Form`（`owner as Form ?? (owner as Control)?.FindForm()`，句柄未建/已释放跳过）
+  ——Win32 owned window 语义让遮罩及其上的模态弹窗跟随主窗激活回到前台，**不靠 TopMost**
+  （TopMost 会压住任务栏/其它应用、截图工具拿不到焦点）；`ResolveCoverBounds`/
+  `SyncOverlayBounds` 的几何改调共享纯函数（方法保留为探针反射锚点），
+  `KxFrostForm` 屏幕外哨兵改引用共享常量。③ **WPF**：
+  `KxShellDefaults.ShowInTaskbar` 缺省取共享常量（HJVision 原本显式 false 行为零变化，
+  CureLine 从"进任务栏"变为"只留主窗"）；新增 `AttachDialogOwner`（缺省 true），
+  `ChromeDialogWindow` 构造末尾调 `AttachOwnerToMainWindow()`——仅在 `Owner == null` 时补挂
+  `Application.Current.MainWindow`（显式 owner 优先，主窗是自己/未 Loaded/无 Application 时跳过）。
+  ④ **Z121-B 点位 18 程序号 = P024**（A/C 仍 P027）：`DefaultCameras()` 预置修正 +
+  `ConfigStore.FixZ121BStation18` 迁移（只命中旧默认 27，现场自定义值一律不动，幂等；
+  下相机 Z121-B 只有点位 1~3 天然不命中）。⑤ **回归**：TestRunner 新增 ㉜ 组 33 条
+  （常量/`KxRect` 运算/四档定位/覆盖矩形夹屏/最小化离场）+ ⑱ 迁移 5 条 + 预置锚点 3 条；
+  UiProbe 新增 ⑨-e 组 9 条（共享常量/`KxFrostForm.ShowInTaskbar`/两栈源码防回退）；
+  全量 1254 + 737 + 两轮冒烟全绿。
+
+- V2.18.69（2026-12-12，弹窗毛玻璃遮罩收窄到应用区域 + 登录框历史账号菜单对齐）：
+  ① **遮罩只覆盖本应用（库 V1.10.3）**：`KxFrostForm` 新增 `CoverOwner`（跟随宿主控件矩形）/
+  `CoverBounds`（调用方自算矩形，优先级更高、setter 自带屏幕夹紧）；两者任一设置后
+  **不再全屏、自动 `TopMost=false`**，位置/尺寸改为该矩形；不设时保持全屏旧行为。
+  `KxFrostDialog` 新增纯函数 `ResolveCoverBounds(owner, dialog, screenBounds)`，取
+  "owner 矩形 ∪ 弹窗最终矩形"并夹进屏幕，`ShowDialog` 按此范围显示遮罩，并删除给弹窗
+  临时设 `TopMost=true` 的逻辑；`PointWheelForm` 构造新增 `coverOwner`，传入时遮罩=
+  "宿主矩形 ∪ 560×560 内容区"，`WindowPointForm.EditWindowPoint` 传 `this`。
+  **效果**：任务栏/其它程序/微信截图工具完全不受影响，可正常切应用与截屏取焦点。
+  ② **登录框历史账号菜单对齐**：`BtnUserDrop_Click` 锚点由 `txtUser` 改为输入框外壳
+  `FindUserInputShell()`（内层文本框比壳窄、左缘偏右十几像素），菜单左缘对齐、同宽、
+  框下 4px。③ **回归**：UiProbe 新增 16 条（`CoverOwner`/`CoverBounds` 生效且非置顶、
+  跟随宿主、`ResolveCoverBounds` 四类分支、转盘遮罩=并集且内容居中、菜单锚点）；全量
+  TestRunner 1221 + UiProbe 728 + 两轮冒烟全绿。
+
+- V2.18.68（2026-12-12，登录框用户名输入框内嵌历史账号下拉）：
+  ① **新增控件 `Controls/InputDropdownArrow.cs`**：输入框内嵌 14px 下拉箭头（AA 三角，
+  悬停转品牌蓝），几何走静态纯函数 `ComputeBounds(shell, textBox)`（尺寸随壳高 0.40 倍、
+  距壳右缘 `max(3, 壳高×0.12)`、垂直居中、不压文字区；空间不足退到文本框内部右端，
+  越界返回 `Empty`）；`OnPaint` 先铺壳同色实底防圆角处脏色。
+  ② **`LoginForm` 接入**：箭头与 `KxPillShell` 平级放在 `pnlLogin` 并 `BringToFront`；
+  数据源 `LoginStore.ReadHistory()`（最多 10 条、置顶去重，**无历史时箭头隐藏**），
+  点选回填账号 + 有记住密码则填密码并勾选、否则清空密码框，焦点交给密码框；
+  `ApplyLanguage`/`ApplyTheme` 同步 ToolTip、AccessibleName 与墨色。
+  ③ **`DropdownMenu.Show` 新增可选 `topMost` 参数（默认 false）**：登录框经
+  `KxFrostDialog` 打开（当时会被临时置顶，**V2.18.69 起已取消**），owned window 不继承 TopMost，必须显式 `true`
+  否则菜单藏在遮罩后（"点箭头没反应"）；主界面调用保持 `false`。
+  ④ **回归**：TestRunner ㉛ 组 14 条（设计态/1.25/0.80/空输入/异常布局/超窄壳/壳缺失回退）+
+  UiProbe 7 条（存在/显隐/不压字/右缘/居中/底色/几何一致）；全量 1221 + 708 全绿。
 
 - V2.18.67（2026-12-12，删除【登录】绿点 + 图标动效内核跨栈下沉）：
   ① **【登录】不再画右下角绿点**：`RefreshLoginButtonState` 删除 `BadgeVisible` 赋值，

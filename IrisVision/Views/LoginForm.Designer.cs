@@ -32,9 +32,11 @@ namespace IrisVision.Views
         /// <summary>设计器支持所需的方法 - 不要修改此方法的内容，使用代码编辑器修改此方法的内容。</summary>
         private void InitializeComponent()
         {
+            this.components = new System.ComponentModel.Container();
             this.pnlHeader = new System.Windows.Forms.Panel();
             this.lblBanner = new System.Windows.Forms.Label();
             this.pnlLogin = new System.Windows.Forms.Panel();
+            this.btnUserDrop = new IrisVision.Controls.InputDropdownArrow();
             this.chkRemember = new System.Windows.Forms.CheckBox();
             this.btnChangePwd = new Kaleidoscope.UI.WinForms.KxPillButton();
             this.btnLogin = new Kaleidoscope.UI.WinForms.KxPillButton();
@@ -56,6 +58,13 @@ namespace IrisVision.Views
             this.pnlLogin.SuspendLayout();
             this.pnlChangePwd.SuspendLayout();
             this.SuspendLayout();
+            // 
+            // tipUserDrop
+            // 历史账号下拉箭头的悬停提示（V2.18.68）：箭头是无文字控件，必须挂一条说明，
+            // 否则用户不知道那个小三角是干什么的（同 CircleAddButton 的可发现性红线）。
+            // 文本在 LoginForm.ApplyLanguage 里按语言设置，随窗体 Dispose 一并释放。
+            // 
+            this.tipUserDrop = new System.Windows.Forms.ToolTip(this.components);
             // 
             // pnlHeader
             // 顶部蓝色横幅：固定高度 48，标题白色粗体居中。登录/改密码共用，
@@ -87,6 +96,7 @@ namespace IrisVision.Views
             // Dock=Fill 铺满横幅下方剩余区域；与 pnlChangePwd 叠放，靠 Visible 切换。
             // 
             this.pnlLogin.BackColor = System.Drawing.Color.White;
+            this.pnlLogin.Controls.Add(this.btnUserDrop);
             this.pnlLogin.Controls.Add(this.chkRemember);
             this.pnlLogin.Controls.Add(this.btnChangePwd);
             this.pnlLogin.Controls.Add(this.btnLogin);
@@ -124,6 +134,25 @@ namespace IrisVision.Views
             this.txtUser.Name = "txtUser";
             this.txtUser.Size = new System.Drawing.Size(240, 34);
             this.txtUser.TabIndex = 1;
+            // 
+            // btnUserDrop
+            // 历史账号下拉箭头（V2.18.68）：贴在用户名输入框右端圆角内侧，点开列出
+            // "登录过的账号"（LoginStore.ReadHistory，最多 10 条），点选即回填账号+密码。
+            // 【为什么是独立控件而不是 KxPillComboBox】见 Controls/InputDropdownArrow.cs 类注释
+            //   （套壳方案不换控件，保住 txtUser 的事件/焦点/Tab 顺序）。
+            // 【几何】设计态 (334,32,14,14) 只是缩放基准——运行时 LoginForm.LayoutUserDropArrow
+            //   会按"用户名壳的实际 Bounds"重算（UiLayout.FitDialog 缩放后再定位），
+            //   所以这里的位置/尺寸不需要跟 txtUser 精确对齐，改设计器尺寸也不会错位。
+            // 【显隐】无登录历史时隐藏（见 RefreshUserDropVisibility）。
+            // 【Z 序】Controls.Add 在最前 = 最上层，构造末尾再 BringToFront 兜底。
+            // 
+            this.btnUserDrop.BackColor = System.Drawing.Color.FromArgb(((int)(((byte)(250)))), ((int)(((byte)(250)))), ((int)(((byte)(255)))));
+            this.btnUserDrop.Location = new System.Drawing.Point(334, 32);
+            this.btnUserDrop.Name = "btnUserDrop";
+            this.btnUserDrop.Size = new System.Drawing.Size(14, 14);
+            this.btnUserDrop.TabIndex = 8;
+            this.btnUserDrop.TabStop = false;
+            this.btnUserDrop.Click += new System.EventHandler(this.BtnUserDrop_Click);
             // 
             // lblPwd
             // 
@@ -408,5 +437,11 @@ namespace IrisVision.Views
         private Label lblPwdHint;
         private Kaleidoscope.UI.WinForms.KxPillButton btnBack;
         private Kaleidoscope.UI.WinForms.KxPillButton btnSavePwd;
+
+        /// <summary>历史账号下拉箭头（V2.18.68）：叠在用户名输入框壳的右端圆角内侧。</summary>
+        private IrisVision.Controls.InputDropdownArrow btnUserDrop;
+
+        /// <summary>下拉箭头的悬停提示（无文字控件的可发现性，见 Designer 里 tipUserDrop 注释）。</summary>
+        private ToolTip tipUserDrop;
     }
 }

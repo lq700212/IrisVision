@@ -6,11 +6,11 @@
 它派两台基恩士相机切程序开拍，每张图一个 OK/NG 徽标落进大屏窗口矩阵，
 判定立刻写回 PLC 放行，图片按 SN 全量归档。**
 
-![version](https://img.shields.io/badge/version-V2.18.67-blue)
+![version](https://img.shields.io/badge/version-V2.18.70-blue)
 ![framework](https://img.shields.io/badge/-.NET%20Framework%204.7.2%20WinForms-5C2D91?logo=dotnet)
 ![language](https://img.shields.io/badge/language-C%23%207.3-239120?logo=csharp)
 ![platform](https://img.shields.io/badge/platform-Windows-0078D6?logo=windows)
-![tests](https://img.shields.io/badge/tests-1111%20regression%20%2B%20553%20UI-passing)
+![tests](https://img.shields.io/badge/tests-1254%20regression%20%2B%20737%20UI-passing)
 
 软件中文名**光阑视界**、英文名 **IrisVision**（V2.16.9 起工程名 / exe 文件名 /
 命名空间统一为 IrisVision；此前叫 CommandCenter，项目未上线不兼容旧名）。
@@ -602,6 +602,14 @@ E:\Images\                        ← saveRootDir（存图根目录）
 - **【设置】菜单按权限出项（V2.18.19）**：【系统配置】普通账号/开发者且会话有效时出现（未启用登录校验时
   按旧行为恒开），点击**直接弹系统配置窗体**；【软件调试】**只认开发者角色、不看登录校验开关**——关闭校验时
   以 dev 登录同样出现，点击进开发者模式窗体（PLC/相机/扫码枪/S7 通讯验证）。操作员与未登录看不到这两个入口。
+- **登录框用户名支持"历史账号下拉"（V2.18.68）**：用户名输入框右端内置小箭头，点开列出本机
+  登录成功过的账号（最多 10 个、最近置顶），点选即回填；该账号勾选过【记住密码】时密码一并填入
+  并勾选，焦点落到密码框；**无历史账号时箭头隐藏**，手输不受影响。
+  菜单与输入框**左缘对齐、同宽**、贴框正下方 4px 弹出（V2.18.69 修正初版右移变窄的问题）。
+- **弹窗不占任务栏、切回应用时回到前台（V2.18.70）**：所有弹窗（登录/设置/报表/窗口点位等）
+  在任务栏**不再各占一个图标**（只留主窗一个）；弹窗经 owner 关系挂在主窗名下——从其它应用
+  点任务栏图标或 Alt+Tab 切回本软件时，**弹窗仍在最前面**（不靠 TopMost，任务栏/其它程序/截图
+  工具不受影响）。WPF 侧（kaleidoscope 库）同步同一口径。
 - **密码只存 SHA-256 哈希、不存明文**；登录框内置【修改密码】（验证原密码 → 新密码两次一致且 ≥6 位）。
 - **用户管理**（开发者）：账号表格 + 新增 / 重置密码 / 删除；`admin` / `dev` / `Operator` 三个内置账号
   与当前登录账号禁删；自定义账号一律 `user` 角色。

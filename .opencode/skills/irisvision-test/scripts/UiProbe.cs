@@ -257,6 +257,63 @@ internal static class UiProbe
                         shellUser.Height >= boxes[0].Height + 12);
                 }
 
+                // 【V2.18.68】用户名框右端的历史账号下拉箭头（无文字控件，靠 ToolTip 说明）。
+                // 显隐跟着登录历史走；几何跑的是与运行时同一个纯函数，这里校验"输入确实取的是
+                // 套壳后的实际 Bounds"——设计器坐标在 0.8~1.25 倍缩放下都会偏，必须现算。
+                var drop = f.Controls.Find("btnUserDrop", true).FirstOrDefault() as InputDropdownArrow;
+                Check("V2.18.68 历史账号下拉箭头存在", drop != null);
+                if (drop != null && shellUser != null && boxes[0] != null)
+                {
+                    bool hasHistory = LoginStore.ReadHistory().Count > 0;
+                    Eq("V2.18.68 箭头显隐 = 有无登录历史", hasHistory, drop.Visible);
+
+                    Check("V2.18.68 箭头不压用户名文字区（Left " + drop.Left
+                          + " ≥ 文本框右缘 " + boxes[0].Right + "）",
+                        drop.Left >= boxes[0].Right);
+                    Check("V2.18.68 箭头在壳右端圆角内侧（Right " + drop.Right
+                          + " ≤ 壳右缘-2 " + (shellUser.Right - 2) + "）",
+                        drop.Right <= shellUser.Right - 2);
+                    Check("V2.18.68 箭头与壳垂直居中（差 ≤1px）",
+                        Math.Abs((drop.Top + drop.Height / 2) - (shellUser.Top + shellUser.Height / 2)) <= 1);
+                    Check("V2.18.68 箭头铺底色 = 壳实底（透明绘制会透出双缓冲脏色）",
+                        drop.BackColor.ToArgb() == shellUser.BackColor.ToArgb());
+
+                    // 运行时几何必须等于纯函数的输出：两处各写一套算法是"测的和跑的不一样"的根源。
+                    Rectangle expect = InputDropdownArrow.ComputeBounds(shellUser.Bounds, boxes[0].Bounds);
+                    Eq("V2.18.68 箭头几何 = ComputeBounds 纯函数结果", expect, drop.Bounds);
+                }
+
+                // 【V2.18.68 补充】菜单锚点必须是"输入框外壳"而不是内层 txtUser：
+                // 用户实拍"菜单没和输入框左缘对齐、宽度也不一样"。这里用运行时同一个
+                // FindUserInputShell() 断言它确实返回壳（几何包住文本框的那个）。
+                var findShell = typeof(LoginForm).GetMethod("FindUserInputShell",
+                    BindingFlags.NonPublic | BindingFlags.Instance);
+                Check("V2.18.68 登录框提供 FindUserInputShell（菜单锚点唯一入口）", findShell != null);
+                if (findShell != null && shellUser != null)
+                {
+                    var shellByMethod = findShell.Invoke(f, null) as Control;
+                    Check("V2.18.68 菜单锚点=输入框外壳（左缘/同宽对齐的前提）",
+                        shellByMethod != null && ReferenceEquals(shellByMethod, shellUser));
+                }
+
+                // 源码防回退：BtnUserDrop_Click 的 anchor 必须是 FindUserInputShell()
+                // （不是 txtUser），否则菜单又会整体右移、比输入框窄一截。
+                // 读源码而不是真的点开菜单（弹菜单要消息循环、还会盖住其它探针窗口）。
+                string loginFormCs = Path.Combine(AppDomain.CurrentDomain.BaseDirectory,
+                    @"..\..\..\IrisVision\Views\LoginForm.cs");
+                if (!File.Exists(loginFormCs))
+                {
+                    Check("V2.18.68 定位 LoginForm.cs 源码（探针运行目录异常时会失败）", false);
+                }
+                else
+                {
+                    string loginSrc = File.ReadAllText(loginFormCs);
+                    Check("V2.18.68 菜单 host 取 FindUserInputShell()（防回退到 txtUser）",
+                        loginSrc.Contains("FindUserInputShell() ?? (Control)txtUser"));
+                    Check("V2.18.68 菜单以 topMost 打开（压过毛玻璃遮罩/弹窗）",
+                        loginSrc.Contains("DropdownMenu.Show(anchor, items, topMost: true)"));
+                }
+
                 var btnChange = f.Controls.Find("btnChangePwd", true).FirstOrDefault() as KxPillButton;
                 var btnBack = f.Controls.Find("btnBack", true).FirstOrDefault() as KxPillButton;
                 Check("两个链接按钮存在且是 KxPillButton", btnChange != null && btnBack != null);
@@ -2220,13 +2277,13 @@ internal static class UiProbe
 
                     syncDialog.WindowState = FormWindowState.Normal;
                     syncMethod.Invoke(null, new object[] { syncOverlay, syncDialog, screenBounds });
-                    Eq("正常状态→遮罩回屏幕矩形", screenBounds, syncOverlay.Bounds);
+                    Eq("正常状态→遮罩回覆盖矩形", screenBounds, syncOverlay.Bounds);
 
                     syncDialog.WindowState = FormWindowState.Minimized;
                     syncMethod.Invoke(null, new object[] { syncOverlay, syncDialog, screenBounds });
                     Check("最小化→遮罩移到屏幕外（X/Y < -10000）",
                         syncOverlay.Bounds.X < -10000 && syncOverlay.Bounds.Y < -10000);
-                    Eq("最小化→遮罩尺寸保持屏幕尺寸", screenBounds.Size, syncOverlay.Bounds.Size);
+                    Eq("最小化→遮罩尺寸保持覆盖矩形尺寸", screenBounds.Size, syncOverlay.Bounds.Size);
 
                     bool syncThrew = false;
                     try { syncMethod.Invoke(null, new object[] { syncOverlay, syncDialog, screenBounds }); }
@@ -2236,7 +2293,7 @@ internal static class UiProbe
 
                     syncDialog.WindowState = FormWindowState.Normal;
                     syncMethod.Invoke(null, new object[] { syncOverlay, syncDialog, screenBounds });
-                    Eq("恢复→遮罩回屏幕矩形", screenBounds, syncOverlay.Bounds);
+                    Eq("恢复→遮罩回覆盖矩形", screenBounds, syncOverlay.Bounds);
 
                     // 关闭竞态防御：弹窗关闭过程还会触发 Resize，此时遮罩可能已 Dispose
                     syncOverlay.Dispose();
@@ -2251,6 +2308,157 @@ internal static class UiProbe
                     try { syncDialog.Dispose(); } catch { }
                 }
             }
+
+            // ── ⑨-d 遮罩只覆盖宿主应用区域（V2.18.69 用户实诉：弹窗打开时切不到
+            //      其它应用、微信截图拿不到焦点） ──
+            // 根因：遮罩是"全屏 + TopMost"窗口，把任务栏和其它应用一起压在下面。
+            // 修复：库新增 CoverOwner / CoverBounds 两个入口——遮罩矩形跟随宿主窗口
+            // （或调用方算好的并集）、TopMost 自动关闭；不设时保持全屏旧行为（本组
+            // 下面构造的 PointWheelForm 未传宿主，所以 ⑩ 组的全屏断言仍成立）。
+            Check("V2.18.69 KxFrostForm 提供 CoverOwner（跟随宿主窗口）",
+                typeof(KxFrostForm).GetProperty("CoverOwner") != null);
+            Check("V2.18.69 KxFrostForm 提供 CoverBounds（调用方自算并集）",
+                typeof(KxFrostForm).GetProperty("CoverBounds") != null);
+
+            var coverProbe = new KxFrostForm();
+            var coverHost = new Form();
+            try
+            {
+                coverProbe.CoverBounds = new Rectangle(120, 140, 640, 420);
+                Eq("V2.18.69 CoverBounds 生效：Bounds=设定矩形",
+                    new Rectangle(120, 140, 640, 420), coverProbe.Bounds);
+                Check("V2.18.69 CoverBounds 生效：TopMost 自动关闭（不压任务栏/截图工具）",
+                    !coverProbe.TopMost);
+
+                coverHost.StartPosition = FormStartPosition.Manual;
+                coverHost.Bounds = new Rectangle(200, 160, 800, 520);
+                coverProbe.CoverOwner = coverHost;
+                Eq("V2.18.69 CoverOwner 生效：Bounds=宿主窗口矩形", coverHost.Bounds, coverProbe.Bounds);
+                Check("V2.18.69 CoverOwner 生效：TopMost 自动关闭", !coverProbe.TopMost);
+
+                coverHost.Location = new Point(240, 200);
+                Eq("V2.18.69 宿主移动→遮罩跟随（不留在旧位置）",
+                    coverHost.Bounds, coverProbe.Bounds);
+            }
+            finally
+            {
+                try { coverProbe.Dispose(); } catch { }
+                try { coverHost.Dispose(); } catch { }
+            }
+
+            // 纯函数 ResolveCoverBounds：owner 矩形 ∪ 居中弹窗矩形 → 夹进屏幕。
+            // 它决定 KxFrostDialog 的遮罩范围，必须能直测（否则只能靠肉眼目检）。
+            var resolveCover = typeof(KxFrostDialog).GetMethod("ResolveCoverBounds",
+                BindingFlags.NonPublic | BindingFlags.Static);
+            Check("V2.18.69 KxFrostDialog.ResolveCoverBounds 存在（纯函数）", resolveCover != null);
+            if (resolveCover != null)
+            {
+                var coverScreen = new Rectangle(0, 0, 1920, 1080);
+                var coverDlgSmall = new Form
+                {
+                    StartPosition = FormStartPosition.CenterParent,
+                    Size = new Size(420, 300)
+                };
+                var coverDlgBig = new Form
+                {
+                    StartPosition = FormStartPosition.CenterParent,
+                    Size = new Size(1400, 900)
+                };
+                var coverOwnerForm = new Form
+                {
+                    StartPosition = FormStartPosition.Manual,
+                    Bounds = new Rectangle(300, 200, 900, 600)
+                };
+                try
+                {
+                    Func<IWin32Window, Form, Rectangle> resolve = (o, d) =>
+                        (Rectangle)resolveCover.Invoke(null, new object[] { o, d, coverScreen });
+
+                    Eq("V2.18.69 owner 为空→Empty（调用方退回全屏旧行为）",
+                        Rectangle.Empty, resolve(null, coverDlgSmall));
+                    Eq("V2.18.69 弹窗小于 owner→覆盖矩形=owner 矩形",
+                        coverOwnerForm.Bounds, resolve(coverOwnerForm, coverDlgSmall));
+
+                    Rectangle bigExpected = Rectangle.Union(coverOwnerForm.Bounds, new Rectangle(
+                        coverOwnerForm.Bounds.X + (coverOwnerForm.Bounds.Width - coverDlgBig.Width) / 2,
+                        coverOwnerForm.Bounds.Y + (coverOwnerForm.Bounds.Height - coverDlgBig.Height) / 2,
+                        coverDlgBig.Width, coverDlgBig.Height));
+                    Eq("V2.18.69 弹窗大于 owner→覆盖矩形=并集（内容完整，不被裁）",
+                        bigExpected, resolve(coverOwnerForm, coverDlgBig));
+
+                    var edgeOwner = new Form
+                    {
+                        StartPosition = FormStartPosition.Manual,
+                        Bounds = new Rectangle(1800, 1000, 100, 60)
+                    };
+                    try
+                    {
+                        Rectangle edge = resolve(edgeOwner, coverDlgSmall);
+                        Check("V2.18.69 覆盖矩形夹进屏幕（不越界截出黑边）",
+                            edge.Width > 0 && edge.Height > 0 && coverScreen.Contains(edge));
+                    }
+                    finally { edgeOwner.Dispose(); }
+                }
+                finally
+                {
+                    coverDlgSmall.Dispose();
+                    coverDlgBig.Dispose();
+                    coverOwnerForm.Dispose();
+                }
+            }
+
+            // ── ⑨-e 弹窗不进任务栏 + 切回应用时弹窗回到前台（V2.18.70 用户实诉：
+            //      "弹窗打开时任务栏多一个图标"、"从别的软件切回来弹窗不在前台"） ──
+            // 修法：库新增两栈共享的 KxDialogWindowPolicy（DialogShowsInTaskbar 恒 false）；
+            // WinForms 侧 KxFrostDialog 给 dialog 设 ShowInTaskbar=false，并把遮罩挂到宿主
+            // Form 当 owner（owned window 语义：切回 owner 时 owned 窗口自动在其之上，
+            // 不靠 TopMost——TopMost 会压住任务栏/其它应用、截图工具拿不到焦点）。
+            // 真跑 ShowDialog 会阻塞探针，所以这里断三层：常量口径 + 遮罩窗体真实属性 + 源码防回退。
+            Check("V2.18.70 弹窗默认不进任务栏（两栈共享常量）",
+                !Kaleidoscope.UI.KxDialogWindowPolicy.DialogShowsInTaskbar);
+
+            var taskbarProbe = new KxFrostForm();
+            try
+            {
+                Check("V2.18.70 毛玻璃遮罩自身不进任务栏（ShowInTaskbar=false）",
+                    !taskbarProbe.ShowInTaskbar);
+            }
+            finally { try { taskbarProbe.Dispose(); } catch { } }
+
+            string kxRoot = Path.Combine(AppDomain.CurrentDomain.BaseDirectory,
+                @"..\..\..\ThirdParty\kaleidoscope\Kaleidoscope.UI");
+            string kxDialogCs = Path.Combine(kxRoot, @"WinForms\KxFrostDialog.cs");
+            if (!File.Exists(kxDialogCs))
+            {
+                Check("V2.18.70 定位 KxFrostDialog.cs 源码（探针运行目录异常时会失败）", false);
+            }
+            else
+            {
+                string dialogSrc = File.ReadAllText(kxDialogCs);
+                Check("V2.18.70 KxFrostDialog 给弹窗设 ShowInTaskbar=共享常量",
+                    dialogSrc.Contains("dialog.ShowInTaskbar = KxDialogWindowPolicy.DialogShowsInTaskbar;"));
+                Check("V2.18.70 遮罩挂宿主 Form 当 Owner（切回应用时弹窗回前台，不靠 TopMost）",
+                    dialogSrc.Contains("overlay.Owner = hostForm;"));
+                Check("V2.18.70 宿主解析兼容 Form 与 Control（控件→FindForm）",
+                    dialogSrc.Contains("owner as Form ?? (owner as Control)?.FindForm()"));
+                Check("V2.18.70 弹窗自身不再设 TopMost（owned window 天然在遮罩之上）",
+                    !System.Text.RegularExpressions.Regex.IsMatch(
+                        dialogSrc, @"dialog\s*\.\s*TopMost\s*=\s*true"));
+            }
+
+            string kxFormCs = Path.Combine(kxRoot, @"WinForms\KxFrostForm.cs");
+            Check("V2.18.70 毛玻璃遮罩源码 ShowInTaskbar=false 保留",
+                File.Exists(kxFormCs) && File.ReadAllText(kxFormCs).Contains("ShowInTaskbar = false;"));
+
+            // WPF 侧同步整改（用户明确要求两栈一致；主工程不引 WPF 程序集，这里只做源码防回退）
+            string wpfShellCs = Path.Combine(kxRoot, @"WPF\Views\KxShellDefaults.cs");
+            string wpfDialogCs = Path.Combine(kxRoot, @"WPF\Views\ChromeDialogWindow.cs");
+            Check("V2.18.70 WPF 弹窗默认不进任务栏（共享常量）",
+                File.Exists(wpfShellCs) && File.ReadAllText(wpfShellCs)
+                    .Contains("= KxDialogWindowPolicy.DialogShowsInTaskbar;"));
+            Check("V2.18.70 WPF 弹窗自动挂主窗 Owner（切回应用时回前台）",
+                File.Exists(wpfDialogCs) && File.ReadAllText(wpfDialogCs)
+                    .Contains("AttachOwnerToMainWindow();"));
 
             // ── ⑩ 固定像素布局锚点（V2.18.40 全屏毛玻璃遮罩：内容区 560×560 屏幕居中） ──
             // 窗体本身覆盖鼠标所在屏幕（无边框全屏遮罩），表盘/按钮固定在屏幕中央的
@@ -2280,6 +2488,41 @@ internal static class UiProbe
             Check("V2.18.40 旧圆形裁切方法已删除（ApplyCircleRegion 不存在）",
                 typeof(PointWheelForm).GetMethod("ApplyCircleRegion",
                     BindingFlags.NonPublic | BindingFlags.Instance) == null);
+
+            // 【V2.18.69】传宿主时：遮罩 = 宿主窗口 ∪ 560×560 内容区（宿主比内容区矮时
+            // 不裁掉底部按钮），TopMost 关闭，内容仍在遮罩里居中。
+            var wheelHost = new Form
+            {
+                StartPosition = FormStartPosition.Manual,
+                Bounds = new Rectangle(120, 90, 900, 470)
+            };
+            var hostedForm = new PointWheelForm(12, "U171-A", cams, 2, 10,
+                (camId, st) => st % 5,
+                (camId, st) => new PointWheelStationInfo(PointWheelStationKind.Unassigned, -1, ""),
+                wheelHost);
+            try
+            {
+                Rectangle contentRect = new Rectangle(
+                    wheelHost.Bounds.X + (wheelHost.Bounds.Width - 560) / 2,
+                    wheelHost.Bounds.Y + (wheelHost.Bounds.Height - 560) / 2,
+                    560, 560);
+                Eq("V2.18.69 转盘遮罩=宿主∪内容区（内容不被裁）",
+                    Rectangle.Union(wheelHost.Bounds, contentRect), hostedForm.Bounds);
+                Check("V2.18.69 转盘遮罩非置顶（可切其它应用/截图）", !hostedForm.TopMost);
+                Eq("V2.18.69 转盘内容仍居中于遮罩",
+                    new Point((hostedForm.ClientSize.Width - 560) / 2,
+                              (hostedForm.ClientSize.Height - 560) / 2),
+                    new Point((int)GetField(hostedForm, "_ox"), (int)GetField(hostedForm, "_oy")));
+                Eq("V2.18.69 转盘圆面仍居中于内容区",
+                    new Rectangle((int)GetField(hostedForm, "_ox") + 80,
+                                  (int)GetField(hostedForm, "_oy") + 80, 400, 400),
+                    ((WheelDial)GetField(hostedForm, "_wheel")).Bounds);
+            }
+            finally
+            {
+                hostedForm.Dispose();
+                wheelHost.Dispose();
+            }
 
             // ── ⑪ 透明范围（V2.18.39 窗体空白假透明；V2.18.40 转盘/按钮实底）──
             // ① 关闭钮必须是自绘版：库内 KxCloseButton 会铺满 NormalBackColor 白方块，

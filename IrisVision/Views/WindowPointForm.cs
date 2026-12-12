@@ -1140,10 +1140,12 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
                     if (item == null)
                         return new PointWheelStationInfo(PointWheelStationKind.Unassigned, -1, "");
                     return new PointWheelStationInfo(PointWheelStationKind.Current, -1, FormatPointCandidate(item));
-                }))
+                }, this))
             {
                 // 【不要改成 KxFrostDialog.ShowDialog】PointWheelForm 自身继承库
-                // KxFrostForm（已经是全屏毛玻璃遮罩），再套一层会截两次屏、叠两层遮罩。
+                // KxFrostForm（自身就是毛玻璃遮罩），再套一层会截两次屏、叠两层遮罩。
+                // V2.18.69 起把本窗（this）作为宿主传入：遮罩只盖住宿主区域、
+                // 取消 TopMost，开弹窗时仍能正常切到其它应用/微信截图。
                 if (f.ShowDialog(this) != DialogResult.OK) return;   // 用户取消
                 chosenCamId = f.SelectedCameraId;
                 chosenStation = f.SelectedStationNo;

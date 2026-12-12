@@ -1,5 +1,180 @@
 # 版本改动记录
 
+## V2.18.70（2026-12-12）弹窗不占任务栏 + 切回应用弹窗回前台（两栈共享策略）+ Z121-B 点位 18 程序号修正
+
+> 用户反馈："弹窗打开时任务栏多一个图标"；"从别的软件切回来，弹窗不在前台了"；
+> 另指出型号 **Z121-B** 有一处写错——**点位 18 应为相机程序号 P024**（旧预置写成 P027）。
+
+### 改动范围
+
+1. **新增跨栈共享策略 `Kaleidoscope.UI/Shared/KxDialogWindowPolicy.cs`（库 V1.10.4 / WPF V2.7.4）**
+   - 零 UI 框架依赖（命名空间 `Kaleidoscope.UI`，不引 `System.Drawing` / `System.Windows` /
+     `System.Windows.Forms`；几何用自带的整数结构 `KxRect`），与 `Shared/KxFrostCore.cs`、
+     `Shared/KxIconButtonCore.cs` 同一范式；两个库 csproj 用 `<Compile Link>` 链接**同一份源文件**，
+     改一处两栈同时生效。
+   - `KxStartPosition` 对应物 `KxDialogStartPosition`（`Default`/`Manual`/`CenterScreen`/`CenterOwner`）；
+     常量 `DialogShowsInTaskbar = false`（任务栏只留主窗一个图标）、`OffscreenOffset = -32000`
+     （最小化离场哨兵，从 WinForms 侧下沉）。
+   - `KxRect`：`Right`/`Bottom`/`IsEmpty`/`Empty`、`Union`（**任一为空直接返回另一个**，不把原点
+     算进并集）、`Intersect`（不重叠/相邻边返回 `Empty`）、`CenteredIn`。
+   - 纯函数四件套：`ResolveDialogBounds`（按定位语义求弹窗最终矩形，宽高 ≤0 钳为 1）、
+     `ResolveCoverBounds`（owner ∪ 弹窗 → 夹进屏幕；算不出返回 `Empty` 由调用方退回全屏旧行为）、
+     `ResolveOverlayBounds`（最小化移屏幕外、尺寸不变）。
+
+2. **WinForms 侧接入（`KxFrostDialog` / `KxFrostForm`）**
+   - `KxFrostDialog.ShowDialog` **两处**都给弹窗设
+     `dialog.ShowInTaskbar = KxDialogWindowPolicy.DialogShowsInTaskbar`：正常毛玻璃路径 +
+     `FrostOverlayEnabled=false` 的原生早退路径（没有遮罩也要守住口径）。
+   - **遮罩挂宿主 Form 当 owner**：`overlay.Owner = hostForm`（`owner as Form ??
+     (owner as Control)?.FindForm()`，句柄未建/已释放的宿主跳过）。Win32 owned window 语义：
+     主窗被激活（点任务栏图标/Alt+Tab）时 owned 遮罩自动回到主窗上方，遮罩上的模态弹窗又恒在
+     遮罩上方——**"切回本软件，弹窗仍在最前面"**；**不靠 TopMost**（会压住任务栏/其它应用、
+     截图工具拿不到焦点，V2.18.69 已定的红线）。
+   - `KxFrostDialog.ResolveCoverBounds` 与 `SyncOverlayBounds` 的几何公式改为调用共享层纯函数
+     （WinForms 侧只留 `Rectangle ↔ KxRect` 转换与 `StartPosition` 枚举映射）；
+     `KxFrostForm` 的屏幕外哨兵改引用 `KxDialogWindowPolicy.OffscreenOffset`（数值不变）。
+
+3. **WPF 侧同步整改（`KxShellDefaults` / `ChromeDialogWindow`）**
+   - `KxShellDefaults.ShowInTaskbar` 缺省值改为 `KxDialogWindowPolicy.DialogShowsInTaskbar`：
+     弹窗不再进任务栏。HJVision 原本就显式设 false（行为零变化），CureLine 从"进任务栏"
+     变为"只留主窗"——正是本次要求的口径。
+   - 新增 `KxShellDefaults.AttachDialogOwner`（缺省 `true`）；`ChromeDialogWindow` 构造末尾调
+     `AttachOwnerToMainWindow()`：仅在 `Owner == null` 时补挂 `Application.Current.MainWindow`
+     （宿主显式指定的 owner 优先），主窗就是自己/尚未 Loaded/独立 harness 无 Application 时静默跳过。
+   - 主窗 `ChromeBorderlessWindow` 不改（那是主窗，本来就该进任务栏）。
+
+4. **Z121-B 点位 18 程序号修正（`AppConfig.DefaultCameras` + `ConfigStore.FixZ121BStation18`）**
+   - 默认预置表：上相机 **Z121-B 点位 18 = P024**（与点位 13~17 同程序）；
+     **Z121-A / Z121-C 保持 P027**（客户只指出 B 一处），其余 17 条不动。
+   - 已部署配置自动迁移 `FixZ121BStation18`（`ApplyDefaults` 内、`MigrateU171Rename` 之后调用）：
+     **只命中"型号 Z121-B + 点位 18 + 程序号恰好 = 旧默认 27"**；现场手工改过的值（例如 31）
+     一律不动（自动迁移与擅自改配置的分界线）；下相机 Z121-B 只有点位 1~3、天然不命中；
+     改完为 24，二次调用不再命中（幂等）。命中时记 Info 日志说明修正来源。
+
+### 为什么这么改
+
+- **任务栏图标**：弹窗是独立顶层窗口，默认 `ShowInTaskbar=true` 就各自占一个任务栏位；用户点
+  任务栏图标时看到一串同名图标，点哪个都可能只露出半个界面。任务栏是"应用级"入口，只该有主窗。
+- **切回应用弹窗不回前台**：没有 owner 的弹窗不参与主窗的激活链——主窗被点亮时它留在后面。
+  Win32/WPF 的 owned window 语义本来就是干这个的（owned 恒在 owner 之上），比 TopMost 正确：
+  TopMost 会连任务栏和其它应用一起压住，微信截图拿不到焦点（V2.18.69 的老问题会复发）。
+- **为什么抽共享层**：这两条口径在 WinForms 与 WPF 里是同一套语义，各写一份必然漂移
+  （上一版 `ResolveCoverBounds` 就已经是 WinForms 独占）。几何改为纯函数后还能在无桌面会话的
+  回归探针里直测，不依赖真跑 `ShowDialog`（模态会阻塞）。
+- **Z121-B 点位 18**：程序号决定触发前 `PW,nnn` 切哪个相机程序，写错就是"拍出来的图不是该工位
+  的参数、判定跟着错"。预置值错了要同时修**默认表**（新装/恢复默认）与**已落盘配置**（迁移），
+  否则现场旧配置永远带着 P027。
+
+### 优化点 / 验证
+
+- 共享层零 UI 依赖、纯静态只读 + 纯函数，任意线程可调用；两栈编译目标（net472 + net8.0-windows）
+  都不需要额外包。
+- 遮罩覆盖矩形与最小化离场语义逐字保持 V2.18.69 行为，只是公式搬到共享层（回归锚点不变）。
+- 新增 TestRunner ㉜ 组 33 条（常量/`KxRect` 四则运算/`ResolveDialogBounds` 四档定位与边界/
+  `ResolveCoverBounds` 三分支与夹屏/`ResolveOverlayBounds` 离场）；⑱ 迁移组 5 条
+  （27→24、现场自定义 31 不覆盖、A/C 仍 27、二次幂等）；`DefaultCameras` 锚点 3 条（B=24 / A=27 / C=27）。
+- 新增 UiProbe ⑨-e 组 9 条：共享常量口径、`KxFrostForm` 实例 `ShowInTaskbar=false`、
+  `KxFrostDialog` 源码防回退（设任务栏开关 / `overlay.Owner = hostForm` / owner 解析兼容 Form 与 Control /
+  弹窗自身不再设 `TopMost=true`）、WPF 侧源码防回退（`ShowInTaskbar` 取共享常量 / 构造挂 owner）。
+- 全量 `run-all.ps1` 全绿：**TestRunner 1254 + UiProbe 737 + 两轮冒烟**，退出码 0。
+
+## V2.18.69（2026-12-12）弹窗毛玻璃遮罩收窄到应用区域 + 登录框历史账号菜单对齐
+
+> 用户反馈："弹窗打开的时候，切不到其它应用，微信截图也拿不到焦点"；
+> "用户名右边的下拉菜单没对齐啊，不好看"。
+
+### 改动范围
+
+1. **毛玻璃遮罩只覆盖应用区域（库 V1.10.3）**
+   - `KxFrostForm` 新增 `CoverOwner`（跟随宿主 `Form`/`Control` 矩形）与 `CoverBounds`
+     （调用方自算矩形，优先级更高；setter 已按所在屏幕夹紧并忽略空矩形）；
+     **两者任一设置后遮罩不再全屏、自动 `TopMost=false`**，位置/尺寸改为覆盖该矩形。
+     不设时保持"全屏 + TopMost"旧行为（转盘未传宿主时仍是全屏遮罩，既有断言不受影响）。
+   - `KxFrostDialog` 新增纯函数 `ResolveCoverBounds(owner, dialog, screenBounds)`：
+     `CenterParent` 按 owner 求弹窗最终矩形、`CenterScreen` 按屏幕居中、`Manual` 用设计坐标，
+     再取"owner 矩形 ∪ 弹窗矩形"并 `Rectangle.Intersect` 夹进屏幕；算不出（owner 非控件/
+     尺寸非法）返回 `Empty` → 退回全屏旧路径。`ShowDialog` 改为先算矩形再显示该范围遮罩，
+     并**删除了给弹窗临时 `TopMost=true` 的逻辑**（owned window 天然在遮罩之上）。
+   - `PointWheelForm` 构造新增 `Control coverOwner = null`：传入时设
+     `CoverBounds = 宿主矩形 ∪ 560×560 内容区`，`WindowPointForm.EditWindowPoint` 传 `this`。
+     内容区在遮罩内居中（`_ox/_oy` 计算不变）。
+   - **效果**：任务栏、其它程序、微信截图/截图工具完全不受遮罩影响，可以正常切应用、
+     截屏取焦点；毛玻璃仍只模糊"本应用窗口 + 弹窗"范围。
+
+2. **登录框历史账号菜单对齐（`LoginForm.BtnUserDrop_Click`）**
+   - 菜单锚点由内层 `txtUser` 改为**输入框外壳** `FindUserInputShell() ?? (Control)txtUser`：
+     `txtUser` 比套壳窄、左缘偏右十几像素（设计态壳 112→352、文本框 131→333），
+     用它弹菜单会右移且比输入框窄一截。改为壳后 **左缘对齐、同宽、框下 4px**。
+
+### 为什么这么改
+
+- V2.18.57 恢复的全屏 `TopMost` 遮罩虽然观感好，但它是**独立顶层窗口**：打开任何弹窗期间
+  桌面被整块盖住，Alt+Tab 切到别的程序看不到（被遮罩糊住）、微信/QQ 截图工具也点不到目标窗口，
+  现场无法边看弹窗边截图沟通。毛玻璃的本质需求是"遮住本应用背景"，不是"遮住整台电脑"。
+- 收窄范围同时治好了"截屏工具截不到弹窗内容"的隐患：遮罩不再置顶，捕获排除只作用于
+  它自己的矩形；且不设 `CoverOwner` 的旧路径逐字保留，改动面可控。
+
+### 优化点 / 验证
+
+- 遮罩矩形走纯函数，可在无桌面会话下直测；`CoverBounds` setter 自带屏幕夹紧，
+  双屏/负坐标不会把遮罩摆到屏幕外。
+- `KxFrostDialog` 不再改宿主弹窗的 `TopMost`，弹窗层级由 owner 关系保证，零副作用。
+- 新增 UiProbe ⑨-d 组 16 条：`CoverOwner`/`CoverBounds` 生效且 `TopMost=false`、
+  `CoverOwner` 跟随宿主移动、`ResolveCoverBounds` 四类分支（owner 空→Empty / 弹窗小于 owner
+  →owner 矩形 / 弹窗大于 owner→并集 / 超出屏幕→夹紧）、`PointWheelForm` 传宿主时
+  遮罩=并集且内容居中、`FindUserInputShell` 为菜单锚点、源码防回退断言（host 取壳 + topMost）。
+- 全量 `run-all.ps1` 全绿：**TestRunner 1221 + UiProbe 728 + 两轮冒烟**，退出码 0。
+
+## V2.18.68（2026-12-12）登录框用户名输入框内嵌"历史账号下拉"
+
+> 用户要求："用户名输入框右端加一个下拉箭头，点开列出登录过的所有账号，点选就填进去。"
+
+### 改动范围
+
+1. **新增控件 `IrisVision/Controls/InputDropdownArrow.cs`**
+   - 输入框内嵌下拉箭头（14px 细三角，AA 填充；悬停/按下转品牌蓝），点一下由宿主弹候选列表。
+   - 几何抽成静态纯函数 `ComputeBounds(shellBounds, textBoxBounds)`：
+     size = clamp(12~20, 壳高×0.40)、距壳右缘 = max(3, 壳高×0.12)、垂直居中；
+     正常时左缘不压文本框，空间不足退到文本框内部右端；左缘越出壳或宽 <6 时返回 `Empty`（宁可不画也不叠字）。
+   - **OnPaint 先 `g.Clear(BackColor)` 铺实底**（宿主同步为壳的输入框底色 250,250,255 / 深 10,19,34），
+     不透明绘制防箭头贴壳圆角处露双缓冲脏色；`TabStop=false` + `AccessibleRole.ButtonDropDown`，
+     `AccessibleName`/ToolTip 由宿主随 `I18n` 同步。
+   - 挂在 `pnlLogin` 上与 `KxPillShell` **平级**（壳带圆角 Region，子控件会被裁；库控件内也不宜挂宿主控件），
+     `BringToFront()` 保证压在壳与文本框之上。
+
+2. **`LoginForm` 接入历史账号下拉（`LoginForm.cs` + `LoginForm.Designer.cs`）**
+   - Designer 新增 `btnUserDrop`（`Visible=false`，随 `Control.Scale` 缩放）与 `components`/`tipUserDrop`。
+   - `InitUserHistoryDropdown()`（`FitDialog` 之后调用）：订阅 `Shown` + `txtUser.LocationChanged/SizeChanged`
+     重算几何；`FindUserInputShell()` 按类型名 `KxPillShell` + 几何包含在 `pnlLogin.Controls` 里找壳
+     （壳类型 `internal`，不能直接引用），找不到退回文本框 Bounds。
+   - 数据源 = `LoginStore.ReadHistory()`（登录成功时 `RecordLoginSuccess` 写入，最多 10 条、置顶去重）；
+     **无历史账号时箭头隐藏**，不摆一个点了没内容的入口。
+   - 点箭头 → `DropdownMenu.Show(<输入框外壳>, items, topMost: true)`（**V2.18.69 修正**：初版误传 `txtUser`，比外壳窄且左缘偏右，菜单没对齐；现统一传 `FindUserInputShell()`）：菜单从外壳左缘正下方 4px 弹出、与外壳同宽；
+     点选历史账号 → 回填账号 + `TryLoadPassword` 有记住则填密码并勾选【记住密码】、否则清空密码框，
+     焦点交给密码框（少按一次 Tab）。
+   - `ApplyLanguage` 同步 ToolTip/AccessibleName（"选择登录过的账号 / Choose a previous account"）；
+     `ApplyTheme` 同步箭头墨色（`TextSecondary`）与悬停色（`PrimaryBlue`）并重算几何。
+
+3. **`DropdownMenu.Show` 新增可选 `topMost` 参数（默认 false，既有调用零影响）**
+   - 登录框经 `KxFrostDialog` 打开时被临时设 `TopMost=true`，而 owned window **不继承 TopMost**——
+     菜单不置顶会藏在登录框/全屏遮罩后面，表现为"点箭头没反应"。登录框显式传 `true`；
+     主界面标题栏菜单保持 `false`，避免盖住其它置顶程序。
+
+### 为什么这么改
+
+- 现场账号少但名字长，手输易错、切换账号时尤其麻烦；`LoginStore` 早已把"登录成功过的账号"
+  持久化（记住密码只覆盖勾选过的账号），此前只用于回填**上一次**账号，历史列表一直没入口。
+- **不换 `KxPillComboBox`**：`txtUser` 已挂宿主事件/焦点/Tab 顺序/回填逻辑，整体换控件会让这些引用
+  全部脱钩（C# 禁读事件、无法转接）；"原控件保留 + 叠一个箭头"与既有套壳输入框口径一致，零回归。
+
+### 优化点 / 验证
+
+- 箭头几何按"壳/文本框缩放后的实际 Bounds"现算，0.80~1.25 倍下都不会压字/出壳；设计态输出 (334,32,14,14)。
+- 主题、语言切换即时生效；无文字控件有 ToolTip + AccessibleName，可发现性达标。
+- TestRunner 新增 ㉛ 组 14 条（设计态/1.25/0.80/空输入/异常布局/超窄壳/壳缺失回退）；
+  UiProbe 新增 7 条（存在、显隐=有无历史、不压文字区、右缘在壳内、垂直居中、底色=壳底、运行时几何=纯函数）。
+  全量 1221 + 708 条全绿，两轮冒烟通过。
+
 ## V2.18.67（2026-12-12）删除【登录】按钮绿点 + 图标动效内核跨栈下沉
 
 > 用户要求："【登录】按钮下面的绿点删掉；WPF 与 WinForms 两份 `KxIconButton` 的重复逻辑
@@ -46,6 +221,14 @@
 - `TestRunner` ㉚ 组新增 **46 条**内核断言：常量表（比例/缩放/节拍/时长/关键帧数量/
   Wobble 角度/Nod 位移/缓动取值/Spin 与 Flip/涟漪/光弧/角色布局）、`Piecewise` 越界与坏表防御、
   `ArcIntensity` 先升后降，以及 **WinForms 控件转发与夹紧**（防控件里又写死一份）。
+- **发布前专项端到端验证沉淀（`run-e2e-obf.ps1` + `e2e-mock.py`，不进 run-all）**：
+  手写 Modbus TCP 主站（MBAP + FC3/FC6，直接对打 NModbus 从站）+ mock 扫码枪（连上收 LON、
+  每次触发推码）+ 双 mock 基恩士相机（`PW`/`T2`/`OF`/`PR`/`T1` 应答，T2 时真实 JPEG/iv4p 落 FTP）
+  + 真实 SQLite 与归档断言，把"混淆有没有把通讯搞坏"变成一条命令。本轮实测
+  **混淆产物 35/35（生产链路）+ 38/38（S7 故障专项）全 PASS**。安全设计：只写被测目录的
+  `Config/Logs/MainSetting` 且测试前备份、测试后恢复，模板配置只读。
+  踩到并修掉两条兼容/协议坑：Python 3.13 的 `threading.Thread._handle` 会覆盖子类同名方法
+  （子线程启动即 `TypeError`，改名 `_conn_loop`）；Modbus FC3 的 byteCount 是字节数不是寄存器数。
 - 全量：**TestRunner 1207 条 + UiProbe 701 条 + 两轮冒烟**全绿。
 
 ### 兼容性

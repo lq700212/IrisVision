@@ -269,6 +269,10 @@
     <Compile Include="Controls\DateTimePickerPopup.cs" />
     <!-- V2.18.62：圆形时钟表盘（拖动指针选时/分，替代两个数字框） -->
     <Compile Include="Controls\ClockDial.cs" />
+    <!-- V2.18.68：输入框内嵌下拉箭头（登录框"历史账号"入口；几何抽纯函数供回归用例直测） -->
+    <Compile Include="Controls\InputDropdownArrow.cs">
+      <SubType>Component</SubType>
+    </Compile>
     <!-- V2.18.61：把 DateTimePicker 的点击接到上面的卡片（子类化吞 WM_LBUTTONDOWN） -->
     <Compile Include="Utils\DtpClickAnywhere.cs" />
     <Compile Include="Models\AppConfig.cs" />
