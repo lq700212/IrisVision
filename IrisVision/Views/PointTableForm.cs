@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Data;
 using System.Drawing;
 using System.Linq;
 using System.Reflection;
@@ -47,6 +48,13 @@ namespace IrisVision.Views
     /// 【尺寸自适应】
     ///   弹窗高度按行数算（行少时紧凑、行多时长到上限后由表格自己出滚动条），
     ///   避免"只有 4 个点位却撑出 600px 空白"或"40 个点位只看到 5 行"。
+    ///
+    /// 【混淆红线（V2.18.71 现场事故）】
+    ///   两个下拉列的数据源**必须是 <c>DataTable</c>**，<b>绝不能</b>塞
+    ///   <c>List&lt;自定义类&gt;</c> 配 <c>DisplayMember = "属性名"</c>：发布版过 Obfuscar 会把
+    ///   私有嵌套类的属性名改名，而成员名是**编译期字符串**、不跟着改，DataGridView 按旧名反射
+    ///   就会抛 <c>"不存在名为 Display 的字段"</c>（Debug 版永远复现不了）。
+    ///   详细原因与正确写法见 <see cref="BindColumns"/> 与 <see cref="CamOption"/> 的注释。
     /// </summary>
     public partial class PointTableForm : Form
     {
@@ -78,20 +86,25 @@ namespace IrisVision.Views
         /// </summary>
         public Dictionary<int, List<StationProgramItem>> ResultTables { get; private set; }
 
-        /// <summary>相机下拉候选（Value=CameraId，Text=相机名）。</summary>
+        /// <summary>
+        /// 相机候选（内存载体：CameraId + 相机名）。
+        /// <para><b>【绝不要把它直接当 DataGridViewComboBoxColumn 的数据源】（V2.18.71 混淆事故血泪）</b>
+        /// 发布版要过 Obfuscar 混淆，私有嵌套类的 <c>Id/Name/Display</c> 属性名会被改名
+        /// （实测混淆后类名是 <c>a.H</c>、属性成了 <c>a/b/c</c>）；而
+        /// <c>DisplayMember = "Display"</c> 是<b>编译期字符串、不会跟着改</b>，
+        /// DataGridViewComboBoxCell 于是按旧名反射 → 抛
+        /// <c>System.ArgumentException: 不存在名为 Display 的字段。</c>
+        /// （V2.18.70 现场实拍：点【点位表…】按钮直接弹"未处理的异常"对话框）。
+        /// 所以两个下拉列的数据源统一走 <see cref="BindColumns"/> 里现建的 <c>DataTable</c>——
+        /// DataTable 的<b>列名是运行期数据、不经过类型反射</b>，混淆后照样按名匹配，从根上免疫。
+        /// 本类只作内存载体（重名时给下拉文案补 ID），属性名被混淆不影响任何功能。</para>
+        /// </summary>
         private sealed class CamOption
         {
             public int Id { get; set; }
             public string Name { get; set; }
             /// <summary>下拉里显示的文字：重名时补上 ID，保证用户能区分（"上相机 (2)"）。</summary>
             public string Display { get; set; }
-        }
-
-        /// <summary>程序号下拉候选（Value=-1 表示不切换）。</summary>
-        private sealed class ProgOption
-        {
-            public int Value { get; set; }
-            public string Text { get; set; }
         }
 
         /// <summary>
@@ -235,25 +248,37 @@ namespace IrisVision.Views
 
         /// <summary>
         /// 绑定相机列与程序号列的下拉候选。
-        /// <para>用 DataSource + ValueMember（Value 存整数）而不是字符串 Items：
-        /// 相机重名、程序号 "0" 与 "不切换" 这类场景靠 ID 才不会有歧义。</para>
+        /// <para><b>为什么数据源是 DataTable、而不是 List&lt;自定义类&gt;（V2.18.71 混淆事故的根治）</b>：
+        /// <c>DisplayMember</c>/<c>ValueMember</c> 只能填字符串，DataGridView 内部会用
+        /// <c>PropertyDescriptor</c> <b>按这个名字反射</b>数据源元素类型的属性。
+        /// 发布版经过 Obfuscar 混淆后自定义类的属性名全被改名、字符串却不会变，
+        /// 运行时必抛"不存在名为 X 的字段"（V2.18.70 现场实拍：点【点位表…】立即弹未处理异常）。
+        /// DataTable 的"列名"是<b>运行期数据</b>（由 <c>Columns.Add("Id", …)</c> 现建），
+        /// 不参与类型成员反射，混淆对它零影响 → 这类绑定从此免疫。</para>
+        /// <para>仍然用 ValueMember 存整数（而不是直接塞显示文本）：
+        /// 相机重名、程序号 0 与【不切换】这类场景靠 ID 才不会有歧义。</para>
         /// </summary>
         private void BindColumns()
         {
-            // 相机列
-            colCamera.DataSource = _cameras;
+            // ① 相机列：Id（写进单元格的值）+ Display（下拉里看到的文字）。
+            var camTable = new DataTable();
+            camTable.Columns.Add("Id", typeof(int));
+            camTable.Columns.Add("Display", typeof(string));
+            foreach (var cam in _cameras)
+                camTable.Rows.Add(cam.Id, cam.Display);
+            colCamera.DataSource = camTable;
             colCamera.DisplayMember = "Display";
             colCamera.ValueMember = "Id";
             colCamera.ValueType = typeof(int);
 
-            // 程序号列：【不切换】+ 0~127（0 是合法程序号，不是"未设置"）。
-            var progs = new List<ProgOption>
-            {
-                new ProgOption { Value = -1, Text = I18n.T("不切换", "No switch") }
-            };
+            // ② 程序号列：【不切换】+ 0~127（0 是合法程序号，不是"未设置"）。
+            var progTable = new DataTable();
+            progTable.Columns.Add("Value", typeof(int));
+            progTable.Columns.Add("Text", typeof(string));
+            progTable.Rows.Add(-1, I18n.T("不切换", "No switch"));
             for (int p = 0; p <= 127; p++)
-                progs.Add(new ProgOption { Value = p, Text = p.ToString(System.Globalization.CultureInfo.InvariantCulture) });
-            colProgram.DataSource = progs;
+                progTable.Rows.Add(p, p.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            colProgram.DataSource = progTable;
             colProgram.DisplayMember = "Text";
             colProgram.ValueMember = "Value";
             colProgram.ValueType = typeof(int);

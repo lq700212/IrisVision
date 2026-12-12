@@ -2095,6 +2095,22 @@ SubDirs 为空时用模型默认含 `{相机}` 的四层 `{年月日}/{SN}/{相�
 
 > 本部分保留原 `通讯接入.md` 的版本演进记录，最新在前。
 
+- V2.18.71（2026-12-12，修复混淆版点【点位表…】崩溃：下拉成员名反射）：
+  ① **根因**：`PointTableForm` 两个下拉列原是「`List<自定义类>` + `DisplayMember = "属性名"`」，
+  `DisplayMember`/`ValueMember` 只能填字符串，DataGridView 内部按这个名字**反射数据源元素类型的属性**；
+  发布版过 Obfuscar 会改私有嵌套类的属性名（类成 `a.H`）、编译期字符串却不变 →
+  现场点按钮即抛 `System.ArgumentException: 不存在名为 Display 的字段`（Debug/Release 未混淆版正常）。
+  ② **修法**：两个下拉列数据源改 **`DataTable`**（相机 `Id`/`Display`、程序号 `Value`/`Text`），
+  列名是运行期数据、不参与类型成员反射，混淆免疫；删除 `ProgOption`，`CamOption` 只作内存载体；
+  不使用 `SkipType`/`[Obfuscation]` 这类依赖混淆器配置的绕过。
+  ③ **发布守门**：`run-e2e-obf.ps1` 新增**第 0 步**跑 `scripts/PointTableProbe.cs`——加载被测产物、
+  按**构造签名**定位被改名的点位表窗体并真实构造（点位非空）、再反射校验两个下拉列的
+  `DataTable` 契约；结果写 UTF-8 日志（首行 `PROBE-PASS`/`PROBE-FAIL`），失败**阻断发布**（约 0.5s）。
+  ④ **回归**：TestRunner 新增 ㉝ 组 15 条（真实构造 / 列契约 / 源码白名单防回退），
+  `tests.ps1` 加 `/r:System.Data.dll`；全量 1269 + 737 + 两轮冒烟全绿。
+  ⑤ **口径沉淀**：`DisplayMember`/`ValueMember`/`DataPropertyName` 一类字符串成员名**只许**指向
+  `DataTable` 列名或 BCL 类型成员，**绝不许**指向主工程自定义类型（含私有嵌套类）的属性名。
+
 - V2.18.70（2026-12-12，弹窗不占任务栏 + 切回应用弹窗回前台 + Z121-B 点位 18 修正）：
   ① **跨栈共享窗口策略（库 V1.10.4 / WPF V2.7.4）**：新增
   `Kaleidoscope.UI/Shared/KxDialogWindowPolicy.cs`——零 UI 框架依赖、自带整数矩形 `KxRect`，

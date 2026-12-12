@@ -90,6 +90,68 @@ Write-Host "被测程序：$exe"
 Write-Host "配置模板：$template（只读，测试配置写被测目录副本）"
 Write-Host ""
 
+# ============================================================================
+#  第 0 步：混淆产物反射探针（V2.18.71 新增，最快、最独立的一层）
+# ----------------------------------------------------------------------------
+#  验什么：点位表窗体（PointTableForm）在**被测产物**上能不能构造出来。
+#  为什么单独一层：它的故障形态是"点【点位表…】按钮弹未处理异常"，
+#    而 e2e 全链路走的是 PLC/相机/报表，**根本不会打开这个弹窗**——V2.18.70 就是
+#    这么漏掉的（e2e 全 PASS，现场一点按钮就崩）。
+#  怎么做：按构造签名（混淆不改签名）找到被改名的窗体类型并真实构造，
+#    再反射校验两个下拉列的 DataTable 契约。耗时 ~0.5s，失败立即中止。
+# ============================================================================
+$probeCs = Join-Path $PSScriptRoot "PointTableProbe.cs"
+$csc = "D:\Program Files\Microsoft Visual Studio\18\Enterprise\MSBuild\Current\Bin\Roslyn\csc.exe"
+if (-not (Test-Path -LiteralPath $csc)) {
+    # 回落 .NET Framework 自带 csc（探针只用 C# 5 语法，两版都能编）
+    $csc = Join-Path $env:WINDIR "Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+}
+if (-not (Test-Path -LiteralPath $probeCs)) {
+    Write-Host "[FATAL] 缺少探针源码：$probeCs"
+    exit 2
+}
+if (-not (Test-Path -LiteralPath $csc)) {
+    Write-Host "[FATAL] 找不到 csc.exe（Roslyn 与 .NET Framework 两条都试过了）"
+    exit 2
+}
+
+$probeDir = Join-Path $env:TEMP ("IrisVision_PointTableProbe_" + $PID)
+New-Item -ItemType Directory -Path $probeDir -Force | Out-Null
+$probeExe = Join-Path $probeDir "PointTableProbe.exe"
+$probeLog = Join-Path $probeDir "probe.log"
+
+Write-Host "--- [0/1] 混淆产物反射探针（点位表窗体可构造性）---"
+& $csc /nologo /target:exe /platform:anycpu /codepage:65001 /out:$probeExe `
+    /r:System.dll /r:System.Core.dll /r:System.Data.dll `
+    /r:System.Drawing.dll /r:System.Windows.Forms.dll `
+    $probeCs
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $probeExe)) {
+    Write-Host "[FATAL] 探针编译失败（csc=$csc）"
+    Remove-Item $probeDir -Recurse -Force -ErrorAction SilentlyContinue
+    exit 2
+}
+
+# 探针自己写 UTF-8 日志文件，PowerShell 只读文件判定——不受控制台代码页影响。
+# （异常消息是中文，走管道会被按 GBK 解码成乱码，容易误判成"探针自身出错"）
+& $probeExe $appDir $probeLog *> $null
+$probeExit = $LASTEXITCODE
+if (Test-Path -LiteralPath $probeLog) {
+    Get-Content -LiteralPath $probeLog -Encoding UTF8 | ForEach-Object { Write-Host ("  " + $_) }
+} else {
+    Write-Host "  [WARN] 探针未写出日志文件"
+}
+Remove-Item $probeDir -Recurse -Force -ErrorAction SilentlyContinue
+
+if ($probeExit -ne 0) {
+    Write-Host ""
+    Write-Host "[PROBE-FAIL] 点位表窗体在被测产物上不可用（退出码 $probeExit）"
+    Write-Host "              这是发布阻断项：先看上方堆栈，确认 BindColumns 是否仍用"
+    Write-Host "              '自定义类型 + DisplayMember 字符串' 的写法（混淆必炸）。"
+    exit 1
+}
+Write-Host "[PROBE-PASS] 点位表窗体在被测产物上可构造、下拉列契约成立"
+Write-Host ""
+
 # ── 组装参数并执行 ──
 # 变量名用 $pyArgs 而非 $args：$args 是 PowerShell 自动变量（脚本未绑定参数），
 # 赋值会与内置语义纠缠，改用普通变量最稳。

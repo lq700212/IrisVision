@@ -1,5 +1,64 @@
 # 版本改动记录
 
+## V2.18.71（2026-12-12）修复混淆版点【点位表…】崩溃（下拉成员名反射）
+
+> 现场反馈：发布包（混淆版）在「窗口/点位与相机程序配置」弹窗里点【点位表…】，
+> 立刻弹未处理异常：`System.ArgumentException: 不存在名为 Display 的字段。`
+> 覆盖在 `System.Windows.Forms.DataGridViewComboBoxCell.InitializeDisplayMemberPropertyDescriptor`
+> ——**Debug 版一切正常，只有混淆后的发布版才复现**。
+
+### 改动范围
+
+1. **根因（混淆改属性名，编译期字符串不跟着改）**
+   - `PointTableForm` 两个下拉列原先用「`List<自定义类>` + `DisplayMember = "属性名"`」绑定：
+     相机列 `List<CamOption>` 配 `"Display"/"Id"`，程序号列 `List<ProgOption>` 配 `"Text"/"Value"`。
+     `DisplayMember`/`ValueMember` 只能填字符串，DataGridView 内部会用 `PropertyDescriptor`
+     **按这个名字反射数据源元素类型的属性**。
+   - 发布版过 Obfuscar 时，私有嵌套类的属性名被改名（实测类名成 `a.H`、属性名成 `a/b/c`），
+     而字符串 `"Display"` 是编译期常量不会变 → 反射找不到成员即抛异常。
+   - `Obfuscar` 的 `HideStrings=false`（V2.18.10 事故后固定）正是"字符串不变"的保证，
+     所以**这个坑不会因混淆配置变化而自愈**。
+
+2. **修法（根治，不依赖混淆器行为）**
+   - `PointTableForm.BindColumns()` 两个下拉列的数据源改 **`DataTable`**：
+     相机列建 `Id`(int)/`Display`(string) 两列，程序号列建 `Value`(int)/`Text`(string) 两列，
+     `DisplayMember`/`ValueMember` 指向**DataTable 的列名**——列名是运行期数据
+     （`Columns.Add("Id", …)` 现建），**不参与类型成员反射**，混淆对它零影响。
+   - 删除 `ProgOption` 类；`CamOption` 降级为纯内存载体（构造时填 DataTable 用），
+     并在类注释与 `BindColumns` 注释里写明"绝不要直接当 DataGridViewComboBoxColumn 的数据源"。
+   - 不采用 `[Obfuscation(Exclude=true)]` / `obfuscar.xml` 的 `SkipType`：那依赖混淆器配置，
+     将来新代码容易忘；`DataTable` 从根上免疫，且与"Models 命名空间必须跳过"那条红线互不干扰。
+   - 已排查同类隐患：主工程 `DataPropertyName` 0 处、`DisplayMember`/`ValueMember` 仅本文件两处、
+     无 `PropertyGrid`、`DataSource = List<T>` 仅原两行；其余 `KxPillComboBox` 都塞字符串项。
+
+3. **新增发布前守门：混淆产物反射探针（`scripts/PointTableProbe.cs`）**
+   - 加到 `.opencode/skills/irisvision-test/scripts/run-e2e-obf.ps1` 的**第 0 步**：
+     编译探针 → 加载被测目录里真实的 `IrisVision.exe` → 按**构造签名**（签名不受混淆影响）
+     找到被改名的点位表窗体 → 传入 2 台相机 + 3 个点位**真实构造**一遍 →
+     再反射校验两个下拉列"数据源是 DataTable、成员名指向真实列"的契约。
+   - 结果写 UTF-8 日志文件（首行 `PROBE-PASS`/`PROBE-FAIL`），调用方读文件判定，
+     不受控制台代码页影响（中文异常消息走管道会乱码误判）；失败**阻断发布**，耗时约 0.5s。
+   - **为什么必须单独一层**：e2e 全链路走 PLC/相机/报表，**根本不会打开这个弹窗**——
+     V2.18.70 就是这么漏掉的（e2e 35 条全 PASS，现场一点按钮就崩）。
+     实测对 V2.18.70 混淆产物：探针 `PROBE-FAIL` + 与现场完全一致的堆栈（`a.H` 即点位表窗体）。
+
+4. **回归锁（TestRunner ㉝ 组 15 条 + tests.ps1 加 `/r:System.Data.dll`）**
+   - 行为级：真实构造点位表窗体（**点位非空**才会走 `grid.Rows.Add`，空表构造成功说明不了问题）；
+   - 契约级：两个下拉列数据源必须是 `DataTable`，`ValueMember` 指向的列必须存在，
+     行数=3、相机候选=2、程序号候选=129（【不切换】+ 0~127）；
+   - 源码级：白名单（只允许 `PointTableForm.cs` 出现 `DisplayMember`/`ValueMember` 字符串绑定），
+     且该文件 `DataSource` 右值只能是 `new DataTable()` 或由它赋过值的变量——
+     将来谁改回 `List<自定义类>` 会立刻 FAIL 并提示先读 `BindColumns` 注释。
+
+### 优化点
+
+- 混淆版该弹窗从"点了就崩"恢复可用；下拉值与显示文字语义不变（相机按 CameraId、
+  程序号 -1=不切换、0~127 合法）。
+- 发布链多了一道**秒级**守门，覆盖"Debug 全绿、混淆才炸"这类最难在开发期发现的问题；
+  探针按签名定位、不写死混淆后的类名，混淆策略调整也不失效。
+- 已同步 `AGENTS.md` 混淆红线（`DisplayMember`/`ValueMember`/`DataPropertyName` 只许绑
+  DataTable 列名或 BCL 类型成员）、`docs/IrisVision.md` 第八部分、`README.md` 版本/用例数。
+
 ## V2.18.70（2026-12-12）弹窗不占任务栏 + 切回应用弹窗回前台（两栈共享策略）+ Z121-B 点位 18 程序号修正
 
 > 用户反馈："弹窗打开时任务栏多一个图标"；"从别的软件切回来，弹窗不在前台了"；

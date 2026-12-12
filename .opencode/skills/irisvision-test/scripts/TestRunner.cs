@@ -36,6 +36,7 @@
 // ═══════════════════════════════════════════════════════════════════════════
 using System;
 using System.Collections.Generic;
+using System.Data;             // ㉝ 混淆安全组要断言下拉数据源是 DataTable（tests.ps1 同步加 /r）
 using System.Drawing;
 using System.IO;
 using System.IO.Compression;   // ㉕ XLSX 导出用例要读 zip 包内 XML（tests.ps1 同步加 /r）
@@ -44,6 +45,7 @@ using System.Linq;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;   // ㉝ 扫源码里的“字符串成员名”下拉绑定
 using System.Threading;
 using System.Windows.Forms;   // ⑩ 组要 new DataGridView 单元格做 UI 取值用例（tests.ps1 同步加了 /r）
 using IrisVision.Controls;
@@ -138,6 +140,7 @@ internal static class TestRunner
         TestIconGlyphPaths();       // ㉚ V2.18.64 图标路径几何（自绘标题栏图标按钮，纯函数）
         TestInputDropArrow();       // ㉛ V2.18.68 历史账号下拉箭头几何（登录框，纯函数）
         TestDialogWindowPolicy();   // ㉜ V2.18.70 弹窗窗口策略（两栈共享：不进任务栏/owner/覆盖矩形/离场）
+        TestObfuscationSafety();    // ㉝ V2.18.71 混淆安全（下拉绑定不得依赖类型成员反射）
         TestI18n();               // ⑧ 放最后（改全局语言状态）
     }
 
@@ -4617,5 +4620,166 @@ internal static class TestRunner
         var fallback = InputDropdownArrow.ComputeBounds(tb, tb);
         Check("壳缺失回退文本框矩形：非空、仍在控件内、尺寸可点",
             fallback.Width >= 12 && fallback.Right <= tb.Right - 1 && fallback.Left >= tb.Left);
+    }
+
+    // ─────────────────── ㉝ 混淆安全：下拉绑定不得依赖类型成员反射（V2.18.71）───────────────────
+    /// <summary>
+    /// V2.18.71 混淆事故回归锁（现场实拍：发布包点【点位表…】弹"不存在名为 Display 的字段"）。
+    ///
+    /// 【事故链】<c>DataGridViewComboBoxColumn.DisplayMember/ValueMember</c> 只能填字符串，
+    ///   DataGridView 内部用 <c>PropertyDescriptor</c> <b>按这个名字反射</b>数据源元素类型的属性；
+    ///   Obfuscar 把私有嵌套类的属性名改掉、而编译期字符串不跟着改 → 运行时找不到成员即抛异常。
+    ///   <b>Debug / Release 未混淆版属性名不变，本地怎么点都正常</b>——所以必须有一条专门的锁，
+    ///   否则"发版才炸、开发永远复现不了"还会再发生一次。
+    ///
+    /// 【修法】下拉数据源统一用 <c>DataTable</c>：列名是运行期数据（<c>Columns.Add("Id", …)</c> 现建），
+    ///   不参与类型成员反射，混淆对它零影响。
+    ///
+    /// 【本组锁三层】
+    ///   ① <b>行为</b>：真实构造点位表窗体（<b>点位必须非空</b>——空表不会走 <c>grid.Rows.Add</c>，
+    ///      也就碰不到那段反射路径，构造成功反而说明不了问题）；
+    ///   ② <b>契约</b>：两个下拉列的数据源必须是 DataTable，且 ValueMember 指向真实存在的列；
+    ///   ③ <b>源码</b>：除点位表窗体白名单外，任何窗体/控件都不许出现"字符串成员名 + 自定义类型数据源"
+    ///      的新写法——将来新增下拉若忘了这条，本组 FAIL 会提醒先读 PointTableForm.BindColumns 注释。
+    /// 混淆<b>产物</b>的真实验证由发布前探针对混淆后的 exe 做（按构造签名找到被改名的窗体并真实构造），
+    /// 它能把这次的异常原样复现出来；本组保证源码层面不倒退。
+    /// </summary>
+    private static void TestObfuscationSafety()
+    {
+        Group("㉝ 混淆安全：下拉绑定不得依赖类型成员反射（V2.18.71）");
+
+        // ① 行为级：真实构造点位表窗体（2 台相机 + 3 个点位，保证走 Rows.Add）。
+        var cams = new List<CameraConfig>
+        {
+            new CameraConfig { CameraId = 2, Name = "上相机" },
+            new CameraConfig { CameraId = 1, Name = "下相机" },
+        };
+        var tables = new Dictionary<int, List<StationProgramItem>>
+        {
+            { 2, new List<StationProgramItem>
+                {
+                    new StationProgramItem { StationNo = 1, ProgramNo = 13 },
+                    new StationProgramItem { StationNo = 2, ProgramNo = 14 },
+                } },
+            { 1, new List<StationProgramItem>
+                {
+                    new StationProgramItem { StationNo = 1, ProgramNo = 5 },
+                } },
+        };
+        var windowMap = new List<WindowPointItem>
+        {
+            new WindowPointItem { CameraId = 2, StationNo = 1 },
+            new WindowPointItem { CameraId = 2, StationNo = 2 },
+            new WindowPointItem { CameraId = 1, StationNo = 1 },
+        };
+
+        PointTableForm form = null;
+        string buildError = null;
+        try { form = new PointTableForm("Z121-A", cams, tables, windowMap); }
+        catch (Exception ex) { buildError = ex.GetType().Name + "：" + ex.Message; }
+        Check("点位表窗体带点位可构造（混淆后此步曾抛“不存在名为 Display 的字段”）"
+            + (buildError == null ? "" : " → " + buildError),
+            form != null);
+
+        try
+        {
+            DataGridView grid = form == null ? null : FindFirstGrid(form);
+            Check("点位表里能找到 DataGridView", grid != null);
+            if (grid != null)
+            {
+                var combos = grid.Columns.OfType<DataGridViewComboBoxColumn>().ToList();
+                Eq("下拉列数量=2（相机 + 程序号）", 2, combos.Count);
+                Check("相机列数据源是 DataTable（列名运行期数据，混淆免疫）",
+                    combos.Count > 0 && combos[0].DataSource is DataTable);
+                Check("程序号列数据源是 DataTable",
+                    combos.Count > 1 && combos[1].DataSource is DataTable);
+
+                var camTable = combos.Count > 0 ? combos[0].DataSource as DataTable : null;
+                var progTable = combos.Count > 1 ? combos[1].DataSource as DataTable : null;
+                Check("相机列 ValueMember=\"Id\" 且 DataTable 里真有 Id/Display 列",
+                    camTable != null && combos[0].ValueMember == "Id" && camTable.Columns.Contains("Id")
+                    && camTable.Columns.Contains("Display"));
+                Check("程序号列 ValueMember=\"Value\" 且 DataTable 里真有 Value/Text 列",
+                    progTable != null && combos[1].ValueMember == "Value" && progTable.Columns.Contains("Value")
+                    && progTable.Columns.Contains("Text"));
+
+                // 这条是"反射路径确实被走过"的证据：Rows.Add 的显示取值就靠 DisplayMember 解析。
+                Eq("表格行数=3（非空点位才会触发 Rows.Add 的成员解析）", 3, grid.Rows.Count);
+                Check("相机下拉候选=2 台（DataTable 行数）", camTable != null && camTable.Rows.Count == 2);
+                Eq("程序号下拉候选=129（【不切换】+ 0~127）", 129, progTable == null ? -1 : progTable.Rows.Count);
+            }
+        }
+        finally
+        {
+            if (form != null) { try { form.Dispose(); } catch { } }
+        }
+
+        // ② 源码级：白名单 = 点位表窗体那两处绑定；别处出现就 FAIL。
+        //    （BaseDirectory = IrisVision\bin\Debug，向上三级 = 仓库根，与 UiProbe 同口径。）
+        string repoRoot = Path.GetFullPath(Path.Combine(
+            AppDomain.CurrentDomain.BaseDirectory, @"..\..\.."));
+        var allowedFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "PointTableForm.cs" };
+        var offenders = new List<string>();
+        int scanned = 0;
+        foreach (string dir in new[] { @"IrisVision\Views", @"IrisVision\Controls", @"IrisVision\Utils" })
+        {
+            string full = Path.Combine(repoRoot, dir);
+            if (!Directory.Exists(full)) continue;
+            foreach (string file in Directory.GetFiles(full, "*.cs", SearchOption.TopDirectoryOnly))
+            {
+                scanned++;
+                string text = File.ReadAllText(file, Encoding.UTF8);
+                if (!Regex.IsMatch(text, @"\.(?:DisplayMember|ValueMember)\s*=\s*""[^""]+""")) continue;
+                string name = Path.GetFileName(file);
+                if (!allowedFiles.Contains(name)) offenders.Add(dir + "\\" + name);
+            }
+        }
+        Check("源码扫描覆盖到窗体目录（探针运行目录异常时本条会失败）", scanned > 10);
+        Check("除点位表窗外没有别的文件做“字符串成员名”下拉绑定"
+            + (offenders.Count == 0 ? "" : " → " + string.Join(", ", offenders)),
+            offenders.Count == 0);
+
+        // ③ 防改回：点位表下拉必须由 DataTable 现建，且 DataSource 右值只能是
+        //    new DataTable() 或本文件里由 new DataTable() 赋过值的变量——
+        //    自定义对象列表（_cameras / new List<X>）一律算倒退。
+        string ptPath = Path.Combine(repoRoot, @"IrisVision\Views\PointTableForm.cs");
+        bool ptHasTable = false, ptHasBadSource = false;
+        int sourceAssigns = 0;
+        if (File.Exists(ptPath))
+        {
+            string pt = File.ReadAllText(ptPath, Encoding.UTF8);
+            ptHasTable = pt.Contains("new DataTable()");
+
+            // 收集"由 new DataTable() 现建的变量名"（var t = new DataTable(); / DataTable t = new DataTable();）
+            var tableVars = new HashSet<string>(StringComparer.Ordinal);
+            foreach (Match m in Regex.Matches(pt, @"(?:var|DataTable)\s+([A-Za-z_]\w*)\s*=\s*new\s+DataTable\s*\("))
+                tableVars.Add(m.Groups[1].Value);
+
+            foreach (Match m in Regex.Matches(pt, @"col(?:Camera|Program)\.DataSource\s*=\s*([^;]+);"))
+            {
+                sourceAssigns++;
+                string rhs = m.Groups[1].Value.Trim();
+                bool isNewTable = Regex.IsMatch(rhs, @"^new\s+DataTable\s*\(");
+                bool isTableVar = tableVars.Contains(rhs);
+                if (!isNewTable && !isTableVar) ptHasBadSource = true;
+            }
+        }
+        Eq("点位表源码：两处下拉数据源赋值都在（相机列 + 程序号列）", 2, sourceAssigns);
+        Check("点位表源码：下拉数据源由 DataTable 现建（防改回 List<自定义类>）", ptHasTable);
+        Check("点位表源码：没有把内存列表直接当数据源（混淆必炸的写法）", !ptHasBadSource);
+    }
+
+    /// <summary>递归找控件树里第一个 DataGridView（㉝ 组辅助；⑩ 组已有 new DataGridView 的先例）。</summary>
+    private static DataGridView FindFirstGrid(Control root)
+    {
+        if (root == null) return null;
+        var self = root as DataGridView;
+        if (self != null) return self;
+        foreach (Control child in root.Controls)
+        {
+            DataGridView found = FindFirstGrid(child);
+            if (found != null) return found;
+        }
+        return null;
     }
 }
