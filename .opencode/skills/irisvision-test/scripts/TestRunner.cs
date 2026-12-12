@@ -52,6 +52,7 @@ using IrisVision.Services;
 using IrisVision.Utils;
 using IrisVision.Views;
 using Kaleidoscope.Security;
+using Kaleidoscope.UI;
 using Kaleidoscope.UI.WinForms;
 using Newtonsoft.Json;
 
@@ -4328,6 +4329,109 @@ internal static class TestRunner
         using (var none = KxIconPaths.Create(KxIconGlyph.None))
         {
             Eq("None 图标路径为空", 0, none.PointCount);
+        }
+
+        // ⑤ 角色/等级文字（V1.10.0）——"量"与"画"共用 RoleTextGap/RoleTextRightPad 同一套常量，
+        //    这里直接断言测量口径；像素级墨迹由 UiProbe ⑯ 组离屏绘制验证。
+        Eq("KxRoleTone.Muted 是默认枚举值 0", 0, (int)KxRoleTone.Muted);
+        using (var btn = new KxIconButton())
+        {
+            Check("新建 KxIconButton 默认不显示角色文字", !btn.ShowRoleText && !btn.HasRoleText);
+            Eq("新建 KxIconButton 默认文字档 = Muted", KxRoleTone.Muted, btn.RoleTone);
+            Eq("未开启角色文字时测量 = 正方形 28×28", new Size(28, 28), btn.MeasureRoleLayout(28));
+
+            btn.ShowRoleText = true;
+            btn.RoleText = "开发者";
+            int tw = btn.MeasureRoleTextWidth();
+            Size sz = btn.MeasureRoleLayout(28);
+            Check("开启后角色文字宽度 > 0", tw > 0);
+            Eq("开启后控件高度仍 = 图标边长 28", 28, sz.Height);
+            // 宽度 = 边长 + 图标/文字间距 6 + 文字宽 + 右侧抗锯齿余量 2（与绘制同源常量）
+            Eq("开启后控件宽度 = 28 + 6 + 文字宽 + 2", 28 + 6 + 2, sz.Width - tw);
+
+            // V1.10.0：角色模式下图标本体默认跟随文字色（用户实拍"这个 Icon 的颜色也要同步变化"）。
+            // 覆盖顺序也验证一遍：显式 RoleGlyphColor 只改图标，不回头改文字色。
+            btn.RoleTone = KxRoleTone.Warn;
+            btn.RoleTextColor = Color.FromArgb(217, 119, 6);
+            Eq("角色模式下图标色默认跟随文字色",
+                btn.RoleTextColor.ToArgb(), btn.RoleGlyphColor.ToArgb());
+            btn.RoleGlyphColor = Color.FromArgb(31, 108, 160);
+            Check("显式 RoleGlyphColor 只覆盖图标、不改文字色",
+                btn.RoleGlyphColor.ToArgb() != btn.RoleTextColor.ToArgb()
+                && btn.RoleTextColor.ToArgb() == Color.FromArgb(217, 119, 6).ToArgb());
+
+            btn.RoleText = "";
+            Check("文字清空后即使开关打开也按关闭处理", !btn.HasRoleText);
+            Eq("文字清空后测量回到正方形 28×28", new Size(28, 28), btn.MeasureRoleLayout(28));
+        }
+
+        // ⑥ 跨栈共享内核（V1.11.0）——KxIconButton 的动效参数/关键帧/涟漪光弧/角色布局
+        //    唯一事实来源 = Shared/KxIconButtonCore.cs（WinForms 与 WPF 的 csproj 链接同一份源文件）。
+        //    这里锁"表本身"（数值别被随手改走）与"控件转发"（控件别又偷偷写死一份），
+        //    防止两栈动效再次各改各的、慢慢走偏。
+        Eq("内核默认图标比例 0.5", 0.5f, KxIconButtonCore.DefaultGlyphRatio);
+        Eq("内核默认按压缩放 0.92", 0.92f, KxIconButtonCore.DefaultPressScale);
+        Eq("内核动画帧间隔 15ms", 15, KxIconButtonCore.AnimIntervalMs);
+        Eq("内核松手回弹 130ms", 130, KxIconButtonCore.PressReleaseMs);
+        Eq("内核涟漪时长 500ms", 500, KxIconButtonCore.RippleMs);
+        Eq("内核动效默认 600ms", 600, KxIconButtonCore.DefaultMotionDurationMs);
+        Check("内核 WPF 默认时长与毫秒口径一致（0.6s = 600ms）",
+            Math.Abs(KxIconButtonCore.DefaultMotionDurationSeconds - 0.6) < 1e-9);
+        Eq("内核 Wobble 关键帧 6 个", 6, KxIconButtonCore.WobbleTimes.Count);
+        Eq("内核 Nod 关键帧 4 个", 4, KxIconButtonCore.NodTimes.Count);
+        Eq("Wobble 起手 0°", 0f, KxIconButtonCore.WobbleAngleAt(0f));
+        Eq("Wobble 0.18 甩到 -14°", -14f, KxIconButtonCore.WobbleAngleAt(0.18f));
+        Eq("Wobble 0.42 回摆 +12°", 12f, KxIconButtonCore.WobbleAngleAt(0.42f));
+        Eq("Wobble 0.64 收 -7°", -7f, KxIconButtonCore.WobbleAngleAt(0.64f));
+        Eq("Wobble 收尾归零", 0f, KxIconButtonCore.WobbleAngleAt(1f));
+        Eq("Nod 0.28 点下 +2.2px", 2.2f, KxIconButtonCore.NodOffsetAt(0.28f));
+        Check("Nod 0.62 回弹 -0.4px",
+            Math.Abs(KxIconButtonCore.NodOffsetAt(0.62f) - (-0.4f)) < 1e-4f);
+        Eq("Nod 收尾归零", 0f, KxIconButtonCore.NodOffsetAt(1f));
+        Check("Piecewise 越界夹到首/末值",
+            KxIconButtonCore.Piecewise(-1f, new[] { 0f, 1f }, new[] { 10f, 20f }) == 10f
+            && KxIconButtonCore.Piecewise(2f, new[] { 0f, 1f }, new[] { 10f, 20f }) == 20f);
+        Check("Piecewise 长度不一致返回 0（防御坏表）",
+            KxIconButtonCore.Piecewise(0.5f, new[] { 0f }, new[] { 10f, 20f }) == 0f);
+        Check("EaseOutCubic(0.5) = 0.875（缓出三次）",
+            Math.Abs(KxIconButtonCore.EaseOutCubic(0.5f) - 0.875f) < 1e-6);
+        Eq("EaseInOutQuad(0.5) = 0.5（中段匀速）", 0.5f, KxIconButtonCore.EaseInOutQuad(0.5f));
+        Eq("Spin 顺时针一整圈 360°", 360f, KxIconButtonCore.SpinDegrees);
+        Eq("Flip 逆时针一整圈 -360°", -360f, KxIconButtonCore.FlipDegrees);
+        Eq("涟漪起点 0.55r", 0.55f, KxIconButtonCore.RippleStartRatio);
+        Eq("涟漪末端 1.00r", 1f, KxIconButtonCore.RippleEndRatio);
+        Eq("涟漪峰值 alpha 190", 190, KxIconButtonCore.RipplePeakAlpha);
+        Eq("涟漪起点 alpha = 峰值", 190, KxIconButtonCore.RippleAlpha(0f));
+        Eq("涟漪末端 alpha 归零", 0, KxIconButtonCore.RippleAlpha(1f));
+        Eq("光弧总角 -360°", -360f, KxIconButtonCore.ArcTotalDegrees);
+        Eq("光弧弧长 90°", 90f, KxIconButtonCore.ArcSweepDegrees);
+        Eq("光弧峰值 alpha 230", 230, KxIconButtonCore.ArcPeakAlpha);
+        Eq("光弧 t=0 未亮起", 0, KxIconButtonCore.ArcAlphaAt(0f));
+        Eq("光弧 14% 处升到峰值", 230, KxIconButtonCore.ArcAlphaAt(0.14f));
+        Eq("光弧收尾归零", 0, KxIconButtonCore.ArcAlphaAt(1f));
+        Check("光弧强度曲线先升后降（0.14 为峰）",
+            Math.Abs(KxIconButtonCore.ArcIntensity(0.14f) - 1f) < 1e-5
+            && KxIconButtonCore.ArcIntensity(0.07f) < 0.6f
+            && KxIconButtonCore.ArcIntensity(0.57f) < 0.6f);
+        Eq("角色布局：无文字返回正方形", 28, KxIconButtonCore.MeasureRoleLayoutWidth(28, 0));
+        Eq("角色布局：28 + 间距 6 + 文字 40 + 余量 2 = 76", 76,
+            KxIconButtonCore.MeasureRoleLayoutWidth(28, 40));
+        Eq("角色布局：边长低于下限 12 时按 12", 12, KxIconButtonCore.MeasureRoleLayoutWidth(4, 0));
+        Eq("角色模式圆心 = 1 + r", 15f, KxIconButtonCore.RoleShellCenterX(14f));
+        Eq("角色文字左边 = 圆心 + r + 6", 35f, KxIconButtonCore.RoleTextLeft(15f, 14f));
+
+        // 控件转发锚点：WinForms 属性的默认值/夹紧必须仍是内核的那几个数
+        using (var coreBtn = new KxIconButton())
+        {
+            Eq("控件默认动效时长转发内核 600ms", KxIconButtonCore.DefaultMotionDurationMs, coreBtn.MotionDurationMs);
+            Eq("控件默认图标比例转发内核 0.5", KxIconButtonCore.DefaultGlyphRatio, coreBtn.GlyphRatio);
+            Eq("控件默认按压缩放转发内核 0.92", KxIconButtonCore.DefaultPressScale, coreBtn.PressScale);
+            coreBtn.GlyphRatio = 5f;
+            Eq("图标比例上限夹到 0.9", KxIconButtonCore.MaxGlyphRatio, coreBtn.GlyphRatio);
+            coreBtn.PressScale = 5f;
+            Eq("按压缩放上限夹到 1.0", KxIconButtonCore.MaxPressScale, coreBtn.PressScale);
+            coreBtn.MotionDurationMs = 1;
+            Eq("动效时长下限夹到 80ms", KxIconButtonCore.MinMotionDurationMs, coreBtn.MotionDurationMs);
         }
     }
 }

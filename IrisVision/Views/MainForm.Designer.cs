@@ -11,7 +11,7 @@ namespace IrisVision.Views
     /// 仍在 MainForm.cs 中生成，不放进这里。
     /// 【重要】整体顺序请参考 MainForm.cs 类注释里的 ASCII 布局图。
     ///   ┌──────────────────────────────────────────────────────────────┐
-    ///   │ _appTitleBar（V2.18.64，Dock=Top，库内 KxTitleBar，40px）      │
+    ///   │ _appTitleBar（V2.18.64，Dock=Top，库内 KxTitleBar，44px）      │
     ///   │   [图标] 光阑视界            [登录▣][设置⚙]   ─  □  ✕        │
     ///   ├──────────────────────────────────────────────────────────────┤
     ///   │ pnlTitleBar（Dock=Top，48px，业务条）                          │
@@ -170,7 +170,8 @@ namespace IrisVision.Views
             // 图标=人像（KxIconGlyph.User），点击动效=Nod（轻轻点头，账号类入口的克制动效，
             // 与 WPF 版 KxIconButton 同语义）。位置由 KxTitleBar.HostArea 摆在
             // 顶部标题栏【设置】左侧、系统三钮之前（见 MainForm.InitAppTitleBar）。
-            // 未登录=纯人像；已登录=右下角亮一个绿色小圆点（BadgeVisible），账号名/角色走 ToolTip。
+            // 未登录=纯人像；已登录=人像与右侧等级文字同色（橙/蓝/灰），账号名与角色走 ToolTip。
+            // V2.18.67 起不再画右下角绿色小圆点（BadgeVisible 能力留在库里、本宿主不用）。
             this.btnLogin.BackColor = System.Drawing.Color.Transparent;
             this.btnLogin.Glyph = Kaleidoscope.UI.WinForms.KxIconGlyph.User;
             this.btnLogin.ClickMotion = Kaleidoscope.UI.WinForms.KxIconMotion.Nod;
@@ -407,9 +408,11 @@ namespace IrisVision.Views
             this.AutoScaleDimensions = new System.Drawing.SizeF(8F, 19F);
             this.AutoScaleMode = System.Windows.Forms.AutoScaleMode.Font;
             this.BackColor = System.Drawing.Color.FromArgb(((int)(((byte)(240)))), ((int)(((byte)(245)))), ((int)(((byte)(250)))));
-            // V2.18.64：+40 = 顶部自绘标题栏（KxTitleBar，BarHeight=40）的高度，
-            // 保证"窗口化还原尺寸"下内容区高度与旧版一致（无边框窗客户区 = 整个窗口）。
-            this.ClientSize = new System.Drawing.Size(1400, 860);
+            // 客户区高度 = 业务区 820 + 顶部自绘标题栏高度（无边框窗客户区 = 整个窗口）：
+            // V2.18.64 标题栏 40 → ClientSize 860；V2.18.65 标题栏 40 → 44（库默认值），
+            // 给放大到 34px 的【登录】【设置】图标按钮留出上下各 5px 呼吸空间
+            // （40 高时只剩 3px，圆几乎顶满整条）→ ClientSize 864，业务区仍是 820px。
+            this.ClientSize = new System.Drawing.Size(1400, 864);
             this.Controls.Add(this._appTitleBar);
             this.Controls.Add(this.pnlWindowScroll);
             this.Controls.Add(this.pnlStatusBar);
@@ -439,14 +442,14 @@ namespace IrisVision.Views
             // 宿主两个图标按钮、最大化策略全部由 MainForm.InitAppTitleBar() 运行时装配
             // （那里能拿到 AppTheme / I18n / AppIcon 与窗体自己的状态字段）。
             this._appTitleBar.AutoHeight = true;
-            this._appTitleBar.BarHeight = 40;
+            this._appTitleBar.BarHeight = 44;   // V2.18.65：库默认值，容纳 34px 图标按钮
             this._appTitleBar.Dock = System.Windows.Forms.DockStyle.Top;
             this._appTitleBar.Name = "appTitleBar";
             this._appTitleBar.ShowSystemButtons = true;
             this._appTitleBar.ShowMinimizeButton = true;
             this._appTitleBar.ShowMaximizeButton = true;
             this._appTitleBar.ShowCloseButton = true;
-            this._appTitleBar.Size = new System.Drawing.Size(1400, 40);
+            this._appTitleBar.Size = new System.Drawing.Size(1400, 44);
             this._appTitleBar.TabIndex = 0;
             this._appTitleBar.Title = "光阑视界";
             // SendToBack：Dock 布局按 z-order 从后往前处理，index 最小的最后扣边 = 排在最上方；
@@ -480,7 +483,7 @@ namespace IrisVision.Views
         private Label lblOk;
         private Label lblNg;
         private Label lblSep2;
-        private Kaleidoscope.UI.WinForms.KxIconButton btnLogin;   // 登录/账号图标按钮（V2.18.64：88×30 文字胶囊 → 28×28 圆形图标）；未登录=人像，已登录=右下绿点
+        private Kaleidoscope.UI.WinForms.KxIconButton btnLogin;   // 登录/账号图标按钮（V2.18.64：88×30 文字胶囊 → 28×28 圆形图标）；未登录=人像，已登录=人像与等级文字同色（V2.18.67 起无右下绿点）
         private Kaleidoscope.UI.WinForms.KxIconButton btnAbout;   // 设置图标按钮（V2.18.64：88×30 文字胶囊 → 28×28 圆形图标）；齿轮 + Spin 动效，点击弹下拉
         private Kaleidoscope.UI.WinForms.KxTitleBar _appTitleBar;  // 顶部自绘标题栏（V2.18.64）：图标+软件名+两个图标按钮+系统三钮
         private Kaleidoscope.UI.WinForms.KxPillButton btnSettlePiece;   // 结算本件按钮（V2.18.12）：从选项下拉移出常驻，高频测试用

@@ -351,6 +351,11 @@ namespace IrisVision.Views
 
             // ③ 右侧宿主图标按钮：登录（人像+Nod）/ 设置（齿轮+Spin）。
             //    尺寸按 DPI 在 LayoutAppTitleBarHostItems 里算；这里先塞进容器。
+            //    V2.18.65：图标占比从库默认 0.5 提到 0.6——用户反馈"太小、不醒目"，
+            //    0.5 时 34px 壳里图标只有 17px，线条视觉重量明显不足（现场截图坐实）。
+            //    GlyphRatio 是幂等属性（同值直接返回），OnShown 复调也无副作用。
+            btnLogin.GlyphRatio = TitleIconButtonGlyphRatio;
+            btnAbout.GlyphRatio = TitleIconButtonGlyphRatio;
             _appTitleBar.AddHostItem(btnLogin);
             _appTitleBar.AddHostItem(btnAbout);
             LayoutAppTitleBarHostItems();
@@ -359,11 +364,31 @@ namespace IrisVision.Views
             ApplyAppTitleBarTheme();
         }
 
+        // ============================================================
+        // 标题栏图标按钮几何（V2.18.65）
+        //
+        // 【为什么从 28 调到 34】用户实拍反馈"这两个图标太小了、不醒目"：
+        //   28px 壳 + GlyphRatio 0.5 → 图标只有 14px、描边约 1.2px，在 44px 高的
+        //   标题栏上像两枚"小点"，既不像可点按钮、也不容易看清人像/齿轮语义。
+        //   34px 壳 + 0.6 → 图标约 20px、描边约 1.7px（KxIconPaths.StrokeWidthFor
+        //   会随尺寸等比换算），视觉重量提升约 45%，与右侧 40 宽的系统三钮比例协调。
+        // 【为什么不做成和系统钮一样高】图标按钮是"业务入口"、系统钮是"窗口操作"，
+        //   层级不同；等高会和关闭钮抢视线，反而显得杂乱。
+        // ============================================================
+
+        /// <summary>标题栏图标按钮的逻辑边长（像素，运行时按 DeviceDpi 再缩放）。</summary>
+        private const int TitleIconButtonSide = 34;
+
+        /// <summary>图标边长占按钮短边的比例（库默认 0.5 偏小，见上方注释）。</summary>
+        private const float TitleIconButtonGlyphRatio = 0.6f;
+
         /// <summary>
-        /// 标题栏右侧两个图标按钮的尺寸（V2.18.64）：28 逻辑像素 × DPI。
+        /// 标题栏右侧两个图标按钮的尺寸（V2.18.64 引入；V2.18.65 调大到 34）。
         /// <para>为什么不用设计器尺寸：这两个按钮是运行时加进 <c>KxTitleBar.HostArea</c> 的，
         /// 不参与设计器的 AutoScaleMode.Font 缩放，必须自己按 DeviceDpi 算；
         /// OnShown 与换肤时各调一次（此时窗口句柄已建，DeviceDpi 才是真实值）。</para>
+        /// <para>间距也在这里统一设：<c>AddHostItem</c> 默认给每个按钮 4px 左边距，
+        /// 34px 的圆挨在一起会显得挤（两个圆几乎相切），改成 10px 的呼吸间距。</para>
         /// </summary>
         private void LayoutAppTitleBarHostItems()
         {
@@ -371,9 +396,25 @@ namespace IrisVision.Views
             float scale = 1f;
             try { scale = DeviceDpi / 96f; } catch { scale = 1f; }
             if (scale <= 0f) scale = 1f;
-            int side = (int)Math.Round(28 * scale);
-            if (btnLogin.Width != side) btnLogin.Size = new Size(side, side);
-            if (btnAbout.Width != side) btnAbout.Size = new Size(side, side);
+            int side = (int)Math.Round(TitleIconButtonSide * scale);
+
+            // 设置按钮恒为正方形；登录按钮（V2.18.66）在已登录时按库的
+            // MeasureRoleLayout 算"圆形图标 + 角色等级文字"的总宽——测量与绘制同源，
+            // 未登录/无角色文字时它原样返回 side×side，与 V2.18.65 完全一致。
+            // ⚠️ 必须显式赋 Size：KxTitleBar.HostArea 是 FlowLayoutPanel，
+            // 只按子控件 Width + Margin 累计宽度，不读 PreferredSize/不自适应内容。
+            if (btnAbout.Width != side || btnAbout.Height != side)
+                btnAbout.Size = new Size(side, side);
+            Size loginSize = btnLogin.MeasureRoleLayout(side);
+            if (btnLogin.Size != loginSize)
+                btnLogin.Size = loginSize;
+
+            // 左边距按加入顺序排：第一个不额外留白（容器本身已离系统钮 8px 且靠右对齐），
+            // 第二个隔开 10 逻辑像素。Margin 变化后必须 PerformLayout 重算宿主区宽度/位置。
+            int gap = (int)Math.Round(10 * scale);
+            btnLogin.Margin = new Padding(0, 0, 0, 0);
+            btnAbout.Margin = new Padding(gap, 0, 0, 0);
+
             _appTitleBar.PerformLayout();
         }
 
@@ -403,10 +444,30 @@ namespace IrisVision.Views
                 {
                     if (btn == null) continue;
                     btn.BackColor = barBg;                    // 铺父色兜底（圆边不脏）
-                    btn.GlyphColor = AppTheme.TextPrimary;
-                    btn.HoverGlyphColor = AppTheme.PrimaryBlue;
+                    // V2.18.65："更醒目"的关键一步——常态图标用品牌蓝（正文深灰太"安静"，
+                    // 34px 的第一版仍像装饰）；蓝 = 可点操作，且与业务按钮同色系。
+                    // 悬停换"浅色主题更深 / 深色主题更亮"的一档，保证两种底色上都看得出状态变化。
+                    // 注意：登录按钮在"已登录角色模式"下，库会用 RoleGlyphColor（默认=RoleTextColor）
+                    // 画图标本体，本行的 GlyphColor 只决定"未登录"时的图标色（V2.18.66 用户要求
+                    // 图标与等级文字同色：开发者=橙 / 管理员=蓝 / 操作员=灰）。
+                    btn.GlyphColor = AppTheme.PrimaryBlue;
+                    btn.HoverGlyphColor = AppTheme.IsDark
+                        ? Color.FromArgb(120, 190, 240)      // 深色栏：提亮（更"发光"）
+                        : Color.FromArgb(31, 108, 160);      // 浅色栏：加深（浅蓝底上亮蓝会发灰）
                     btn.Invalidate();
                 }
+
+                // HostArea（FlowLayoutPanel）自成一层实色底：按钮只负责铺"父色"，
+                // 而父色就是 HostArea.BackColor（KxThemeTokens 沿父链取第一个不透明底）。
+                // 库只在创建时把它同步成 bar.BackColor，宿主换肤后不会自己跟——
+                // 不手动同步的话，按钮圆外四角与两钮之间的缝隙会露出系统灰（浅蓝栏上的脏块）。
+                if (_appTitleBar.HostArea != null)
+                    _appTitleBar.HostArea.BackColor = barBg;
+
+                // 登录按钮右侧的角色等级文字也要跟着换肤（V2.18.66）：
+                // 库默认色是 kaleidoscope 自己的 Token，与本工程品牌色不是一套，
+                // 这里显式对齐 AppTheme（橙/蓝/灰三档，深浅主题各取可读的一档）。
+                ApplyLoginRoleTextColor();
 
                 _appTitleBar.Invalidate();
             }
@@ -2106,7 +2167,9 @@ namespace IrisVision.Views
             lblSerialTitle.Text = I18n.T("序列号:", "Serial:");
             // 登录按钮（V2.18.16）：文本随会话状态——未登录"登录"，已登录显示账号名（过长截断）。
             // 单独抽方法：切语言、登录成功、退出登录三处都要刷，避免三处各写一遍。
-            // 【V2.18.64】图标按钮不再显示文字：改为"右下角绿点 + ToolTip 文案"表达已登录状态
+            // 【V2.18.64】图标按钮不再显示文字，改用 ToolTip 文案表达账号与角色；
+            // 【V2.18.66】已登录时按钮右侧显示等级文字（开发者/管理员/操作员）且与图标同色；
+            // 【V2.18.67】不再画右下角绿点——等级文字已足够表达身份。
             // （方法内部处理，名字仍叫 State 以对齐语义）。
             RefreshLoginButtonState();
             _loginTip = _loginTip ?? new ToolTip();
@@ -2761,21 +2824,100 @@ namespace IrisVision.Views
         /// 刷新登录图标按钮的状态（V2.18.16 的 RefreshLoginButtonText；V2.18.64 改图标按钮后更名）。
         /// <para><b>为什么不再显示文字</b>：按钮已改成 28×28 的圆形人像图标（用户要求
         /// "改为 icon 按钮"），没有地方放账号名。状态改用两件事表达：
-        /// ① 右下角亮一个绿色小圆点（已登录；未登录=纯人像）；
+        /// ① 右侧显示角色等级文字，且<b>图标本体与文字同色</b>（V2.18.66，库 V1.10.0）；
         /// ② 悬停 ToolTip 写全"当前账号 + 角色 + 可切换/退出"
         /// （文案见 <see cref="LoginButtonTipText"/>，三处刷新共用）。</para>
+        /// <para><b>V2.18.67 起不再画右下角绿点</b>（用户实拍要求删除）：人像右侧的等级文字
+        /// 已经把"已登录 + 什么身份"说清楚了，再挂一个圆点属于重复表达，也与图标本身的
+        /// 右下圆弧抢视线。库的 <c>BadgeVisible</c> 能力保留，只是本工程不再打开。</para>
         /// </summary>
         private void RefreshLoginButtonState()
         {
             if (btnLogin == null) return;
             bool signed = !(_currentRole == LoginRole.None || string.IsNullOrEmpty(_currentUser));
-            btnLogin.BadgeVisible = signed;
+
+            // V2.18.66：已登录时在圆形人像右侧显示"角色等级"文字，并按权限档着色
+            // （开发者=橙 / 管理员=蓝 / 操作员=灰，具体色值见 ApplyLoginRoleTextColor）。
+            // 未登录 = 关闭该模式；库保证关闭时绘制与 V2.18.65 逐像素一致（只有人像图标）。
+            btnLogin.ShowRoleText = signed;
+            btnLogin.RoleText = signed ? LoginRoleTextOf(_currentRole) : null;
+            btnLogin.RoleTone = LoginRoleToneOf(_currentRole);
+            ApplyLoginRoleTextColor();
+
             // Text 不参与绘制（图标按钮），但保留给无障碍/自动化测试读。
             btnLogin.Text = signed ? _currentUser : I18n.T("登录", "Login");
             btnLogin.AccessibleName = signed
                 ? I18n.T("当前账号：", "Signed in as ") + _currentUser
                 : I18n.T("登录", "Login");
             btnLogin.Invalidate();
+
+            // 角色文字宽窄随角色/语言变化 → 必须让标题栏重排（HostArea 只按 Width 累计）。
+            // 本方法在切语言、登录、退出登录、构造初始化四处都会被调，重排放在这里最省事。
+            LayoutAppTitleBarHostItems();
+        }
+
+        /// <summary>
+        /// 角色等级文字（V2.18.66）：与 RFIDPostPro 同口径，中文/英文随 I18n 切换。
+        /// <para>Admin 档在本工程里是"普通账号（含 admin 与自定义账号，可进系统配置）"，
+        /// 对操作员展示成"管理员"更直观（与 RFIDPostPro 的 Admin=管理员 对齐）。</para>
+        /// </summary>
+        private static string LoginRoleTextOf(LoginRole role)
+        {
+            switch (role)
+            {
+                case LoginRole.Developer: return I18n.T("开发者", "Developer");
+                case LoginRole.Admin: return I18n.T("管理员", "Administrator");
+                case LoginRole.Operator: return I18n.T("操作员", "Operator");
+                default: return "";
+            }
+        }
+
+        /// <summary>
+        /// 角色等级 → 库语义色档（V2.18.66）：
+        /// 开发者=Warn 橙 / 管理员=Info 蓝 / 其余=Muted 灰（与 RFIDPostPro 分级一致）。
+        /// </summary>
+        private static KxRoleTone LoginRoleToneOf(LoginRole role)
+        {
+            switch (role)
+            {
+                case LoginRole.Developer: return KxRoleTone.Warn;
+                case LoginRole.Admin: return KxRoleTone.Info;
+                default: return KxRoleTone.Muted;
+            }
+        }
+
+        /// <summary>
+        /// 登录按钮角色文字颜色（V2.18.66）：按当前语义档 + 深浅主题取 AppTheme 里可读的一档。
+        /// <para><b>为什么不直接用库 Token</b>：kaleidoscope 是靛青/青薄荷主题、本工程是品牌蓝，
+        /// 两套色板放同一根标题栏上会出现"两种蓝"。这里显式覆盖，库仍保留"档位→默认色"的兜底
+        /// （宿主不设 RoleTextColor 时也能用）。</para>
+        /// <para><b>图标同步</b>：库的 <c>RoleGlyphColor</c> 默认跟随 <c>RoleTextColor</c>，
+        /// 所以这里只设一次文字色，圆标里的人像图标会一起变色（用户实拍要求
+        /// "Icon 的颜色也要同步变化"）；切角色档 / 切深浅主题都会走到本方法。</para>
+        /// </summary>
+        private void ApplyLoginRoleTextColor()
+        {
+            if (btnLogin == null) return;
+            bool dark = AppTheme.IsDark;
+            switch (btnLogin.RoleTone)
+            {
+                case KxRoleTone.Warn:
+                    // 橙：浅色栏用深橙（217,119,6）保证对比度；深色栏提亮到 245,158,11。
+                    btnLogin.RoleTextColor = dark
+                        ? Color.FromArgb(245, 158, 11)
+                        : Color.FromArgb(217, 119, 6);
+                    break;
+                case KxRoleTone.Info:
+                    // 蓝：品牌蓝在深浅两色栏上都够亮，深色栏略提亮一档避免"发闷"。
+                    btnLogin.RoleTextColor = dark
+                        ? Color.FromArgb(100, 180, 235)
+                        : AppTheme.PrimaryBlue;
+                    break;
+                default:
+                    // 灰：用正文次级色（浅=100,100,100 / 深=170,170,170），比纯灰更贴主题。
+                    btnLogin.RoleTextColor = AppTheme.TextSecondary;
+                    break;
+            }
         }
 
         /// <summary>登录按钮悬停提示：未登录=提示点它登录；已登录=账号+角色+可切换/退出。</summary>
@@ -2783,16 +2925,9 @@ namespace IrisVision.Views
         {
             if (_currentRole == LoginRole.None || string.IsNullOrEmpty(_currentUser))
                 return I18n.T("点击登录账号", "Click to sign in");
-            string roleText;
-            if (_currentRole == LoginRole.Developer)
-                roleText = I18n.T("开发者", "Developer");
-            else if (_currentRole == LoginRole.Operator)
-                roleText = I18n.T("操作员", "Operator");
-            else
-                roleText = I18n.T("普通账号", "User");
             return I18n.T(
-                "当前账号：" + _currentUser + "（" + roleText + "）\n点击切换账号或退出登录",
-                "Signed in as " + _currentUser + " (" + roleText + ")\nClick to switch account or sign out");
+                "当前账号：" + _currentUser + "（" + LoginRoleTextOf(_currentRole) + "）\n点击切换账号或退出登录",
+                "Signed in as " + _currentUser + " (" + LoginRoleTextOf(_currentRole) + ")\nClick to switch account or sign out");
         }
 
         /// <summary>

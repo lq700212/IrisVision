@@ -1,5 +1,174 @@
 # 版本改动记录
 
+## V2.18.67（2026-12-12）删除【登录】按钮绿点 + 图标动效内核跨栈下沉
+
+> 用户要求："【登录】按钮下面的绿点删掉；WPF 与 WinForms 两份 `KxIconButton` 的重复逻辑
+> 抽成一份共用内核，避免两处各改一遍。"
+
+### 改动范围
+
+1. **主界面【登录】不再画右下角绿点**
+   - `MainForm.RefreshLoginButtonState()` 删除 `btnLogin.BadgeVisible = signed;`；
+     登录状态只由"图标与等级文字同色 + 右侧等级文字 + ToolTip"表达。
+   - **库的 `BadgeVisible` 能力保留**（其它宿主仍可用），只是本宿主不再赋值；
+     `MainForm.Designer.cs` 两处注释同步改为"已登录=人像与等级文字同色"。
+
+2. **库沉淀：`KxIconButton` 动效内核跨栈下沉（库 V1.10.2 / WPF V2.7.3）**
+   - 新增 `ThirdParty/kaleidoscope/Kaleidoscope.UI/Shared/KxIconButtonCore.cs`
+     （命名空间 `Kaleidoscope.UI`、零 UI 框架依赖）：动效节拍、缓动函数、Wobble/Nod 关键帧、
+     涟漪与光弧参数、角色文字布局算式。
+   - WinForms / WPF 两个 csproj 用
+     `<Compile Include="..\Shared\KxIconButtonCore.cs" Link="Shared\KxIconButtonCore.cs" />`
+     链接同一份源文件（与 `KxFrostCore` 同范式）。
+   - WinForms `KxIconButton`：删除本地 `Piecewise`/`EaseOutCubic`/`EaseInOutQuad`，
+     常量与动效计算全部改调内核（常量以 `const = KxIconButtonCore.*` 转发）。
+   - WPF `KxIconButton`：`PlayRipple`/`PlayArc`/`PlayWobble`/`PlayNod`/`PlayClickMotion`
+     与提醒循环间隔全部接入同一内核，新增 `BuildKeyFrames(...)` 把 `KxIconKeyEase`
+     映射成 `CubicEase` 或线性。
+
+3. **冒烟脚本时序加固（顺带修掉假红）**
+   - `.opencode/skills/irisvision-test/scripts/smoke.ps1`：启动后不再"固定等 8 秒直接判铺满"，
+     改为轮询"窗口已铺满工作区"（最多 20 秒）。慢机/首次 JIT 时曾抓到 `win=(0,0)-(0,0)`
+     与 `win=(804,332)-(1014,359)` 两个中间态，误报成产品 bug；
+     只等"宽高 > 200"也不够（`OnShown` 先摆窗口化尺寸、再最大化）。
+
+### 为什么
+
+- **绿点与等级文字表达重复**：等级文字已经用颜色区分身份，绿点在 34px 圆标上又小又抢视觉，
+  用户明确要求删；保留库能力是为了不误伤其它宿主。
+- **两栈各自硬编码同一套动效参数**：改一处漏一处（本轮 WPF 侧就散落 `0.5s`/`1.15`/`-360`
+  等常量）；共享内核让"数值 + 数学"只有一处事实来源，平台层只负责"怎么画"。
+- **不强行合成一个控件**：WinForms 用 GDI+ `Graphics`，WPF 用 `DrawingContext`/`Storyboard`，
+  绘制模型根本不同；共享参数与纯函数、分居绘制与动画承载，是两者的最优解。
+
+### 测试沉淀
+
+- `TestRunner` ㉚ 组新增 **46 条**内核断言：常量表（比例/缩放/节拍/时长/关键帧数量/
+  Wobble 角度/Nod 位移/缓动取值/Spin 与 Flip/涟漪/光弧/角色布局）、`Piecewise` 越界与坏表防御、
+  `ArcIntensity` 先升后降，以及 **WinForms 控件转发与夹紧**（防控件里又写死一份）。
+- 全量：**TestRunner 1207 条 + UiProbe 701 条 + 两轮冒烟**全绿。
+
+### 兼容性
+
+- 动效数值与接入前逐项等价（WinForms 仍 `600ms / 0.5 / 0.92`，WPF 涟漪仍 `0.5s`、
+  光弧仍 `1.15×`、峰值 `0.9`），只是常量搬家；库 API 无破坏性变更。
+- 绿点删除只影响本宿主显示，库行为不变。
+
+## V2.18.66（2026-12-12）标题栏【登录】按角色显示等级文字 + 自绘标题栏双击切换全屏
+
+> 用户要求："【登录】图标按钮登录后要像 RFIDPostPro 那样显示账号等级、用颜色区分，
+> 这套能力沉淀进库并带开关；另外自绘菜单栏双击要能像原生标题栏一样在全屏/小窗之间切换。"
+
+### 改动范围
+
+1. **【登录】图标按钮登录后显示等级文字（库 V1.10.0 `KxIconButton.ShowRoleText`）**
+   - 未登录：纯人像圆形图标（与原样一致，宽度仍是 34px 正方形）。
+   - 已登录：左侧人像圆标 + 右侧等级文字"开发者" / "管理员" / "操作员"。
+   - **颜色区分**：开发者=橙色（`StatusWarnStrong`）、管理员=品牌蓝（`Accent`）、
+     操作员=灰色（`Muted`）。由 `MainForm.LoginRoleToneOf` 映射，配色仍走 `AppTheme`，
+     切主题/切语言会自动刷新（`ApplyAppTitleBarTheme` → `ApplyLoginRoleTextColor`）。
+   - **图标本体与等级文字同色**（库 `RoleGlyphColor` 默认跟随 `RoleTextColor`）：
+     用户实拍要求"Icon 的颜色也要同步变化"——橙色人像 + 橙色"开发者"一眼可辨；
+     未登录时图标回到品牌蓝（`GlyphColor`），显式赋 `RoleGlyphColor` 也可保留品牌色。
+   - 宽度由 `LayoutAppTitleBarHostItems` 按 `btnLogin.MeasureRoleLayout(side)` 现算
+     （`side` 仍按 `DeviceDpi` 缩放），`btnAbout` 恒正方形；切换登录状态后整条宿主区重排。
+   - 等级文案随 `I18n` 双语：Developer/Admin/Operator ↔ 开发者/管理员/操作员。
+
+2. **自绘标题栏双击切换全屏/小窗（库 V1.10.0 `KxTitleBar` 修复）**
+   - 根因：`OnMouseDown` 按下即进系统非客户区拖拽循环（`WM_NCLBUTTONDOWN`），
+     第一下就被系统接管，WinForms 收不到 `DoubleClick`。
+   - 改法：按下只登记起点，鼠标移动超过 `SystemInformation.DragSize` 才真正拖窗；
+     单击不移动则正常触发 `OnDoubleClick` → `MaximizeToggle` → `MainForm.ToggleMaximizeForTitleBar`。
+   - 系统三钮仍按下立即响应；`HostArea` 空白处（两枚图标按钮之间的缝隙）同样支持双击。
+
+3. **库沉淀（`ThirdParty/kaleidoscope` V1.10.0）**
+   - `KxIconButton`：`ShowRoleText`/`RoleText`/`RoleTone`/`RoleTextColor`/`RoleGlyphColor`/
+     `HasRoleText`/`MeasureRoleLayout`/`MeasureRoleTextWidth` + `KxRoleTone` 枚举。
+     开关默认 `false`，关闭时绘制与 V1.9.0 逐像素一致。
+   - `KxTitleBar`：待定拖拽状态机（不改变外部 API）。
+
+### 为什么
+
+- **等级文字放库、开关默认关**：`KxIconButton` 已被其它宿主使用，可选增强必须默认不生效，
+  否则老界面宽度/像素会跟着变；打开后控件也不自己改尺寸，避免与 `HostArea`
+  "按子控件 Width+Margin 累加"的排布规则打架。
+- **图标与等级文字同色**（用户实拍要求"这个 Icon 的颜色也要同步变化"）：图标是入口锚点，
+  但身份档位需要"一眼可辨"——橙色人像 + 橙色"开发者"、蓝色人像 + 蓝色"管理员"；
+  若某些角色确实需要图标保持品牌色，显式赋 `RoleGlyphColor` 即可，两个属性互不干扰。
+- **双击必须先等移动阈值**：非客户区拖拽循环一旦进入就吞掉后续消息，这是自绘标题栏
+  做"双击最大化"的通用坑；延迟到超过拖拽阈值既保留拖窗手感，又让双击能到达 `OnDoubleClick`。
+
+### 测试沉淀
+
+- `TestRunner` ㉚ 组新增 **11 条**：`KxRoleTone.Muted=0`、新建按钮默认不显示/默认 Muted、
+  未开启时测量=正方形、开启后文字宽>0、高=边长、宽=边长+6+文字宽+2（同源常量）、
+  **角色模式下图标色默认跟随文字色**、**显式 `RoleGlyphColor` 只覆盖图标、不改文字色**、
+  清空文字按关闭、回到正方形。
+- `UiProbe` ⑯ 组新增 **15 条**：角色文字 10 条（默认关闭/默认 Muted/未开启测量正方形/
+  Warn≠Muted 色/开关+文字进入角色模式/宽度=图标+间距+文字且高=边长/离屏红色墨迹>8px/
+  **圆标内图标同步角色色**/**显式 `RoleGlyphColor` 覆盖后圆标变蓝且红墨迹消失**/
+  关闭后恢复正方形）+ 标题栏双击 5 条（`_dragPending` 字段存在/按下进待定/
+  未移动松开=普通单击且不最大化/`OnDoubleClick` 触发最大化）。
+- 全量：**TestRunner 1161 条 + UiProbe 699 条 + 两轮冒烟**全绿。
+
+### 兼容性
+
+- 库内 `KxIconButton` 默认关闭角色模式：其它宿主零像素/零尺寸变化；
+  `KxTitleBar` 仅改变"按下后何时开始拖窗"，单击、拖窗、系统三钮行为不变。
+- 主界面标题栏宽度变化只发生在已登录时；未登录仍是 34×34 正方形。
+
+## V2.18.65（2026-12-12）标题栏【登录】【设置】图标按钮调大、提高可辨识度
+
+> 用户附截图反馈："这两个图标按钮太小了，稍微调大一点，让它更醒目些。"
+> （红框圈的是右上角人像/齿轮两枚图标按钮；截图里它们比旁边的系统三钮明显小一圈、
+> 线条也偏细，看着像装饰而不是可点入口。）
+
+### 改动范围
+
+1. **按钮几何：28px → 34px，图标占比 0.5 → 0.6，间距 4px → 10px**
+   - `MainForm.LayoutAppTitleBarHostItems` 改用常量 `TitleIconButtonSide = 34`
+     （仍按 `DeviceDpi` 现算，运行时控件不吃设计器 AutoScale）；`GlyphRatio`
+     在 `InitAppTitleBar` 里设成 `TitleIconButtonGlyphRatio = 0.6f`。
+   - 效果：图标本体 14px → **20.4px**（34 × 0.6），描边 1.2px → **1.7px**
+     （`KxIconPaths.StrokeWidthFor` 随尺寸等比换算），视觉重量约 +45%。
+   - 两个圆挨着会显得挤，`Margin` 从库默认 4px 改为**第二个按钮 10px 左边距**。
+
+2. **配色：常态图标改品牌蓝，悬停分主题加深/提亮**
+   - 原常态 `AppTheme.TextPrimary`（深灰）在浅蓝标题栏上太"安静"，34px 第一版
+     仍像装饰；改为**品牌蓝 52,152,219**（= 可点操作、与业务按钮同色系）。
+   - 悬停：浅色主题加深到 31,108,160（亮蓝在浅底上会发灰）、深色主题提亮到
+     120,190,240；同时保留库自带的悬停柔光/描边。
+   - `ApplyAppTitleBarTheme` 里同步刷 `HostArea.BackColor = barBg`——宿主换肤后
+     库不会自己跟，不同步的话按钮圆外四角与两钮缝隙会露出系统灰。
+
+3. **标题栏 40px → 44px（库默认值），客户区高度 +4**
+   - 40px 栏里 34px 按钮上下只剩 3px，圆几乎顶满整条；44px 后上下各 5px，
+     与右侧 40px 宽的系统三钮比例更协调（仍刻意不做成等高：业务入口与窗口操作
+     是两个层级，等高会和关闭钮抢视线）。
+   - `MainForm.Designer`：`BarHeight = 44`、`Size = 1400×44`、
+     `ClientSize` 高度 860 → 864（**保持业务区仍是 820px**，内容不缩水）。
+
+### 测试沉淀
+
+- `UiProbe` ⑯ 组新增 V2.18.65 共 **10 条**：
+  - `GlyphRatio` 默认 0.5 / 越界夹到上限 0.9 / 夹到下限 0.2 / 可设 0.6（宿主口径）；
+  - **`AddHostItem` 会把宿主预设的 `Margin` 覆盖成 4px**（锁库现状：宿主必须在
+    `AddHostItem` 之后才能改间距，否则设了白设）；
+  - 复刻宿主调用链（改 `Margin` → `PerformLayout`）：**HostArea 宽 = 34+10+34**、
+    标题栏高度 = 44×DPI、**34px 按钮完整放进栏内**、按钮上下都不出宿主区；
+  - 同尺寸离屏对比 **0.6 的墨迹像素必须多于 0.5**（比例真的作用到绘制，不只是属性存在）。
+    ⚠️ 探针必须先 `form.Show()` 再 `PerformLayout`——`Show()` 本身不触发
+    `KxTitleBar.OnLayout`，隐藏时按钮 `Visible=false` 会让宿主区停在 32 高（探针首版
+    就踩了这个坑，真机因 `OnShown` 复调 `LayoutAppTitleBarHostItems` 不受影响）。
+- `smoke.ps1` 找自绘标题栏句柄的判据 40 → **44**（BarHeight 变了，不同步会"找不到句柄"）。
+- 全量：**TestRunner 1150 条 + UiProbe 684 条 + 两轮冒烟**全绿。
+
+### 兼容性
+
+- 库内 `KxIconButton` / `KxTitleBar` **零改动**（`GlyphRatio`、`HostArea`、`BarHeight`
+  本来就有），弹窗与其它窗体零影响。
+- 标题栏高度属主界面私有实现，UiLayout 的"设计尺寸基准取调用瞬间 ClientSize"口径不变。
+
 ## V2.18.64（2026-12-12）主界面改无边框自绘标题栏 + 【登录】【设置】改图标按钮
 
 > 用户要求："将软件的原生菜单栏删掉，改为自己定制的菜单栏；右上角三个按钮（最小化/全屏/关闭）
@@ -31,7 +200,8 @@
 3. **【登录】【设置】从 88×30 文字胶囊改为 28×28 圆形图标按钮**
    - 新增库控件 `KxIconButton` + `KxIconGlyph/KxIconPaths`（V1.9.0，一比一复刻 WPF 版：
      Spin/Wobble/Flip/Nod 四种语义动效 + 涟漪 + 按压回弹 + 悬停柔光/描边）。
-   - 登录 = 人像 + `Nod`（轻轻点头）；已登录右下角亮绿点（`BadgeVisible`），
+   - 登录 = 人像 + `Nod`（轻轻点头）；已登录右下角亮绿点（`BadgeVisible`；**V2.18.67 起绿点已删**，
+     登录状态改由等级文字与图标同色表达），
      账号名/角色走 ToolTip（`RefreshLoginButtonText` → `RefreshLoginButtonState`）。
    - 设置 = 齿轮 + `Spin`（转一圈 = 打开设置面板）；点击仍弹原 `DropdownMenu` 圆角卡片。
    - 两个按钮由 `KxTitleBar.AddHostItem` 加入标题栏右对齐区（系统钮左侧），

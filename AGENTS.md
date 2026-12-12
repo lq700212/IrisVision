@@ -228,8 +228,12 @@
 - **图标按钮 + 自绘主标题栏（V2.18.64，改主界面顶栏先读）**：库内新增 **`KxIconButton`**
   （圆形图标按钮，对标 WPF `Views/KxIconButton.cs`：悬停柔光/描边、按下整壳缩 0.92 回弹、
   点击涟漪、四种语义动效 `Spin`/`Wobble`/`Flip`/`Nod`、`ShowMotionArc` 光弧、`IsNudging` 提醒循环、
-  `BadgeVisible` 状态圆点；颜色全可显式覆盖）+ **`KxIconGlyph`/`KxIconPaths`**（24 网格线性图标，
-  基准描边 2.0、等比缩放、`StrokeWidthFor` 换算线宽）。主界面【登录】=人像+Nod、
+  `BadgeVisible` 状态圆点〔**V2.18.67 起本宿主不再使用**（登录状态只由等级文字+图标同色表达），
+  能力保留给其它宿主〕；颜色全可显式覆盖）+ **`KxIconGlyph`/`KxIconPaths`**（24 网格线性图标，
+  基准描边 2.0、等比缩放、`StrokeWidthFor` 换算线宽）。**动效数值唯一事实来源 =
+  `Kaleidoscope.UI/Shared/KxIconButtonCore.cs`（库 V1.10.2 跨栈下沉：节拍/缓动/Wobble+Nod
+  关键帧/涟漪/光弧/角色布局；WinForms 与 WPF 两 csproj `<Compile Link>` 同一份源文件，
+  **改数值只改这里、别在控件里写死**）**。主界面【登录】=人像+Nod、
   【设置】=齿轮+Spin，由 `KxTitleBar.AddHostItem` 放进标题栏 `HostArea`（右对齐在系统三钮左侧）。
   **`KxTitleBar` 同时扩了三处（都带默认值，弹窗零影响）**：`HostArea` 宿主控件区、
   `SystemButtonForeColor`/`SystemButtonHoverColor`/`SystemButtonCloseHoverColor`（浅色栏深色墨）、
@@ -315,27 +319,52 @@
   设计器改了尺寸常量不会同步，缩放比会算错（全局规范坑位 #12）。
 
 - **主窗体自绘标题栏（V2.18.64，改主界面顶栏/按钮先读）**：原生 Windows 标题栏已删，
-  顶部 = 库内 `KxTitleBar`（`_appTitleBar`，Dock=Top、`BarHeight=40`、`AutoHeight`、
+  顶部 = 库内 `KxTitleBar`（`_appTitleBar`，Dock=Top、`BarHeight=44`（V2.18.65）、`AutoHeight`、
   `SendToBack` 排最上）。**四条红线**：
   ① **`MaximizeBox=false` 必须保持**（否则 Win+↑/系统最大化会绕过自绘实现、盖任务栏）；
   ② **【登录】【设置】是 `KxIconButton` 图标按钮**（人像+Nod / 齿轮+Spin，库 V1.9.0），
   由 `KxTitleBar.AddHostItem` 加入 `HostArea`（右对齐在系统三钮左侧），尺寸按 `DeviceDpi` 在
   `LayoutAppTitleBarHostItems` 里算（运行时控件不吃设计器 AutoScale）；**别再改回文字胶囊按钮**
-  （业务条被挤爆就是这个原因）；
-  ③ **登录状态表达 = 人像右下角绿点 + ToolTip**（`RefreshLoginButtonState`），
-  **不要再往按钮上写账号名**（图标按钮不绘制文字）；
+  （业务条被挤爆就是这个原因）。**【V2.18.65 观感口径（用户实拍"太小、不醒目"后定稿）】**：
+  **34px 壳 + `GlyphRatio=0.6`（图标 ≈20px）+ 常态品牌蓝 `GlyphColor` + 两钮间距 10px**，
+  配合 `BarHeight=44`（40px 栏里 34px 圆上下只剩 3px）；`GlyphRatio` 是库属性（默认 0.5、
+  越界夹到 0.2~0.9）。**不要**为了"再大点"把按钮做到与系统三钮等高（40px+ 会与关闭钮抢视线、
+  挤掉标题文字），也**不要**改回深灰常态色（浅蓝栏上看着像装饰）；
+  ③ **登录状态表达 = 人像右侧等级文字 + ToolTip**（`RefreshLoginButtonState`；
+  **V2.18.67 起不再画右下角绿点**——`BadgeVisible` 能力仍留在库内、本宿主不赋值，
+  需要状态圆点的其它宿主照旧可用）：**等级文字（V2.18.66）= 库 V1.10.0 `ShowRoleText`**
+  （`RoleText`=开发者/管理员/操作员，`RoleTone`=`Warn`/`Info`/`Muted`，
+  颜色由 `ApplyLoginRoleTextColor` 按 `AppTheme` 刷，切主题/切语言自动刷新）。
+  **仍不要往按钮上写账号名**——等级是身份信息，账号名只在 ToolTip 与登录菜单里；
+  宽度必须由 `btnLogin.MeasureRoleLayout(side)` 现算（`LayoutAppTitleBarHostItems` 统一设
+  `Size` 后 `PerformLayout`），**绝不能给按钮设死宽度**（切角色/切语言会截字）。
+  **图标本体与等级文字同色**（库 `RoleGlyphColor` 默认跟随 `RoleTextColor`）：开发者=橙 /
+  管理员=蓝 / 操作员=灰（V2.18.66 用户实拍要求"这个 Icon 的颜色也要同步变化"）；
+  未登录时图标回到 `GlyphColor` 品牌蓝。若现场反馈操作员灰档像禁用入口，可给
+  `RoleGlyphColor` 显式赋品牌蓝，恢复"图标恒蓝、只有文字变色"；
   ④ **标题栏配色由 `ApplyAppTitleBarTheme` 统一刷**（`GradientFrom/To` 同色=纯色底、
   `TitleColor`、`SystemButtonForeColor` 深色墨、`HostArea` 底色同步），换肤链路
   `ApplyTheme` 末尾必须有这一句——`AppTheme.ApplyTo` 会跳过 `Kaleidoscope.UI.WinForms` 命名空间，
   库控件不会被自动上色。**验证别用 `CopyFromScreen` 猜**：UiProbe ⑯ 组用 `DrawToBitmap` 取像素
   （深色墨/图标墨迹），smoke 用真实点击自绘最大化钮。
+  ⑤ **两条库级坑（V2.18.65 探针坐实，改宿主布局必读）**：`AddHostItem` 会把每个控件的
+  `Margin` **覆盖成 4px 左边距**——宿主只能在 `AddHostItem` **之后**设间距（`LayoutAppTitleBarHostItems`
+  就是这么做的，设完必须 `PerformLayout()`）；且 **`form.Show()` 本身不触发 `KxTitleBar.OnLayout`**，
+  隐藏时按钮 `Visible=false` 会让 `LayoutHostArea` 把 HostArea 停在 `栏高−12`（AddHostItem 那一轮
+  算不到子控件高度），必须像 `OnShown` 那样**显式 `PerformLayout()`** 才会撑到按钮高并居中
+  （探针首版就因少这一句误判"按钮被裁"）。
+  ⑥ **双击切换全屏（V2.18.66，库 `KxTitleBar`）**：按下时只登记 `_dragPending` + 起点，
+  鼠标移动超过 `SystemInformation.DragSize` 才进系统拖拽循环（`DragHostWindow`）——
+  **别改回"按下立即 `WM_NCLBUTTONDOWN`"**（那会吞掉 `DoubleClick`，双击彻底失效）；
+  `OnDoubleClick` → `MaximizeToggle` → `MainForm.ToggleMaximizeForTitleBar` 是唯一实现，
+  宿主别再挂第二套；系统三钮仍按下立即响应，不受待定拖拽影响。
 
 - 类/方法/属性 PascalCase；私有字段 `_camelCase`；接口前缀 `I`。
 - 控件命名匈牙利前缀：`lbl`/`btn`/`txt`/`nud`/`cmb`/`pnl`/`grid`。
 - **界面文件头注释必须带 ASCII 布局图**（`Views/*.cs`、`Dialogs/*.cs` 类 XML 注释里，用 `┌─┐│└┘` 画），框内标注控件名与关键交互点，必须与实际布局一致。AI 无法看图，全靠这张文本图。
 - **串口/枚举配置值的存储约定**：停止位存字符串 `"1"`/`"15"`/`"2"`；校验位存标准枚举名 `None/Odd/Even/Mark/Space`。读写两端大小写兼容。参考 `Services/ScannerService.StopBitsFromString` / `ParityFromName`。
 - **OK/NG 现场习惯（必须）**：**OK = 绿色、NG = 红色**（矩形框 + 文字同色），颜色名可在 `appconfig.json` 的 `display.okColorName/ngColorName` 里配。
-- **用户系统与登录（V2.18.16，取代 V1.9.0/V1.12.0 的 admin/dev 双账号）**：账号表独立存 `Config\Users.ini`（`UserStore` 读写，`[Accounts] Count=N` + `AccountN.Name/Hash/Role`；运行时生成、`.gitignore` 已排除），**首次启动从 `SecurityConfig.AdminUser/AdminPasswordHash`、`DevUser/DevPasswordHash` 播种**——现场旧密码升级后照常可登录，之后账号表为唯一事实来源。三角色收口 `UserRoles`：`dev`（系统配置 + 软件调试/开发者模式 + 用户管理）、`user`（系统配置）、`operator`（仅登录标识身份）。**【设置】下拉菜单项按权限出项（V2.18.19，用户明确要求）**：`ShowAboutMenu` 现拼菜单，顺序=**系统配置**〔`CanOpenSystemConfig`：未启用登录校验时恒开〔旧行为〕；启用时仅 `LoginRole.Admin/Developer`〕→ **软件调试**〔`CanOpenDeveloperTools`：只认 `LoginRole.Developer`，不看登录校验开关；点击 `OpenDeveloperMode`〕→ 语言 → 主题 → 数据报表 → 软件授权。**点【系统配置】一律直弹 `SettingsForm`，不得再按角色分流跳开发者模式**（`OpenSettingsCore`）；菜单项弹出后到点击之间可能会话超时/切账号，`OpenSettings`/`OpenDeveloperMode` 都要按当前有效会话**再校验一次**（判据只认这两个 public static 纯函数，禁止另写角色比较；纯函数供 TestRunner ㉘ 直测）。**登录一次、会话保持**：`SecurityConfig.SessionTimeoutMinutes`（默认 30，0=本次运行不过期），会话只存内存、重启必须重新登录；时效判断统一走 `SessionPolicy.IsExpired`（纯函数，含"从未登录=过期、时钟回拨不踢人"边界，`MainForm.HasValidSession` 调用）。**密码只存 SHA-256、不存明文**；登录/改密/重置全走 `UserStore.Verify`/`SetPassword`，**界面禁止自行比对哈希**。记住密码按账号 DPAPI 加密存 `%LOCALAPPDATA%\IrisVision\`（`LoginStore`，`remembered_{账号}.dat` + `login.json`），登录任一账号会清掉**另一角色**的记住文件，防跨角色免密残留。主界面标题栏【登录】按钮：未登录点击弹 `LoginForm`；已登录显示账号名（>6 字符截断加 …），点击弹菜单（切换账号 / 用户管理〔仅开发者〕/ 退出登录）。**【设置】→【系统配置】需登录且账号有权限；【设置】按钮与【软件授权】永不置灰（否则未激活进不去授权=死锁）**。
+- **用户系统与登录（V2.18.16，取代 V1.9.0/V1.12.0 的 admin/dev 双账号）**：账号表独立存 `Config\Users.ini`（`UserStore` 读写，`[Accounts] Count=N` + `AccountN.Name/Hash/Role`；运行时生成、`.gitignore` 已排除），**首次启动从 `SecurityConfig.AdminUser/AdminPasswordHash`、`DevUser/DevPasswordHash` 播种**——现场旧密码升级后照常可登录，之后账号表为唯一事实来源。三角色收口 `UserRoles`：`dev`（系统配置 + 软件调试/开发者模式 + 用户管理）、`user`（系统配置）、`operator`（仅登录标识身份）。**【设置】下拉菜单项按权限出项（V2.18.19，用户明确要求）**：`ShowAboutMenu` 现拼菜单，顺序=**系统配置**〔`CanOpenSystemConfig`：未启用登录校验时恒开〔旧行为〕；启用时仅 `LoginRole.Admin/Developer`〕→ **软件调试**〔`CanOpenDeveloperTools`：只认 `LoginRole.Developer`，不看登录校验开关；点击 `OpenDeveloperMode`〕→ 语言 → 主题 → 数据报表 → 软件授权。**点【系统配置】一律直弹 `SettingsForm`，不得再按角色分流跳开发者模式**（`OpenSettingsCore`）；菜单项弹出后到点击之间可能会话超时/切账号，`OpenSettings`/`OpenDeveloperMode` 都要按当前有效会话**再校验一次**（判据只认这两个 public static 纯函数，禁止另写角色比较；纯函数供 TestRunner ㉘ 直测）。**登录一次、会话保持**：`SecurityConfig.SessionTimeoutMinutes`（默认 30，0=本次运行不过期），会话只存内存、重启必须重新登录；时效判断统一走 `SessionPolicy.IsExpired`（纯函数，含"从未登录=过期、时钟回拨不踢人"边界，`MainForm.HasValidSession` 调用）。**密码只存 SHA-256、不存明文**；登录/改密/重置全走 `UserStore.Verify`/`SetPassword`，**界面禁止自行比对哈希**。记住密码按账号 DPAPI 加密存 `%LOCALAPPDATA%\IrisVision\`（`LoginStore`，`remembered_{账号}.dat` + `login.json`），登录任一账号会清掉**另一角色**的记住文件，防跨角色免密残留。主界面标题栏【登录】图标按钮（V2.18.64 起是 `KxIconButton`，不再显示账号名）：未登录点击弹 `LoginForm`；已登录时右下角亮绿点 + 右侧显示**等级文字**（V2.18.66，开发者=Warn 橙 / 管理员=Info 蓝 / 操作员=Muted 灰；账号名只在 ToolTip 与菜单里），点击弹菜单（切换账号 / 用户管理〔仅开发者〕/ 退出登录）。**【设置】→【系统配置】需登录且账号有权限；【设置】按钮与【软件授权】永不置灰（否则未激活进不去授权=死锁）**。
 - **开发者账号 + 开发者模式（V1.12.0，V2.15.10 更名；V2.18.16 账号表独立）**：开发者账号在 `Config\Users.ini`（角色 `dev`，默认 `dev`/`dev123`，旧配置首次启动自动播种）。登录后【设置】下拉按权限出项（V2.18.19）：`dev` → 【系统配置】+【软件调试】（后者进开发者模式 DeveloperModeForm），`user` → 只出【系统配置】，`operator` → 两个入口都不出（仅登录标识身份）。**开发者模式窗体约定（必须遵守）**：① 只做通讯手动验证、不产生任何配置改动（**账号管理区例外，见 ④**）；② **复用主窗体传入的 `_plc`/`_cameras`/`_scanners` 实例、绝不新建 TcpClient/串口/连接**（内部 EnsureConnected 惰性建连缓存复用；扫码枪为设备主动推码，只订阅 `SerialNumberScanned` 事件收码、不重复 Open，可调 `SendTrigger()` 手动重发触发指令），关闭时不 Dispose 这些服务；③ 所有网络 IO 走后台线程 + SafeInvoke 回 UI（红线同 UI 禁 IO）；④ **账号管理（V2.15.10；V2.18.16 改读写 `UserStore`）**：窗体顶部"账号管理"区（grpAccount）表格列全部账号（密码只显示掩码），开发者可对任一账号【重置密码】——校验"新密码≥6位 + 两次一致"→ `UserStore.SetPassword` 只落 SHA-256 哈希 → `LoginStore.ClearPassword` 清该账号记住记录；**双击表格进 `UserManagerForm`**（新增/删除账号）；**除账号管理外本窗体仍不产生任何配置改动**。新增测试入口若需连设备，先找 MainForm 是否已有该服务实例，有了就传引用复用。**T2 取图存图（V1.12.24）**：`btnTriggerRead`（"触发+判定T2（取图存图）"）触发成功后复用主窗体传入的 `_imageStore` 与相机配置（`FtpUploadDir`）扫该相机 FTP 目录取最新 jpeg+iv4p → `picTestShot` 闪图 → `SaveImageFilePair` 存进主窗体配置存图目录（**点位固定 1**、判定 OK/NG、打开窗体时 SN 快照），结果/路径进日志；点 T1 只验证触发链路不取图存图。**【西门子 PLC 测试页（V2.18.6，改前必读）】**窗体已改 `TabControl` 两页：页1【汇川 PLC / 设备】=原五区（账号管理/相机/扫码枪/汇川 PLC，`AutoScroll`，坐标不变），页2【西门子 PLC（MES 中转）】=S7-300 单点发信号；`grpLog` 固定在窗体底部、两页共享（`Bottom|Left|Right`），**切页不得丢日志**。**【V2.18.46 布局口径（改尺寸先读）】**：账号表 `dgvAccounts` 用 **`AutoSizeColumnsMode=Fill`**——DataGridView 的**列宽是固定像素、不随 `Control.Scale` 缩放**，0.8 倍窗口下 4 列合计 720 > 表格 589 会出横向滚动条并吃掉一行高度（第二个账号被切半）；表高 150（三个内置账号 admin/dev/Operator 一屏可见，原 78 只能看 2 行）；窗体宽 840 / `tabMain` 816 / 页签 808 是为竖直滚动条留余量（分组 768+左偏移 8 > 可视 771 会让页1 多一条横向滚动条）。回归锚点 = UiProbe ⑫ 组。S7 页红线：① **复用 MainForm 传入的 `_s7Relay`（`S7RelayService`）实例，绝不 `new SiemensS7Net` 直连**——测试必须是正式链路（同一连接/同一把锁/同一"失败→断连→指数退避"）；② 读写只走 `SuspendBackgroundWrite` / `EnsureConnectedForTest` / `TestRead` / `TestWrite` 四个测试接口，不暴露裸连接；③ **测试手发信号前必须暂停后台自动写入**（否则正式写线程每 200ms 重写心跳/队列把手发值覆盖），心跳翻转开始自动勾选暂停、**关闭窗体 `OnFormClosed` 必须复位 `SuspendBackgroundWrite=false` 并停两个定时器**（暂停期间 SN/判定仍进缓存与队列不丢件）；④ 全部 S7 IO 走 `Task.Run` + `SafeInvoke`（UI 禁 IO），状态灯用 `Forms.Timer` 只读 `IsConnected`（1s，无 IO），心跳翻转用 `System.Threading.Timer` + `Interlocked` 重入令牌（网络慢跳本轮、失败自动停）；⑤ 信号字节组装**只调 `Utils/S7SignalCodec`**（**布尔走 `BuildBooleanBit`/`ParseBooleanBit` 按位**、条码 `BuildBarcodeBytes` 按 S7 `String[N]`（2 字节头+ASCII，默认 20 字节）、Result `BuildReal` 4 字节大端），禁止窗体各写一套；⑥ 预置 6 信号偏移与 4 个位号**取自 `S7RelayConfig`**（跟随现场配置），不得写死 4200/8400 一套；⑦ 写按钮后**自动读回一次**并在日志/表格显示字节，便于现场对照 MES。
 - **扫码枪触发指令（V1.12.1，基恩士 SR 无协议）**：Tcp 模式下扫码枪**不是连上就回数据**，上位机须先发一条打开激光/开始读取的指令（`ScanConfig.TriggerCommand`，默认 `LON`）才读码。`ScannerTcpService.TryConnect` 每次连接/重连成功后**自动发送一次**（发送时自动补 `\r\n` 帧结束符），配置留空则不发送。`IScanner.SendTrigger()` 供界面手动重发。串口扫码枪上电即读码、无需触发（串口实现 SendTrigger 为空操作）。**默认 TCP 而非串口（V2.13.8，现场基恩士=TCP/IP）**：`ScanConfig.Mode` 默认值=`"Tcp"`，只要没显式配 `"Serial"`（设置页串口表）一律走 TCP 实现；`ConfigStore.ApplyDefaults` 对 `scanners` 为 null **或空列表**都兜底一台启用 TCP 枪（`19.87.6.100:9004/LON`，与设置页 TCP 模板行一致）——排查"Test-NetConnection 通但程序不连扫码枪/测试页无扫码枪选项"先查这两处。**读码失败文本过滤（V2.14.30，重要）**：基恩士 SR 无协议模式读码失败会把错误字符串（`ERROR`/`ER,READ,00`/`NG`）当条码推送，收码层按 `ScanConfig.IgnoreScanTexts` 名单（默认 `ERROR,ERR,NG,NOREAD`，逗号/中文逗号/分号/顿号分隔，忽略大小写，`*` 结尾=前缀匹配不误伤同前缀真码，`IsIgnoredScanText`）过滤：命中即**不触发 `SerialNumberScanned`**（序列号框/协调器都收不到、不存 `{SN}=ERROR` 脏目录），改触发 `IScanner.ScanFailed` 事件 → 协调器 `OnScannerFail` 自动重发 LON 重试（最多3次、间隔1.5s，V2.15.24），重试耗尽才置 `_serialErrorSeen` → StepScanChannel 写 2 通知 PLC（**首次 ERROR 不再立即写 2，瞬时读码失败可自愈**）（真码 `_serialReceived` 仍优先于失败信号；事件 hook/unhook 在 AttachScanners 成对维护）。**扫码结果"2=死等补录"协议（V2.14.33，PLC 侧已配合）**：产品必须有 SN，PLC 拿到 40004=2 会**死等人工补录**——不复位请求、不判 NG，直到上位机把 2 覆盖成 1 才走 OK 流程。`StepScanChannel` 步骤1（等 PLC 复位）里检查 `_scanResultWritten==2 && _serialReceived`（操作员补录完成，`SetManualSerial` 置位）→ 立即 `WriteScanResult(1)` 覆盖，否则 PLC 永远等不到 1 流程卡死（V2.14.33 修复前的根因：补录只置标志、没改写结果寄存器）。**弹窗提醒（V2.14.32，UI 职责分离）**：MainForm 在 `SubscribeRuntimeEvents` 里同样订阅每台枪的 `ScanFailed`（`sc.ScanFailed += OnScannerFailPrompt`）→ 切回 UI 线程弹 `ScannerFailForm`（外观对齐 LoginForm：蓝横幅+白面板+【人工补录】蓝主按钮/【稍后处理】白次按钮）——【人工补录】返回 OK 顺手调 `PromptManualSerial()` 接手本件；【稍后处理】**不是放行本件**（PLC 死等 2），操作员稍后经主界面【人工补录】按钮补录、协调器覆盖成 1 流程才继续。**弹窗只做"人看的提醒"，绝不参与业务判定（业务判定仍是协调器那套）**；**必须节流**：`_lastScannerFailPromptUtc` 记上次真实弹窗时刻，`ScannerFailPromptThrottle(30s)` 内重复失败只进日志不再弹（持续坏枪防刷屏）。**今日不再提醒（同版本增强）**：弹窗内 `chkMuteToday` 复选框勾选后，MainForm 记 `_scannerFailMuteDate=DateTime.Today`，当日后续失败一律不再弹（跨弹窗实例全局生效、次日自动恢复，业务判定与日志照常）——改弹窗逻辑先想"UI 屏蔽"与"业务判定"两层要分离。**读到真码自动关闭（V2.14.48）**：`ScannerFailForm` 弹窗与 `SerialInputForm` 补录框构造新增可选参数 `scanners`（`IEnumerable<IScanner>`），打开期间订阅每台枪的 `SerialNumberScanned`——读到真码（说明扫码枪已恢复、扫码路径已把 40004 从 2 覆盖成 1）即自动以"非 OK"语义关闭（不触发人工补录流程），省操作员一次点击；**订阅/退订必须成对维护**（`FormClosed` 退订防泄漏）、`_autoClosed` 标志防连续推码重复关闭、事件在工作线程触发须 `BeginInvoke` 回 UI 线程（模态 `ShowDialog` 的消息循环会处理）。设置窗体扫码枪 TCP/串口表均有"忽略文本"列。改动扫码枪通讯必须同步 `docs/IrisVision.md` 的"扫码枪"章节与默认配置。
 - **UI 线程禁做网络 IO（V1.0.1 血泪）**：轮询/连接/读写 PLC 与相机一律放后台线程（`System.Threading.Timer`），TCP 连接必须 `BeginConnect + WaitOne` 强制超时。禁止在 UI 线程同步 `TcpClient.Connect` 或 `ReadHoldingRegisters`——对不可达 IP 会冻结整个界面（表现为"点按钮半天才响应"）。
@@ -890,9 +919,10 @@ OK/NG 才回退标准格式逐位判定。改动相机读应答/判定逻辑必�
 | `IrisVision/Models/AppConfig.cs` | 全部可配置项模型（相机/PLC/显示/图像/扫码/安全/S7 中转/本地报表）。**V2.18.22 起不再有 `sn`（SN 去向）配置段**——SN 只走 S7-300 中转。**V2.18.32 起 `ModelWindowPointMap.ExtraWindows` + `ResolveLayout(..., extraWindows)` 决定窗口总数（= max(旧口径, 点位数+额外窗口)，尾部不满整行不建窗）；`DisplayConfig.ExtraWindowsFor` 是四层共用的查询入口** |
 | `IrisVision/Utils/ConfigStore.cs` | appconfig.json 读写（小驼峰序列化） |
 | `IrisVision/Utils/I18n.cs` | 界面国际化（V2.15.0）：`I18n.T("中文","English")` 双参内联翻译，`I18n.Language`（zh-CN/en-US，默认中文，setter 触发 LanguageChanged 由 MainForm 热刷新）；日志保持中文，OK/NG/PLC/IP/SN 专有名词不翻译。新增界面文本一律用 `I18n.T` 双语。**切换入口在主界面标题栏【设置】齿轮图标按钮的下拉菜单（V2.17.0 起收进菜单，V2.18.16 随按钮更名；V2.18.64 按钮改图标；V2.18.19 起菜单前部按权限插入系统配置/软件调试两项，语言项位置不再固定为第一；此前 V2.15.1 为独立 `btnToggleLanguage`，点击即切即存）** |
-| `ThirdParty/kaleidoscope/Kaleidoscope.UI/WinForms/KxIconButton.cs` | **圆形图标按钮（库 V1.9.0，对标 WPF `Views/KxIconButton.cs`）**：悬停柔光/描边 + 按下 0.92 回弹 + 点击涟漪 + 四种语义动效（`Spin`/`Wobble`/`Flip`/`Nod`）+ `ShowMotionArc` 光弧 + `IsNudging` 提醒循环 + `BadgeVisible` 状态圆点；颜色（`GlyphColor`/`HoverGlyphColor`/`GlowColor`/`RingColor`/`RippleColor`/`BadgeColor`）全可覆盖。一个 15ms UI Timer 驱动三条通道；`Dispose`/句柄销毁必停表。**主界面【登录】（人像+Nod）、【设置】（齿轮+Spin）就是它**。回归锚点 = UiProbe ⑯ 组、TestRunner ㉚ 组 |
+| `ThirdParty/kaleidoscope/Kaleidoscope.UI/WinForms/KxIconButton.cs` | **圆形图标按钮（库 V1.9.0；V1.10.0 加角色/等级文字）**：悬停柔光/描边 + 按下 0.92 回弹 + 点击涟漪 + 四种语义动效（`Spin`/`Wobble`/`Flip`/`Nod`）+ `ShowMotionArc` 光弧 + `IsNudging` 提醒循环 + `BadgeVisible` 状态圆点；颜色（`GlyphColor`/`HoverGlyphColor`/`GlowColor`/`RingColor`/`RippleColor`/`BadgeColor`）全可覆盖。一个 15ms UI Timer 驱动三条通道；`Dispose`/句柄销毁必停表。**V1.10.0 新增"图标 + 角色文字"模式**：`ShowRoleText`（默认 false，关闭时逐像素=V1.9.0）/`RoleText`/`RoleTone`（`KxRoleTone` Muted/Info/Warn）/`RoleTextColor`/**`RoleGlyphColor`（null=跟随 `RoleTextColor`，图标与文字同色）**/`HasRoleText`/`MeasureRoleLayout(side)`/`MeasureRoleTextWidth`——圆壳左对齐、文字画在右侧垂直居中且不随按压缩放，**控件不自改尺寸**（宿主按测量值设 `Size`）。**主界面【登录】（人像+Nod，登录后右侧显示"开发者/管理员/操作员"且图标同色）、【设置】（齿轮+Spin）就是它**。**V1.10.2 起动效参数/关键帧/缓动/涟漪光弧/角色布局全部改调 `Shared/KxIconButtonCore.cs`（见下一行）**。回归锚点 = UiProbe ⑯ 组、TestRunner ㉚ 组 |
+| `ThirdParty/kaleidoscope/Kaleidoscope.UI/Shared/KxIconButtonCore.cs` | **`KxIconButton` 动效内核（库 V1.10.2，WinForms + WPF 共用一份源文件）**：命名空间 `Kaleidoscope.UI`、零 UI 框架依赖（不引 WinForms/WPF/Drawing），与 `Shared/KxFrostCore.cs` 同范式。内容 = ① 几何/节拍常量（`DefaultGlyphRatio=0.5`、`DefaultPressScale=0.92`、`AnimIntervalMs=15`、`PressReleaseMs=130`、`RippleMs=500`、`DefaultMotionDurationMs=600`、`MinMotionDurationMs=80`、WPF 秒制对应值、`NudgeGapMs`、`ArcDurationFactor=1.15`）；② 缓动 `Clamp01`/`EaseOutCubic`/`EaseInOutQuad`/`Piecewise`；③ `WobbleTimes/WobbleAngles/WobbleEases`、`NodTimes/NodOffsets/NodEases` + `WobbleAngleAt`/`NodOffsetAt`；④ 涟漪 `RippleStartRatio=0.55`/`RippleEndRatio=1`/`RipplePeakAlpha=190`/`RipplePenWidth=1.6` + WPF 基准 `WpfRippleStartScale=0.6`/`WpfRippleEndScale=1.45`/`WpfRipplePeakOpacity=0.7`；⑤ 光弧 `ArcPenWidth=1.8`/`ArcPeakAlpha=230`/`WpfArcPeakOpacity=0.9`/`ArcRiseRatio=0.14`/`ArcInset=1.5`/`ArcTotalDegrees=-360`/`ArcSweepDegrees=90`/`ArcStartAngleDegrees=-90` + `ArcAngleAt`/`ArcIntensity`/`ArcAlphaAt`/`ArcOpacityAt`；⑥ 角色布局 `RoleTextGap=6`/`RoleTextRightPad=2`/`MinRoleSide=12` + `MeasureRoleLayoutWidth`/`RoleShellCenterX`/`RoleTextLeft`。两个 csproj 均 `<Compile Include="..\Shared\KxIconButtonCore.cs" Link="Shared\KxIconButtonCore.cs" />`（**别改成各栈复制一份**） |
 | `ThirdParty/kaleidoscope/Kaleidoscope.UI/WinForms/KxIconGlyph.cs` | **24 网格线性图标库（库 V1.9.0）**：`KxIconGlyph`（User/Gear/Settle/Refresh/Check/Close/Minimize/Maximize/Moon/Sun/Search/Menu）+ `KxIconPaths.Create/CreateScaled/StrokeWidthFor`（只描边、基准 2.0 圆头圆角、等比缩放居中、线宽随尺寸换算且最小 1px）。内部缓存 24 网格原始路径、对外返回克隆。 |
-| `ThirdParty/kaleidoscope/Kaleidoscope.UI/WinForms/KxTitleBar.cs` | **通用标题栏控件（库 V1.8.5；V1.9.0 扩三处）**：0° 渐变底 + 图标/主副标题 + 可选系统三钮（最小化/最大化-还原/关闭，自绘 + 悬停）+ 拖窗/双击最大化 + DPI + 换肤。**V1.9.0 新增** `HostArea`/`AddHostItem`（宿主控件区右对齐在系统钮左侧）、`SystemButtonForeColor`/`SystemButtonHoverColor`/`SystemButtonCloseHoverColor`（浅色栏深色墨）、`MaximizeToggle`/`IsMaximizedProvider`（宿主接管最大化，无边框主窗体用）。主界面 `_appTitleBar` 即它（Dock=Top、BarHeight=40）。 |
+| `ThirdParty/kaleidoscope/Kaleidoscope.UI/WinForms/KxTitleBar.cs` | **通用标题栏控件（库 V1.8.5；V1.9.0 扩三处；V1.10.0 双击修复）**：0° 渐变底 + 图标/主副标题 + 可选系统三钮（最小化/最大化-还原/关闭，自绘 + 悬停）+ 拖窗/双击最大化 + DPI + 换肤。**V1.9.0 新增** `HostArea`/`AddHostItem`（宿主控件区右对齐在系统钮左侧）、`SystemButtonForeColor`/`SystemButtonHoverColor`/`SystemButtonCloseHoverColor`（浅色栏深色墨）、`MaximizeToggle`/`IsMaximizedProvider`（宿主接管最大化，无边框主窗体用）。**V1.10.0 双击修复**：按下只记 `_dragPending` + 起点，移动超过 `SystemInformation.DragSize` 才进系统拖拽循环——旧写法按下即 `WM_NCLBUTTONDOWN` 会吞掉 `DoubleClick`（**别改回去**）。主界面 `_appTitleBar` 即它（Dock=Top、BarHeight=44（V2.18.65））。 |
 | `IrisVision/Utils/AppTheme.cs` | 界面深浅色主题（V2.16.2，与 I18n 对等）：`AppTheme.Theme`（Light/Dark，默认浅色，setter 触发 ThemeChanged 由 MainForm.ApplyTheme 热刷新）+ `ApplyTo/ApplyOne` 递归上色 + `ApplyGridTheme` 表格适配 + `IsSemanticColor` 语义色保留（OK绿/NG红/PLC黄/主按钮蓝/白字命中保留，新增语义色先加进它）。**切换入口在【设置】齿轮图标按钮的下拉菜单（V2.17.0 起收进菜单，V2.18.16 随按钮更名；V2.18.64 按钮改图标；V2.18.19 起位置不再固定为第二——前部按权限插入系统配置/软件调试；此前为独立 `btnToggleTheme`，点击即切即存）**；新窗体构造末尾调 `ApplyTheme()`（模态打开瞬间上色，无需订阅事件）；老式 csproj 新文件须显式注册 Compile Include，否则 CS0103 |
 | `IrisVision/Utils/UiLayout.cs` | **屏幕适配唯一入口（V2.18.42；V2.18.44 加 WindowedBounds；V2.18.64 主窗体无边框，所有窗体强制）**：`WorkingArea`（Owner 屏→自身屏→主屏）、`ScaleFor`（纯函数，宽高取较小者，0.80~1.25）、`FitDialog`（弹窗等比缩放+居中+夹紧，缩放前清空 MinimumSize/MaximumSize）、`WindowedBounds`（**主窗体还原尺寸纯函数**：设计客户区+非客户区、**只缩不放**、居中、工作区 92%、非法入参兜底）、`FillWorkingArea`（**无边框**窗体铺满鼠标所在屏工作区）、`ClampToScreen`（超小屏兜底压进工作区）。**红线：所有弹窗必须在 `UiRound.MakeFormRound` 之后调用**（先补 32px 自绘标题栏再算设计基准）；禁止订阅 Resize 反复 Scale。**V2.18.64 起主窗体是 `FormBorderStyle=None`：全屏 = `Bounds = 工作区`（`UiLayout.WorkingArea`），绝不 `WindowState.Maximized`**。全局规范见 `~/.config/opencode/AGENTS.md` 的"WinForms 屏幕适配规范" |
 | `IrisVision/Utils/DtpClickAnywhere.cs` | **DateTimePicker「点整块弹日期+时钟」（V2.18.60 引入，V2.18.62 定稿）**：原生 DTM 只有右侧 ~17px 小箭头能展开、且**原生月历没有时/分选择**；本类用 `NativeWindow` **子类化吞掉 `WM_LBUTTONDOWN`**，点任意位置都弹 `Controls/DateTimePickerPopup` 卡片。`Attach(dtp)`（幂等，`ConditionalWeakTable`）+ `IsAttached(dtp)`（探针断言）。**五条红线**：① 必须子类化（只订阅 MouseDown 会让箭头仍弹原生月历 → 两套面板并存）；**只拦 DOWN 不拦 UP**（连 UP 吞会让高亮卡住）；② 吞消息前先 `Focus()`；③ 卡片构造失败必须 `base.WndProc` 放行（宁可退回原生月历，不能"点了没反应"）；④ 不走 `KxFrostDialog`（模态专用，非模态下拉套整屏毛玻璃会闪屏）；⑤ 表盘只给当前环画数字（24 个数字同屏太挤）。回归锚点 = UiProbe ⑦ 组 V2.18.61/62 共 17 条 |
@@ -957,14 +987,14 @@ OK/NG 才回退标准格式逐位判定。改动相机读应答/判定逻辑必�
 powershell -ExecutionPolicy Bypass -File ".opencode\skills\irisvision-test\scripts\run-all.ps1"
 ```
 
-- **三层验证一条命令跑完**：① 构建（MSBuild Debug 零 error）→ ② 回归用例集（**1150 条**，
+- **三层验证一条命令跑完**：① 构建（MSBuild Debug 零 error）→ ② 回归用例集（**1159 条**，
   `TestRunner.cs` 经 Roslyn csc 编译到 `bin\Debug` 运行，覆盖 SN/型号 ASCII 打包、PLC 从站读写往返、
   配置默认值与旧 json 兼容、扫码错误文本过滤、窗口布局统一模型、点位→程序号映射、密码哈希/DPAPI、
   **S7-300 中转（配置/偏移/Boolean 写法/条码截断/新件清零状态机）**、**本地数据报表（建库/件级汇总/
   点位明细/异步写入/未启用 no-op/显示上限 maxRows）**、**报表导出 Excel（XLSX zip 结构/转义/多表名）**、
   **软件授权 ECDsa（产品身份/设备码/payload/临时密钥签发验签/门禁隔离）**、**用户系统（角色归一/账号名合法性/会话时效/播种/校验/改密/增删/坏行容错）**、I18n、
-  **屏幕适配 `UiLayout.ScaleFor`/`WindowedBounds`**；
-  离线可跑不需要现场设备）→ ③ UI 交互回归（**674 条**，真实窗体探针；V2.18.36 起含
+  **屏幕适配 `UiLayout.ScaleFor`/`WindowedBounds`**、**`KxIconButton` 角色/等级文字测量口径（V2.18.66）**；
+  离线可跑不需要现场设备）→ ③ UI 交互回归（**701 条**，真实窗体探针；V2.18.36 起含
   "新型号从零建点位"一组、**V2.18.37 起含"光环转盘弹窗"一组（双环候选/手输边界/布局/绘制）**、
   **V2.18.41 起该组反射锚点改库基类 `KxFrostForm`、并含最小化跟随 7 条断言**、
   **V2.18.42 起含"屏幕适配"一组（9 弹窗 × 4 档工作区 × 3 断言）**、
@@ -979,14 +1009,23 @@ powershell -ExecutionPolicy Bypass -File ".opencode\skills\irisvision-test\scrip
   表格右缘不出窗体；对应"列表要充满整个区域"）**、
   **V2.18.51 起另含 ⑮ 组 5 条圆角路径包围盒断言（锁库 V1.8.4 合并后"宿主+库"双重平移复发）**、
   **V2.18.64 起另含 ⑯ 组 21 条自绘标题栏/图标按钮断言（图标路径、按钮默认值/离屏墨迹/四种动效、
-  标题栏 HostArea 右对齐/系统钮墨色/最大化委托优先）**）→ ④ 进程冒烟
+  标题栏 HostArea 右对齐/系统钮墨色/最大化委托优先）；V2.18.65 起该组再加 10 条（GlyphRatio 默认/
+  夹紧/0.6、AddHostItem 覆盖宿主预设 Margin、宿主 10px 间距生效〔HostArea 宽=34+10+34〕、
+  44px 栏内容纳 34px 按钮、按钮上下不出宿主区、0.6 墨迹多于 0.5）；**V2.18.66 起该组再加 15 条
+  （角色文字 10 条：默认关闭/默认 Muted/未开启测量正方形/Warn≠Muted 色/开关+文字进入角色模式/
+  宽度=图标+间距+文字且高=边长/离屏按角色取色墨迹>8px/**圆标内图标同步角色色**/
+  **显式 `RoleGlyphColor` 覆盖后圆标变蓝且红墨迹消失**/关闭后恢复正方形；标题栏双击 5 条：
+  `_dragPending` 字段存在/按下进待定/未移动松开=普通单击且不最大化/`OnDoubleClick` 触发最大化）；
+  **V2.18.67 起该组再加 2 条宿主防回退锚点（直接读 `MainForm.cs` 源码：不再出现
+  `btnLogin.BadgeVisible =` 赋值、仍保留 `btnLogin.ShowRoleText = signed;`；
+  不构造 MainForm——那会建服务连设备）**）→ ④ 进程冒烟
   （启动真实 exe 两轮：存活 + 建站/上电初始化日志关键字；**V2.18.35 起每轮启动前自动等
   残留 IrisVision 进程退净（最多 15s）**，防 UI 探针刚结束时的单实例 Mutex 竞态误报
   "进程提前退出 ExitCode=0"；提前退出会打印当日日志尾部便于定位；**V2.18.64 起每轮另测
   主窗体自绘标题栏 4 组（`WS_CAPTION` 未置位=无系统标题栏 / 启动铺满工作区不盖任务栏 /
   发鼠标消息点自绘最大化钮后变窗口化(≥600×400) / 再点回铺满工作区）+ 日志"主窗体已最大化"关键字；
-  点击走 `Invoke-TitleBarClick`（找高度 40、宽度=窗体宽的 KxTitleBar 子窗口句柄，发
-  WM_LBUTTONDOWN/UP，等价真实用户点按钮）**）。
+  点击走 `Invoke-TitleBarClick`（找高度 44（V2.18.65 起；此前 40）、宽度=窗体宽的
+  KxTitleBar 子窗口句柄，发 WM_LBUTTONDOWN/UP，等价真实用户点按钮）**）。
 - 任一层失败即非零退出并打印 FAIL 明细（含"期望=…实际=…"）；先甄别是"产品 bug（修代码）"还是
   "既有行为锚点变更（确认约定后同步文档再改断言）"，**禁止为了让测试变绿而盲改断言**。
 - ⚠️ TestRunner **禁止调用 `ConfigStore.Load()/Save()`**（无参版固定读写 `bin\Debug\Config\appconfig.json`，

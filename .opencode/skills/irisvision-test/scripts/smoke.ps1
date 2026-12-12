@@ -36,9 +36,50 @@ public class SmokeWin32 {
 "@
 }
 
+# 等主窗口真正显示并完成首屏布局；返回 $true/$false。
+# 【V2.18.67 加固·血泪】原先"启动后固定 Sleep 8 秒 → 直接取 MainWindowHandle 判铺满"，
+# 在慢机/首次启动 JIT 时 8 秒还不够：实测抓到 win=(0,0)-(0,0)（句柄已建、Bounds 未算）与
+# win=(804,332)-(1014,359)（窗口刚创建、主窗体还没铺满）两个中间态，冒烟误报产品 bug。
+# 现在改为轮询"窗口已经铺满工作区"（留 2px 容差），最多等 20 秒：
+#   · 只等"宽高>200"不够——OnShown 是"先摆窗口化尺寸、再最大化"，中间态 (1400×864)
+#     宽高都过 200，会提前放行、接着 ③ 判铺满失败（假红）；
+#   · 进程中途退出立刻返回 false（真正的启动崩溃仍能快速失败）；
+#   · 超时返回 false，由调用方打印最后矩形，真 bug 不掩盖。
+function Wait-MainWindowReady([System.Diagnostics.Process]$proc, [int]$round) {
+    $deadline = (Get-Date).AddSeconds(20)
+    while ((Get-Date) -lt $deadline) {
+        $proc.Refresh()
+        if ($proc.HasExited) {
+            Write-Host ("[SMOKE-FAIL] 第 {0} 轮等待窗口期间进程退出 ExitCode={1}" -f $round, $proc.ExitCode)
+            return $false
+        }
+        $h = $proc.MainWindowHandle
+        if ($h -ne [IntPtr]::Zero) {
+            $wr = New-Object SmokeWin32+RECT
+            [SmokeWin32]::GetWindowRect($h, [ref]$wr) | Out-Null
+            # 取该窗口所在显示器的工作区（任务栏之外），与 ③ 的判据完全一致
+            $mon = [SmokeWin32]::MonitorFromWindow($h, 2) # MONITOR_DEFAULTTONEAREST
+            $mi = New-Object SmokeWin32+MONITORINFO
+            $mi.cbSize = [System.Runtime.InteropServices.Marshal]::SizeOf($mi)
+            [SmokeWin32]::GetMonitorInfo($mon, [ref]$mi) | Out-Null
+            $w = $mi.rcWork
+            if (([Math]::Abs($wr.Left - $w.Left) -le 2) -and ([Math]::Abs($wr.Top - $w.Top) -le 2) -and
+                ([Math]::Abs($wr.Right - $w.Right) -le 2) -and ([Math]::Abs($wr.Bottom - $w.Bottom) -le 2)) {
+                return $true
+            }
+        }
+        Start-Sleep -Milliseconds 250
+    }
+    return $false
+}
+
 # 校验主窗体自绘标题栏的"全屏/还原"行为；返回 $true/$false。
 # 失败时只打日志、由调用方决定是否中止本轮。
 function Test-MainWindowTitleBar([System.Diagnostics.Process]$proc, [int]$round) {
+    if (-not (Wait-MainWindowReady $proc $round)) {
+        Write-Host ("[SMOKE-FAIL] 第 {0} 轮主窗口 20 秒内未显示或未铺满工作区（窗体未显示/启动卡住/最大化失效）" -f $round)
+        return $false
+    }
     $proc.Refresh()
     $h = $proc.MainWindowHandle
     if ($h -eq [IntPtr]::Zero) {
@@ -78,7 +119,7 @@ function Test-MainWindowTitleBar([System.Diagnostics.Process]$proc, [int]$round)
     Write-Host ("  启动即铺满工作区（{0}×{1}，保留任务栏）" -f $workW, $workH)
 
     # ④ 点自绘【最大化】钮 → 必须变窗口化且明显更小（按钮双向可用的前半程）。
-    #    自绘按钮不是独立 HWND，只能把鼠标消息发给标题栏控件句柄（高度 40 的那个子窗口）。
+    #    自绘按钮不是独立 HWND，只能把鼠标消息发给标题栏控件句柄（高度 44（V2.18.65 起）的那个子窗口）。
     if (-not (Invoke-TitleBarClick $h ($workW - 60) 20)) {
         Write-Host ("[SMOKE-FAIL] 第 {0} 轮找不到自绘标题栏句柄（KxTitleBar 未创建？）" -f $round)
         return $false
@@ -124,7 +165,7 @@ function Test-MainWindowTitleBar([System.Diagnostics.Process]$proc, [int]$round)
     return $true
 }
 
-# 找到主窗体的自绘标题栏控件句柄（高度 = BarHeight(40)、宽度 = 窗体宽），
+# 找到主窗体的自绘标题栏控件句柄（高度 = BarHeight(44)、宽度 = 窗体宽），
 # 并在其客户区内模拟一次左键单击。返回 $false = 没找到句柄（调用方按失败处理）。
 function Invoke-TitleBarClick([IntPtr]$mainHwnd, [int]$x, [int]$y) {
     $mr = New-Object SmokeWin32+RECT
@@ -135,7 +176,7 @@ function Invoke-TitleBarClick([IntPtr]$mainHwnd, [int]$x, [int]$y) {
     foreach ($c in [SmokeWin32]::Children($mainHwnd)) {
         $cr = New-Object SmokeWin32+RECT
         [SmokeWin32]::GetWindowRect($c, [ref]$cr) | Out-Null
-        if (($cr.Bottom - $cr.Top) -eq 40 -and ($cr.Right - $cr.Left) -eq $wide) { $bar = $c; break }
+        if (($cr.Bottom - $cr.Top) -eq 44 -and ($cr.Right - $cr.Left) -eq $wide) { $bar = $c; break }
     }
     if ($bar -eq [IntPtr]::Zero) { return $false }
 

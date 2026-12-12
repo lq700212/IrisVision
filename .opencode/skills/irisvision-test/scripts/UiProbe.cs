@@ -1,4 +1,4 @@
-﻿// ═══════════════════════════════════════════════════════════════════════════
+// ═══════════════════════════════════════════════════════════════════════════
 // IrisVision UI 交互回归探针（irisvision-test skill 的 uitests.ps1 编译运行）
 //
 // 【定位】补 TestRunner.cs 覆盖不到的"真实窗体交互"层（70 条，V2.16.4）：
@@ -3790,6 +3790,16 @@ internal static class UiProbe
                     Check("图标按钮圆心区有可见墨迹（实测 " + ink + " px）", ink > 40);
                 }
 
+                // V2.18.65：图标占比口径（宿主标题栏用 0.6，比库默认 0.5 大一圈）。
+                // 属性是幂等的，且会对越界值夹紧——宿主直接赋值不会画出溢出控件的图标。
+                Eq("V2.18.65 GlyphRatio 默认 0.5", 0.5f, btn.GlyphRatio);
+                btn.GlyphRatio = 0.9f;
+                Eq("V2.18.65 GlyphRatio 越界夹到上限 0.9", 0.9f, btn.GlyphRatio);
+                btn.GlyphRatio = 0.05f;
+                Eq("V2.18.65 GlyphRatio 越界夹到下限 0.2", 0.2f, btn.GlyphRatio);
+                btn.GlyphRatio = 0.6f;
+                Eq("V2.18.65 GlyphRatio 可设为 0.6（宿主口径）", 0.6f, btn.GlyphRatio);
+
                 bool motionOk = true;
                 foreach (var m in new[] { KxIconMotion.Spin, KxIconMotion.Wobble, KxIconMotion.Flip, KxIconMotion.Nod })
                 {
@@ -3800,6 +3810,78 @@ internal static class UiProbe
                 btn.IsNudging = true;
                 btn.IsNudging = false;
                 Check("IsNudging 开关不抛异常", true);
+            }
+
+            // —— ②-补 V2.18.66：角色等级文字（库 V1.10.0）——
+            // 三条不变式：
+            //   ① 默认关闭 → 测量/绘制都保持纯正方形（老宿主零影响，不能悄悄变宽）；
+            //   ② 开启 + RoleText → 宽度 = 图标 + 间距 + 文字，右侧真的画出文字墨迹；
+            //   ③ 文字颜色随 KxRoleTone / RoleTextColor 走（语义档真的作用到绘制）。
+            using (var roleBtn = new KxIconButton { Glyph = KxIconGlyph.User, Size = new Size(28, 28) })
+            {
+                Check("V2.18.66 角色文字默认关闭", !roleBtn.ShowRoleText && !roleBtn.HasRoleText);
+                Eq("V2.18.66 默认 RoleTone = Muted", KxRoleTone.Muted, roleBtn.RoleTone);
+                Eq("V2.18.66 未开启时 MeasureRoleLayout 原样返回正方形",
+                    new Size(28, 28), roleBtn.MeasureRoleLayout(28));
+
+                // 语义档默认色：Warn（橙）与 Muted（灰）必须不同，证明档位真的换了颜色。
+                Color mutedColor = roleBtn.RoleTextColor;
+                roleBtn.RoleTone = KxRoleTone.Warn;
+                Color warnColor = roleBtn.RoleTextColor;
+                Check("V2.18.66 Warn 档文字色与 Muted 不同", warnColor.ToArgb() != mutedColor.ToArgb());
+
+                roleBtn.ShowRoleText = true;
+                roleBtn.RoleText = "开发者";
+                Check("V2.18.66 开关 + 文字后进入角色模式", roleBtn.HasRoleText);
+                Size roleSize = roleBtn.MeasureRoleLayout(28);
+                Check("V2.18.66 角色模式宽度 = 图标 + 间距 + 文字（实测 "
+                      + roleSize.Width + "×" + roleSize.Height + "）",
+                    roleSize.Width > 28 && roleSize.Height == 28);
+
+                // 显式覆盖成红色，离屏绘制后在"圆形图标内 / 右侧"分别找红色墨迹。
+                // V1.10.0：RoleGlyphColor 默认跟随 RoleTextColor → 圆内人像图标也应是红色
+                //（用户实拍要求"这个 Icon 的颜色也要同步变化"）。
+                roleBtn.RoleTextColor = Color.FromArgb(200, 30, 30);
+                roleBtn.Size = roleSize;
+                using (var bmp = new Bitmap(roleSize.Width, roleSize.Height))
+                {
+                    roleBtn.DrawToBitmap(bmp, new Rectangle(0, 0, roleSize.Width, roleSize.Height));
+                    int red = 0, glyphRed = 0;
+                    for (int y = 0; y < bmp.Height; y++)
+                        for (int x = 0; x < bmp.Width; x++)
+                        {
+                            var c = bmp.GetPixel(x, y);
+                            if (c.R > 150 && c.G < 110 && c.B < 110)
+                            {
+                                if (x < 28) glyphRed++;
+                                else red++;
+                            }
+                        }
+                    Check("V2.18.66 圆标右侧画出角色文字（显式红色墨迹 " + red + " px）", red > 8);
+                    Check("V2.18.66 圆标内图标同步角色色（红色墨迹 " + glyphRed + " px）", glyphRed > 8);
+                }
+
+                // 显式给图标换蓝：只改圆内墨迹，文字仍红（两个属性互不干扰）。
+                roleBtn.RoleGlyphColor = Color.FromArgb(30, 90, 200);
+                using (var bmp2 = new Bitmap(roleSize.Width, roleSize.Height))
+                {
+                    roleBtn.DrawToBitmap(bmp2, new Rectangle(0, 0, roleSize.Width, roleSize.Height));
+                    int blue = 0, redInGlyph = 0;
+                    for (int y = 0; y < bmp2.Height; y++)
+                        for (int x = 0; x < 28; x++)
+                        {
+                            var c = bmp2.GetPixel(x, y);
+                            if (c.B > 120 && c.R < 90) blue++;
+                            if (c.R > 150 && c.G < 110 && c.B < 110) redInGlyph++;
+                        }
+                    Check("V2.18.66 RoleGlyphColor 显式覆盖后圆标变蓝（" + blue + " px）且红墨迹消失",
+                        blue > 8 && redInGlyph <= 2);
+                }
+
+                // 关掉开关 → 立即回到正方形测量（宿主据此把宽度收回去）。
+                roleBtn.ShowRoleText = false;
+                Eq("V2.18.66 关闭开关后测量恢复正方形",
+                    new Size(28, 28), roleBtn.MeasureRoleLayout(28));
             }
 
             // —— ③ 标题栏：HostArea 右对齐 + 墨色 + 最大化委托 ——
@@ -3852,6 +3934,51 @@ internal static class UiProbe
                     });
                     Check("点最大化钮走宿主委托（无边框窗不能靠 WindowState）", maximizeRequested);
 
+                    // —— V2.18.66：双击标题栏空白区切换最大化/还原（与原生标题栏一致）——
+                    // 旧实现一按下就 SendMessage(WM_NCLBUTTONDOWN, HTCAPTION) 把第一下点击
+                    // 交给系统拖拽循环，WinForms 收不到 DoubleClick → 双击完全没反应。
+                    // 修复后：按下只记 _dragPending，移动超阈值才真正拖窗。
+                    var dragPendingField = typeof(KxTitleBar).GetField("_dragPending",
+                        BindingFlags.Instance | BindingFlags.NonPublic);
+                    Check("V2.18.66 KxTitleBar 具备拖窗待定字段（双击修复的落脚点）",
+                        dragPendingField != null);
+
+                    var onMouseUp = typeof(KxTitleBar).GetMethod("OnMouseUp",
+                        BindingFlags.Instance | BindingFlags.NonPublic);
+                    var onDoubleClick = typeof(KxTitleBar).GetMethod("OnDoubleClick",
+                        BindingFlags.Instance | BindingFlags.NonPublic);
+
+                    maximizeRequested = false;   // 复位（上面点最大化钮已置 true）
+                    int blankY = (int)Math.Round(20 * scale);
+                    onMouseDown.Invoke(bar, new object[]
+                    {
+                        new MouseEventArgs(MouseButtons.Left, 1, 100, blankY, 0)
+                    });
+                    Check("V2.18.66 按下标题栏空白区只进入待定拖窗（不抢走双击）",
+                        dragPendingField != null && (bool)dragPendingField.GetValue(bar));
+
+                    onMouseUp.Invoke(bar, new object[]
+                    {
+                        new MouseEventArgs(MouseButtons.Left, 1, 100, blankY, 0)
+                    });
+                    Check("V2.18.66 未移动松开 = 普通单击（不进入拖窗循环）",
+                        dragPendingField != null && !(bool)dragPendingField.GetValue(bar));
+                    Check("V2.18.66 单击不触发最大化", !maximizeRequested);
+
+                    // OnDoubleClick 内部按真实鼠标位置判"是不是点在系统钮上"，
+                    // 这里把鼠标临时挪到标题栏空白区再调，跑完立即还原。
+                    Point oldCursor = Cursor.Position;
+                    try
+                    {
+                        Cursor.Position = bar.PointToScreen(new Point(100, blankY));
+                        onDoubleClick.Invoke(bar, new object[] { EventArgs.Empty });
+                    }
+                    finally
+                    {
+                        Cursor.Position = oldCursor;
+                    }
+                    Check("V2.18.66 双击标题栏空白区触发最大化/还原", maximizeRequested);
+
                     // 浅色栏 + 深色墨：最大化按钮区域必须出现深色像素（不能是近白旧口径）。
                     using (var bmp = new Bitmap(bar.Width, bar.Height))
                     {
@@ -3871,6 +3998,118 @@ internal static class UiProbe
                     form.Close();
                     Application.DoEvents();
                 }
+            }
+
+            // —— ③-补 V2.18.65：宿主实际口径（34px 按钮 + 0.6 + 44 高标题栏）——
+            // 用户实测反馈"28px + 0.5 太小、不醒目"，宿主改为 34px / 0.6 / BarHeight=44。
+            // 这里按同一组参数复刻一次，锁住两条几何不变式：
+            //   ① 44 栏高能完整容纳 34px 按钮（HostArea 撑开后仍不超出栏高）；
+            //   ② 0.6 的墨迹面积明显大于 0.5（比例真的作用到绘制，不只是存在属性）。
+            using (var form = new Form())
+            using (var bar = new KxTitleBar())
+            using (var user = new KxIconButton { Glyph = KxIconGlyph.User, GlyphRatio = 0.6f })
+            using (var gear = new KxIconButton { Glyph = KxIconGlyph.Gear, GlyphRatio = 0.6f })
+            {
+                form.FormBorderStyle = FormBorderStyle.None;
+                form.Size = new Size(900, 200);
+                form.StartPosition = FormStartPosition.Manual;
+                form.Location = new Point(-4000, -4000);
+
+                bar.Dock = DockStyle.Top;
+                bar.BarHeight = 44;
+                bar.AutoHeight = true;
+                form.Controls.Add(bar);
+
+                float scale = bar.DpiScale <= 0 ? 1f : bar.DpiScale;
+                int side = (int)Math.Round(34 * scale);
+                user.Size = new Size(side, side);
+                gear.Size = new Size(side, side);
+                // 故意在 AddHostItem 之前设 Margin —— 库会覆盖它（下面的断言锁这个行为）。
+                user.Margin = Padding.Empty;
+                bar.AddHostItem(user);
+                bar.AddHostItem(gear);
+
+                // AddHostItem 会把每个按钮的 Margin 覆盖成"4px 左边距"（库实现如此）。
+                // 宿主 LayoutAppTitleBarHostItems 必须在 AddHostItem **之后**才能改间距，
+                // 否则设了也白设。这条锚点就是防"以后有人在 AddHostItem 前设 Margin"。
+                int libGap = (int)Math.Round(4 * scale);
+                Eq("V2.18.65 AddHostItem 覆盖宿主预设 Margin（库固定 4px 左边距）",
+                    new Padding(libGap, 0, 0, 0), user.Margin);
+
+                // 显示窗口 = 抵达 OnShown 时机（宿主的 LayoutAppTitleBarHostItems 就在这之后调）。
+                form.Show();
+                Application.DoEvents();
+
+                // 复刻宿主真实调用链（MainForm.OnShown → LayoutAppTitleBarHostItems）：
+                // ① 改 Margin；② PerformLayout() 重算宿主区。
+                // ⚠️ form.Show() 本身不会触发 KxTitleBar.OnLayout —— 第一轮 AddHostItem
+                //    计算时按钮还不可见（maxChildH=0），HostArea 会停在 32 高；
+                //    必须像宿主那样显式 PerformLayout 才会撑到 34。删掉这句断言必挂。
+                int hostGap = (int)Math.Round(10 * scale);
+                user.Margin = Padding.Empty;
+                gear.Margin = new Padding(hostGap, 0, 0, 0);
+                bar.PerformLayout();
+                Application.DoEvents();
+
+                Eq("V2.18.65 宿主间距 10px 生效（HostArea 宽 = 34+10+34）",
+                    side * 2 + hostGap, bar.HostArea.Width);
+                Eq("V2.18.65 标题栏高度 = 44 × DPI", bar.ScaledBarHeight, bar.Height);
+                Check("V2.18.65 34px 按钮完整放进 44px 标题栏（HostArea 高 " + bar.HostArea.Height
+                      + "，按钮 " + side + "）",
+                    bar.HostArea.Height <= bar.Height && bar.HostArea.Height >= side);
+                Check("V2.18.65 按钮上下都不出宿主区（Top " + user.Top + "，Bottom " + user.Bottom
+                      + " ≤ " + bar.HostArea.Height + "）",
+                    user.Top >= 0 && user.Bottom <= bar.HostArea.Height);
+
+                // 同尺寸离屏对比 0.5 vs 0.6：图标更大 → 深色墨迹像素更多
+                int InkOf(float ratio)
+                {
+                    using (var b = new KxIconButton
+                    {
+                        Glyph = KxIconGlyph.Gear,
+                        GlyphRatio = ratio,
+                        Size = new Size(side, side),
+                    })
+                    using (var bmp = new Bitmap(side, side))
+                    {
+                        b.DrawToBitmap(bmp, new Rectangle(0, 0, side, side));
+                        int n = 0;
+                        for (int y = 0; y < side; y++)
+                            for (int x = 0; x < side; x++)
+                            {
+                                var c = bmp.GetPixel(x, y);
+                                if (c.R < 200 || c.G < 200 || c.B < 200) n++;
+                            }
+                        return n;
+                    }
+                }
+                int ink05 = InkOf(0.5f);
+                int ink06 = InkOf(0.6f);
+                Check("V2.18.65 0.6 的图标墨迹多于 0.5（实测 " + ink05 + " → " + ink06 + "）",
+                    ink06 > ink05);
+
+                // V2.18.67：宿主不再给【登录】按钮设绿点（库的 BadgeVisible 能力保留，本宿主不用）。
+                // 为什么读源码而不构造 MainForm：MainForm 构造会建服务/连设备，探针里不能实例化。
+                // 防回退点 = 源码里不得再出现 `btnLogin.BadgeVisible = ...` 赋值，
+                // 同时必须保留 `btnLogin.ShowRoleText = signed;`（登录状态由等级文字表达，别一起删掉）。
+                string mainFormCs = Path.Combine(AppDomain.CurrentDomain.BaseDirectory,
+                    @"..\..\..\IrisVision\Views\MainForm.cs");
+                if (!File.Exists(mainFormCs))
+                {
+                    Check("V2.18.67 定位 MainForm.cs 源码（探针运行目录异常时会失败）", false);
+                }
+                else
+                {
+                    string mainSrc = File.ReadAllText(mainFormCs);
+                    Check("V2.18.67 宿主不再给登录按钮设绿点（BadgeVisible 赋值已删除）",
+                        !System.Text.RegularExpressions.Regex.IsMatch(
+                            mainSrc, @"btnLogin\s*\.\s*BadgeVisible\s*="));
+                    Check("V2.18.67 登录状态仍由等级文字表达（ShowRoleText 赋值保留）",
+                        mainSrc.Contains("btnLogin.ShowRoleText = signed;"));
+                }
+
+                form.Close();
+                Application.DoEvents();
             }
         }
         catch (Exception ex)
