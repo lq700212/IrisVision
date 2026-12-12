@@ -11,11 +11,16 @@ namespace IrisVision.Views
     /// 仍在 MainForm.cs 中生成，不放进这里。
     /// 【重要】整体顺序请参考 MainForm.cs 类注释里的 ASCII 布局图。
     ///   ┌──────────────────────────────────────────────────────────────┐
+    ///   │ _appTitleBar（V2.18.64，Dock=Top，库内 KxTitleBar，40px）      │
+    ///   │   [图标] 光阑视界            [登录▣][设置⚙]   ─  □  ✕        │
+    ///   ├──────────────────────────────────────────────────────────────┤
+    ///   │ pnlTitleBar（Dock=Top，48px，业务条）                          │
     ///   │ 产品型号:[cmbModel▾] 序列号:[lblSerialTitle][lblSerial·只读框]    │
     ///   │   [btnManualSerial人工补录] | 总数:[lblTotal] OK:[lblOk]      │
-    ///   │   NG:[lblNg] | [btnSettlePiece结算本件][btnLogin登录][btnAbout设置·最右] │
-    ///   │   （btnAbout 下拉：系统配置/软件调试/语言/主题/数据报表/软件授权；           │
-    ///   │    V2.18.24 换 Controls\DropdownMenu 圆角卡片菜单，见该类头注释）             │
+    ///   │   NG:[lblNg] | [btnSettlePiece结算本件]                          │
+    ///   │   （btnLogin/btnAbout 已移出本行、改自绘标题栏的图标按钮；        │
+    ///   │    btnAbout 下拉内容不变：系统配置/软件调试/语言/主题/数据报表/授权）│
+    ///   │    V2.18.24 换 Controls\DropdownMenu 圆角卡片菜单，见该类头注释）  │
     ///   │          ●[lblPlcStatus] ●[lblScannerStatus] ●[相机灯]        │
     ///   ├──────────────────────────────────────────────────────────────┤
     ///   │  pnlWindowScroll（AutoScroll=true，行多超高时出竖直滚动条）       │
@@ -62,8 +67,9 @@ namespace IrisVision.Views
             this.lblPlcStatus = new System.Windows.Forms.Label();
             this.lblScannerStatus = new System.Windows.Forms.Label();
             this.lblCamPlaceholder = new System.Windows.Forms.Label();
-            this.btnLogin = new Kaleidoscope.UI.WinForms.KxPillButton();
-            this.btnAbout = new Kaleidoscope.UI.WinForms.KxPillButton();
+            this.btnLogin = new Kaleidoscope.UI.WinForms.KxIconButton();
+            this.btnAbout = new Kaleidoscope.UI.WinForms.KxIconButton();
+            this._appTitleBar = new Kaleidoscope.UI.WinForms.KxTitleBar();
             this.btnSettlePiece = new Kaleidoscope.UI.WinForms.KxPillButton();
             this.btnManualSerial = new Kaleidoscope.UI.WinForms.KxPillButton();
             this.lblSep2 = new System.Windows.Forms.Label();
@@ -96,8 +102,10 @@ namespace IrisVision.Views
             // 设计器里看不到，所以用这个占位 Label 提醒"这里是相机灯区域"；
             // 运行时 InitTitleBarRuntime 生成真灯后会把占位隐藏（隐藏控件不占 Dock 空间）。
             this.pnlTitleBar.Controls.Add(this.lblCamPlaceholder);
-            this.pnlTitleBar.Controls.Add(this.btnLogin);
-            this.pnlTitleBar.Controls.Add(this.btnAbout);
+            // 【V2.18.64】btnLogin / btnAbout 不再放在业务条上——它们已改为图标按钮，
+            // 运行时由 MainForm.InitAppTitleBar() 加进顶部自绘标题栏的 HostArea
+            // （系统三钮左侧），见该方法注释。设计器里不 Add 是为了不让它们
+            // 出现在业务条坐标里（否则运行时会先闪一下再被搬走）。
             this.pnlTitleBar.Controls.Add(this.btnSettlePiece);
             this.pnlTitleBar.Controls.Add(this.lblSep2);
             this.pnlTitleBar.Controls.Add(this.lblNg);
@@ -158,39 +166,33 @@ namespace IrisVision.Views
             this.lblCamPlaceholder.TextAlign = System.Drawing.ContentAlignment.MiddleRight;
             // 
             // btnLogin
-            // 登录按钮（V2.18.16）：原【系统设置】常驻按钮改为【登录】——系统设置已收进
-            // 右侧【设置】下拉（更名【系统配置】），标题栏留一个账号入口。
-            // 未登录显示"登录"，登录成功后显示当前账号名（过长截断），点击可切换账号/退出登录。
-            // 蓝底白字 88×30 与其他标题栏按钮同款；运行期位置由 RelayoutTitleBar 重排。
-            // 
-            this.btnLogin.BackColor = System.Drawing.Color.FromArgb(((int)(((byte)(52)))), ((int)(((byte)(152)))), ((int)(((byte)(219)))));
-            this.btnLogin.FlatAppearance.BorderSize = 0;
-            this.btnLogin.FlatStyle = System.Windows.Forms.FlatStyle.Flat;
-            this.btnLogin.Font = new System.Drawing.Font("微软雅黑", 9F);
-            this.btnLogin.ForeColor = System.Drawing.Color.White;
-            this.btnLogin.Location = new System.Drawing.Point(853, 9);
+            // 登录/账号图标按钮（V2.18.64 由 88×30 文字胶囊改为 28×28 圆形图标按钮）：
+            // 图标=人像（KxIconGlyph.User），点击动效=Nod（轻轻点头，账号类入口的克制动效，
+            // 与 WPF 版 KxIconButton 同语义）。位置由 KxTitleBar.HostArea 摆在
+            // 顶部标题栏【设置】左侧、系统三钮之前（见 MainForm.InitAppTitleBar）。
+            // 未登录=纯人像；已登录=右下角亮一个绿色小圆点（BadgeVisible），账号名/角色走 ToolTip。
+            this.btnLogin.BackColor = System.Drawing.Color.Transparent;
+            this.btnLogin.Glyph = Kaleidoscope.UI.WinForms.KxIconGlyph.User;
+            this.btnLogin.ClickMotion = Kaleidoscope.UI.WinForms.KxIconMotion.Nod;
+            this.btnLogin.Location = new System.Drawing.Point(0, 0);
             this.btnLogin.Name = "btnLogin";
-            this.btnLogin.Size = new System.Drawing.Size(88, 30);
+            this.btnLogin.Size = new System.Drawing.Size(28, 28);
             this.btnLogin.TabIndex = 9;
             this.btnLogin.Text = "登录";
-            this.btnLogin.UseVisualStyleBackColor = false;
-            //
+            // 
             // btnAbout
-            // 设置按钮（V2.17.0 引入时叫「选项」；V2.18.16 起更名「设置」并收拢系统配置）：
-            // 标题栏最右，蓝底白字 88×30 与其它按钮同款。点击弹真按钮下拉：
-            // 系统配置 / 语言 / 主题 / 数据报表 / 软件授权（V2.18.16 起系统设置收进这里）。
-            // 运行期位置由 RelayoutTitleBar 重排。
-            this.btnAbout.BackColor = System.Drawing.Color.FromArgb(((int)(((byte)(52)))), ((int)(((byte)(152)))), ((int)(((byte)(219)))));
-            this.btnAbout.FlatAppearance.BorderSize = 0;
-            this.btnAbout.FlatStyle = System.Windows.Forms.FlatStyle.Flat;
-            this.btnAbout.Font = new System.Drawing.Font("微软雅黑", 9F);
-            this.btnAbout.ForeColor = System.Drawing.Color.White;
-            this.btnAbout.Location = new System.Drawing.Point(949, 9);
+            // 设置图标按钮（V2.18.64 由 88×30 文字胶囊改为 28×28 圆形图标按钮）：
+            // 图标=齿轮（KxIconGlyph.Gear），点击动效=Spin（转一圈 = "打开设置面板"，
+            // 与 WPF 版 KxIconButton 同语义）。点击弹 Controls\DropdownMenu 圆角卡片：
+            // 系统配置 / 软件调试（仅开发者）/ 语言 / 主题 / 数据报表 / 软件授权。
+            this.btnAbout.BackColor = System.Drawing.Color.Transparent;
+            this.btnAbout.Glyph = Kaleidoscope.UI.WinForms.KxIconGlyph.Gear;
+            this.btnAbout.ClickMotion = Kaleidoscope.UI.WinForms.KxIconMotion.Spin;
+            this.btnAbout.Location = new System.Drawing.Point(0, 0);
             this.btnAbout.Name = "btnAbout";
-            this.btnAbout.Size = new System.Drawing.Size(88, 30);
+            this.btnAbout.Size = new System.Drawing.Size(28, 28);
             this.btnAbout.TabIndex = 10;
-            this.btnAbout.Text = "设置 ▾";
-            this.btnAbout.UseVisualStyleBackColor = false;
+            this.btnAbout.Text = "设置";
             // 
             // btnSettlePiece
             // 结算本件按钮（V2.18.12）：从【选项】下拉移到标题栏常驻——现场测试常只拍几个点位
@@ -405,28 +407,51 @@ namespace IrisVision.Views
             this.AutoScaleDimensions = new System.Drawing.SizeF(8F, 19F);
             this.AutoScaleMode = System.Windows.Forms.AutoScaleMode.Font;
             this.BackColor = System.Drawing.Color.FromArgb(((int)(((byte)(240)))), ((int)(((byte)(245)))), ((int)(((byte)(250)))));
-            this.ClientSize = new System.Drawing.Size(1400, 820);
+            // V2.18.64：+40 = 顶部自绘标题栏（KxTitleBar，BarHeight=40）的高度，
+            // 保证"窗口化还原尺寸"下内容区高度与旧版一致（无边框窗客户区 = 整个窗口）。
+            this.ClientSize = new System.Drawing.Size(1400, 860);
+            this.Controls.Add(this._appTitleBar);
             this.Controls.Add(this.pnlWindowScroll);
             this.Controls.Add(this.pnlStatusBar);
             this.Controls.Add(this.pnlTitleBar);
             this.Font = new System.Drawing.Font("微软雅黑", 10F);
             this.Name = "MainForm";
             this.StartPosition = System.Windows.Forms.FormStartPosition.CenterScreen;
-            // V1.11.0 禁止拖拽缩放；V2.18.44 开放系统标题栏"最大化/还原"按钮：
-            //   - FixedSingle：固定单线边框，窗口边缘没有可调热区（不可拖拽缩放）；
-            //   - MaximizeBox=true：最大化按钮可用（用户要求"全屏按钮功能开放"）。
-            //     启动即最大化由 MainForm.OnShown 设置；点【还原】回到
-            //     UiLayout.WindowedBounds 算出的窗口化尺寸（居中且明显小于工作区，
-            //     保证点还原有可见变化）。边缘拖拽缩放仍由 MainForm.WndProc 把
-            //     WM_NCHITTEST 的 10~17 改写为 HTCLIENT 拦掉，最大化状态下同样生效；
-            //   - MinimizeBox=true：最小化按钮保留可用；
-            //   - 关闭按钮完整保留，客户可正常退出。
-            this.FormBorderStyle = System.Windows.Forms.FormBorderStyle.FixedSingle;
-            this.MaximizeBox = true;
+            // V2.18.64 无边框 + 全自绘标题栏（用户要求"删掉原生菜单栏，改为自己定制的菜单栏"）：
+            //   - FormBorderStyle=None：系统标题栏/边框整条去掉，左上角图标+软件名、右上角
+            //     最小化/全屏/关闭三钮全部由 _appTitleBar（库内 KxTitleBar）自绘；
+            //   - MaximizeBox=false：**必须关**——无边框窗体一旦走系统最大化
+            //     （WindowState.Maximized / Win+Up / Aero Snap），会盖住任务栏、把自绘标题栏
+            //     顶出屏幕（AGENTS 屏幕适配红线）。本程序的"全屏/还原"由 MainForm 自己
+            //     用 Bounds=工作区 接管（ToggleMaximize），按钮画在自己标题栏上；
+            //   - MinimizeBox=true：最小化仍走 WindowState.Minimized（无边框下正常，任务栏可见）；
+            //   - 边缘拖拽缩放依旧由 MainForm.WndProc 拦掉（无边框本来也没有热区，双保险）。
+            this.FormBorderStyle = System.Windows.Forms.FormBorderStyle.None;
+            this.MaximizeBox = false;
             this.MinimizeBox = true;
             this.WindowState = System.Windows.Forms.FormWindowState.Normal;
             // V2.16.5 品牌更名：设计器初始标题（运行时 ApplyLanguage 按语言重设为"光阑视界"/"IrisVision"）。
             this.Text = "光阑视界";
+            // 
+            // _appTitleBar（V2.18.64 顶部自绘标题栏）
+            // 布局： [图标] 光阑视界            [登录icon][设置icon]  ─  □  ✕
+            // 只在构造时设"Dock/高度/系统三钮"这些静态项；图标图、标题文案、配色、
+            // 宿主两个图标按钮、最大化策略全部由 MainForm.InitAppTitleBar() 运行时装配
+            // （那里能拿到 AppTheme / I18n / AppIcon 与窗体自己的状态字段）。
+            this._appTitleBar.AutoHeight = true;
+            this._appTitleBar.BarHeight = 40;
+            this._appTitleBar.Dock = System.Windows.Forms.DockStyle.Top;
+            this._appTitleBar.Name = "appTitleBar";
+            this._appTitleBar.ShowSystemButtons = true;
+            this._appTitleBar.ShowMinimizeButton = true;
+            this._appTitleBar.ShowMaximizeButton = true;
+            this._appTitleBar.ShowCloseButton = true;
+            this._appTitleBar.Size = new System.Drawing.Size(1400, 40);
+            this._appTitleBar.TabIndex = 0;
+            this._appTitleBar.Title = "光阑视界";
+            // SendToBack：Dock 布局按 z-order 从后往前处理，index 最小的最后扣边 = 排在最上方；
+            // 这样业务条 pnlTitleBar 会稳稳落在自绘标题栏下面（与 KxDialogChrome 同口径）。
+            this._appTitleBar.SendToBack();
             this.pnlTitleBar.ResumeLayout(false);
             this.pnlTitleBar.PerformLayout();
             this.pnlStatusBar.ResumeLayout(false);
@@ -455,8 +480,9 @@ namespace IrisVision.Views
         private Label lblOk;
         private Label lblNg;
         private Label lblSep2;
-        private Kaleidoscope.UI.WinForms.KxPillButton btnLogin;   // 登录按钮（V2.18.16）：未登录显示"登录"，登录后显示当前账号
-        private Kaleidoscope.UI.WinForms.KxPillButton btnAbout;   // 设置按钮（V2.17.0 引入为「选项」，V2.18.16 更名「设置」）：点弹下拉（系统配置/语言/主题/数据报表/软件授权），标题栏最右
+        private Kaleidoscope.UI.WinForms.KxIconButton btnLogin;   // 登录/账号图标按钮（V2.18.64：88×30 文字胶囊 → 28×28 圆形图标）；未登录=人像，已登录=右下绿点
+        private Kaleidoscope.UI.WinForms.KxIconButton btnAbout;   // 设置图标按钮（V2.18.64：88×30 文字胶囊 → 28×28 圆形图标）；齿轮 + Spin 动效，点击弹下拉
+        private Kaleidoscope.UI.WinForms.KxTitleBar _appTitleBar;  // 顶部自绘标题栏（V2.18.64）：图标+软件名+两个图标按钮+系统三钮
         private Kaleidoscope.UI.WinForms.KxPillButton btnSettlePiece;   // 结算本件按钮（V2.18.12）：从选项下拉移出常驻，高频测试用
         private Label lblPlcStatus;
         private Label lblScannerStatus;

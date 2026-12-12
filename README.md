@@ -6,7 +6,7 @@
 它派两台基恩士相机切程序开拍，每张图一个 OK/NG 徽标落进大屏窗口矩阵，
 判定立刻写回 PLC 放行，图片按 SN 全量归档。**
 
-![version](https://img.shields.io/badge/version-V2.18.63-blue)
+![version](https://img.shields.io/badge/version-V2.18.64-blue)
 ![framework](https://img.shields.io/badge/-.NET%20Framework%204.7.2%20WinForms-5C2D91?logo=dotnet)
 ![language](https://img.shields.io/badge/language-C%23%207.3-239120?logo=csharp)
 ![platform](https://img.shields.io/badge/platform-Windows-0078D6?logo=windows)
@@ -31,7 +31,8 @@ Windows 桌面程序，第三方 DLL 随仓库 `libs/` 与 `ThirdParty/kaleidosc
 
 ## 界面速览
 
-没开工时主界面是 21 格深灰空窗口（U171-A 默认自适应铺排 3×7），标题栏型号/序列号/计数/状态灯一排，
+没开工时主界面是 21 格深灰空窗口（U171-A 默认自适应铺排 3×7），**顶部自绘标题栏**（软件图标 +
+名称、【登录】【设置】图标钮、【最小化/全屏/关闭】）下面是型号/序列号/计数/结算/状态灯一排，
 底部"等待 PLC 请求"即待机正常。PLC 一发拍照请求，窗口逐格出图、右下角徽标变色：
 
 | 空闲待机（21 格深灰） | 全 OK 件（演示数据） |
@@ -139,12 +140,13 @@ PLC 写 40001=1（扫码请求）
 └───────────────────────────────────────────────────────────────┘
 ```
 
-**屏幕适配（V2.18.42；V2.18.44 主窗体改最大化）**：14 个窗体统一走 `Utils/UiLayout.cs`——按所在屏幕工作区与窗体
+**屏幕适配（V2.18.42；V2.18.64 主窗体改无边框自绘标题栏）**：14 个窗体统一走 `Utils/UiLayout.cs`——按所在屏幕工作区与窗体
 设计尺寸算等比缩放比（**宽高取较小者**，夹在 0.80~1.25），`form.Scale()` 整窗缩放后居中；
 小屏缩到下限仍放不下时压进工作区，由页内 `AutoScroll` 出滚动条兜底。
-**主窗体启动即最大化**（系统【最大化/还原】按钮可用、保留任务栏），点【还原】回到
-`UiLayout.WindowedBounds` 算出的居中窗口（1080p 为 1416×859、只缩不放，明显区别于最大化）；
-标题栏按宽度响应式重排（按钮紧跟信息区、永不隐藏）。
+**主窗体启动即铺满工作区**（自绘标题栏上的【全屏/还原】双向可用、保留任务栏）：无边框窗体不走
+`WindowState.Maximized`，而是 `Bounds = 工作区`（否则会盖住任务栏、把自绘标题栏顶出屏幕）；
+点【还原】回到 `UiLayout.WindowedBounds` 算出的居中窗口（1080p 为 1416×859、只缩不放，明显区别于全屏）；
+业务条按宽度响应式重排（按钮紧跟信息区、永不隐藏）。
 **1024×768 ~ 2560×1440 全档可用**，多屏跟随弹窗所属屏。
 新增窗体只需在 `UiRound.MakeFormRound(this)` 之后加一行 `UiLayout.FitDialog(this)`。
 

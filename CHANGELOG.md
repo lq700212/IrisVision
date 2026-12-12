@@ -1,5 +1,68 @@
 # 版本改动记录
 
+## V2.18.64（2026-12-12）主界面改无边框自绘标题栏 + 【登录】【设置】改图标按钮
+
+> 用户要求："将软件的原生菜单栏删掉，改为自己定制的菜单栏；右上角三个按钮（最小化/全屏/关闭）
+> 保留，左上角图标、软件名也保留；把红框里的 dev/设置两个按钮移到自定义菜单栏上并改成 icon 按钮，
+> icon 参考 kaleidoscope 里 WPF 版沉淀的那套（带点击动效），复刻一份到 WinForms；
+> 顺便看看有没有共用逻辑，重新沉淀封装，减少代码冗余。"
+
+### 改动范围
+
+1. **原生标题栏删除，改自绘标题栏（`_appTitleBar` = 库内 `KxTitleBar`）**
+   - `MainForm.Designer`：`FormBorderStyle=None`、`MaximizeBox=false`（防系统最大化盖任务栏）、
+     `ClientSize` 高度 +40（容纳标题栏）；新增 `_appTitleBar`（Dock=Top、BarHeight=40、AutoHeight），
+     `SendToBack` 让它排在最上方，业务条 `pnlTitleBar` 自动落在它下面。
+   - 左上角：exe 内嵌图标（`AppIcon`，重取 24×24 位图，不 Dispose 进程单例）+ 软件名
+     （`I18n.T("光阑视界","IrisVision")`）；右上角：最小化 / 全屏-还原 / 关闭（库自绘）；
+     底部 1px 分隔线；拖动空白处移窗、双击空白处切换全屏。
+   - 配色跟随 `AppTheme`：浅色=与业务条同色（235,242,250）、深色=45,45,48；系统钮用正文色墨
+     （浅色栏上白色墨看不见——库为此新增 `SystemButtonForeColor`）。
+
+2. **全屏/还原改为 `Bounds = 工作区`（无边框窗不能走 `WindowState.Maximized`）**
+   - 新增 `_isMaximized` 状态字段 + `MaximizeToWorkArea` / `RestoreWindowed` / `ToggleMaximize` /
+     `SyncMaximizedState`；`KxTitleBar.MaximizeToggle`/`IsMaximizedProvider` 由主窗体接管。
+   - `OnShown`：先摆 `UiLayout.WindowedBounds`（居中、明显小于工作区）→ 再全屏；
+     日志仍打"主窗体已最大化（工作区 …，还原尺寸 …）"（现场排查"点还原没反应"用）。
+   - `WndProc` 拦 `SC_MAXIMIZE`（Win+↑ / Aero Snap）：同样改走 `MaximizeToWorkArea`，
+     保证任何入口进来都不会盖任务栏、不会把自绘标题栏顶出屏幕。
+   - `Resize` 后按"Bounds == 工作区"兜底校正状态（用户拖动/Snap 后最大化钮图标不失真）。
+
+3. **【登录】【设置】从 88×30 文字胶囊改为 28×28 圆形图标按钮**
+   - 新增库控件 `KxIconButton` + `KxIconGlyph/KxIconPaths`（V1.9.0，一比一复刻 WPF 版：
+     Spin/Wobble/Flip/Nod 四种语义动效 + 涟漪 + 按压回弹 + 悬停柔光/描边）。
+   - 登录 = 人像 + `Nod`（轻轻点头）；已登录右下角亮绿点（`BadgeVisible`），
+     账号名/角色走 ToolTip（`RefreshLoginButtonText` → `RefreshLoginButtonState`）。
+   - 设置 = 齿轮 + `Spin`（转一圈 = 打开设置面板）；点击仍弹原 `DropdownMenu` 圆角卡片。
+   - 两个按钮由 `KxTitleBar.AddHostItem` 加入标题栏右对齐区（系统钮左侧），
+     尺寸按 `DeviceDpi` 在 `LayoutAppTitleBarHostItems` 里算（运行时控件不参与设计器 AutoScale）。
+
+4. **业务条减负 / 布局收敛**
+   - `RelayoutTitleBar` 的"永不隐藏按钮组"从 `{结算本件,登录,设置}` 改为只剩 `{结算本件}`，
+     业务条多出约 188px 给型号/序列号/计数（窄屏让位顺序不变）。
+   - `ApplyTitleBarRound` 不再给这两个按钮套胶囊（它们是自绘圆形，且不在业务条上）。
+   - `ApplyLanguage` 不再设 `btnAbout.Text`（图标无文字），只刷 ToolTip；标题栏 Title 同步。
+
+5. **共用逻辑沉淀（库 V1.9.0）**
+   - `KxIconButton`/`KxIconGlyph` 两栈同源（WPF 早有的语义动效，WinForms 补齐）；
+   - `KxTitleBar` 加 `HostArea`（宿主控件区）、系统钮墨色三项、最大化策略两项——
+     以后任何"无边框主窗体 + 自绘标题栏"的宿主都能直接用，不必再各写一套。
+
+### 测试沉淀
+
+- `TestRunner` ㉚ 组 11 条（图标路径几何：非空/网格内/缩放/描边换算/None 空路径）；
+- `UiProbe` ⑯ 组 21 条（图标路径、按钮默认值/离屏墨迹/四种动效、标题栏 HostArea 右对齐/
+  系统钮墨色/最大化委托优先）；
+- `smoke.ps1` 改为主窗体新口径：`WS_CAPTION` 未置位（无系统标题栏）→ 启动铺满工作区 →
+  发消息点自绘最大化钮 → 变窗口化（≥600×400）→ 再点回全屏；
+- 全量：**TestRunner 1150 条 + UiProbe 674 条 + 两轮冒烟**全绿。
+
+### 兼容性
+
+- 主窗体原 `FixedSingle + WindowState.Maximized`（V2.18.44）整体撤销；`MaximizeBox=false` 之后
+  `Win+↑`/系统最大化不会生效（已由 `WndProc` 接管为铺满工作区）。
+- 业务条/UiLayout/其它弹窗零改动；`KxTitleBar` 新属性都有默认值，弹窗标题栏行为不变。
+
 ## V2.18.63（2026-12-12）修弹层底部【此刻】按钮被遮挡
 
 > 用户实拍："你优化下，控件显示不全"——截图里【此刻】按钮明显比旁边两个矮一截。

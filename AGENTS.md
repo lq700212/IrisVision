@@ -225,6 +225,18 @@
   在库内控件换基类后会**漏算宽度** → 标题栏后续控件全叠上来（实拍：型号下拉框被
   "序列号:"标签盖住、看起来像"消失"）。**统一按控件自身 `Width` 算**，
   只有 `AutoSize` 的普通 Label 才用 `PreferredWidth`。
+- **图标按钮 + 自绘主标题栏（V2.18.64，改主界面顶栏先读）**：库内新增 **`KxIconButton`**
+  （圆形图标按钮，对标 WPF `Views/KxIconButton.cs`：悬停柔光/描边、按下整壳缩 0.92 回弹、
+  点击涟漪、四种语义动效 `Spin`/`Wobble`/`Flip`/`Nod`、`ShowMotionArc` 光弧、`IsNudging` 提醒循环、
+  `BadgeVisible` 状态圆点；颜色全可显式覆盖）+ **`KxIconGlyph`/`KxIconPaths`**（24 网格线性图标，
+  基准描边 2.0、等比缩放、`StrokeWidthFor` 换算线宽）。主界面【登录】=人像+Nod、
+  【设置】=齿轮+Spin，由 `KxTitleBar.AddHostItem` 放进标题栏 `HostArea`（右对齐在系统三钮左侧）。
+  **`KxTitleBar` 同时扩了三处（都带默认值，弹窗零影响）**：`HostArea` 宿主控件区、
+  `SystemButtonForeColor`/`SystemButtonHoverColor`/`SystemButtonCloseHoverColor`（浅色栏深色墨）、
+  `MaximizeToggle`/`IsMaximizedProvider`（宿主接管"全屏"——无边框主窗体必须用 `Bounds=工作区`，
+  由 `MainForm.MaximizeToWorkArea` 实现）。**新增自绘按钮/标题栏一律先看库内这两个类，
+  不要在窗体里手写 GDI 圆形按钮或另写一套最大化逻辑。**
+
 - **按钮全量圆角（V2.18.16，必须遵守）**：所有 `Button`（设计器 + 代码式创建）**一律用库内
   `KxPillButton`**，**不要用 `KxPillApplier` 套 Region 裁原生 Button**——Region 只能"切角"，
   切出来是"直线 + 一小段弧"的假圆角（库 V1.3.0 起 `KxPillApplier.ShouldProcess` 已恒 false）。
@@ -277,17 +289,19 @@
 
 ## 代码约定
 
-- **屏幕适配（V2.18.42；V2.18.44 主窗体改最大化，所有窗体强制）**：沿用全局 `AGENTS.md`
+- **屏幕适配（V2.18.42；V2.18.64 主窗体改无边框自绘标题栏，所有窗体强制）**：沿用全局 `AGENTS.md`
   的"WinForms 屏幕适配规范"三层模型（L1 窗体尺寸 / L2 容器布局 / L3 滚动兜底），本工程唯一入口 =
   `IrisVision/Utils/UiLayout.cs`（`ScaleFor` 纯函数 / `FitDialog` / `WindowedBounds` /
   `FillWorkingArea` / `ClampToScreen`；缩放区间 **0.80~1.25**、工作区四周留白 **2%**）。
   **五条红线**：① **所有弹窗必须在 `UiRound.MakeFormRound(this)` 之后**调
   `UiLayout.FitDialog(this)`（MakeFormRound 会补 32px 自绘标题栏，顺序反了设计基准算错）；
-  ② **主窗体（有系统边框 `FixedSingle`）用"启动即最大化"**——`OnShown` 先
-  `Bounds = UiLayout.WindowedBounds(...)` 摆好还原位置、再 `WindowState = Maximized`，
-  这样系统【最大化/还原】按钮真能用、还原有可见变化；**禁止改回 Normal + Bounds=工作区**
-  （那会让系统按钮"点了没反应"）。**无边框窗体**仍必须走
-  `UiLayout.FillWorkingArea(this)`（无边框窗最大化会盖任务栏、自绘标题栏出屏）；
+  ② **主窗体（V2.18.64 起 `FormBorderStyle=None` + 自绘 `KxTitleBar`）的"全屏"必须用
+  `Bounds = 工作区`，绝不走 `WindowState.Maximized`**——无边框窗走系统最大化会盖住任务栏、
+  把自绘标题栏顶出屏幕。`OnShown` 先 `Bounds = UiLayout.WindowedBounds(...)` 摆还原位置、
+  再 `MaximizeToWorkArea()`；`MaximizeBox` 必须 `false` 防系统最大化，`WndProc` 同时把
+  `SC_MAXIMIZE`（Win+↑ / Aero Snap）改走同一实现；**最大化/还原状态**记在 `_isMaximized`
+  （`KxTitleBar.IsMaximizedProvider` 读它画"单矩形/双矩形"），Resize 后按"Bounds == 工作区"
+  兜底校正。**禁止改回有边框 + `WindowState` 方案**（V2.18.44~63 的历史口径，已撤销）；
   ③ 新增窗体必须过全局规范的"新窗体检查清单"，
   至少验证 **1366×768** 与 **1920×1080** 两档（1024×768 / 2560×1440 作为兜底验证）；
   ④ 设计高 >900px 的窗体（当前 DeveloperModeForm）内容区必须有 `AutoScroll`，
@@ -296,9 +310,25 @@
   信息字段与操作按钮组按**设计器顺序从左往右连排**（按钮紧跟 NG/分隔线之后，**不要右对齐贴灯区**
   ——用户明确要求"这三个按钮不要靠右放置，按之前放置的位置来"）；宽度判断以状态灯区**实际左缘**
   为界（先 `PerformLayout` 再取 `Dock.Right` 的最小 `Left`，不要按 Width 累加）；空间不足时
-  信息字段按优先级让位、三个按钮永不隐藏，每次重排从配置基线恢复。
+  信息字段按优先级让位、**按钮组（V2.18.64 起只剩【结算本件】）永不隐藏**，每次重排从配置基线恢复。
   **设计尺寸基准**取 `FitDialog` 调用瞬间的 `ClientSize`（含自绘标题栏），**不要另存常量**——
   设计器改了尺寸常量不会同步，缩放比会算错（全局规范坑位 #12）。
+
+- **主窗体自绘标题栏（V2.18.64，改主界面顶栏/按钮先读）**：原生 Windows 标题栏已删，
+  顶部 = 库内 `KxTitleBar`（`_appTitleBar`，Dock=Top、`BarHeight=40`、`AutoHeight`、
+  `SendToBack` 排最上）。**四条红线**：
+  ① **`MaximizeBox=false` 必须保持**（否则 Win+↑/系统最大化会绕过自绘实现、盖任务栏）；
+  ② **【登录】【设置】是 `KxIconButton` 图标按钮**（人像+Nod / 齿轮+Spin，库 V1.9.0），
+  由 `KxTitleBar.AddHostItem` 加入 `HostArea`（右对齐在系统三钮左侧），尺寸按 `DeviceDpi` 在
+  `LayoutAppTitleBarHostItems` 里算（运行时控件不吃设计器 AutoScale）；**别再改回文字胶囊按钮**
+  （业务条被挤爆就是这个原因）；
+  ③ **登录状态表达 = 人像右下角绿点 + ToolTip**（`RefreshLoginButtonState`），
+  **不要再往按钮上写账号名**（图标按钮不绘制文字）；
+  ④ **标题栏配色由 `ApplyAppTitleBarTheme` 统一刷**（`GradientFrom/To` 同色=纯色底、
+  `TitleColor`、`SystemButtonForeColor` 深色墨、`HostArea` 底色同步），换肤链路
+  `ApplyTheme` 末尾必须有这一句——`AppTheme.ApplyTo` 会跳过 `Kaleidoscope.UI.WinForms` 命名空间，
+  库控件不会被自动上色。**验证别用 `CopyFromScreen` 猜**：UiProbe ⑯ 组用 `DrawToBitmap` 取像素
+  （深色墨/图标墨迹），smoke 用真实点击自绘最大化钮。
 
 - 类/方法/属性 PascalCase；私有字段 `_camelCase`；接口前缀 `I`。
 - 控件命名匈牙利前缀：`lbl`/`btn`/`txt`/`nud`/`cmb`/`pnl`/`grid`。
@@ -859,9 +889,12 @@ OK/NG 才回退标准格式逐位判定。改动相机读应答/判定逻辑必�
 | `IrisVision/Utils/SimpleXlsxWriter.cs` | **零依赖 XLSX 生成器（V2.18.3）**：`System.IO.Compression.ZipArchive` + 手写最小 OOXML（不引 NPOI/ClosedXML），支持多工作表、表头加粗灰底、冻结首行、自定义/自动列宽、inlineStr 文本 + 数字单元格、XML 转义与非法控制字符过滤、表名清洗/重名加序号；报表窗口导出 Excel 用 |
 | `IrisVision/Models/AppConfig.cs` | 全部可配置项模型（相机/PLC/显示/图像/扫码/安全/S7 中转/本地报表）。**V2.18.22 起不再有 `sn`（SN 去向）配置段**——SN 只走 S7-300 中转。**V2.18.32 起 `ModelWindowPointMap.ExtraWindows` + `ResolveLayout(..., extraWindows)` 决定窗口总数（= max(旧口径, 点位数+额外窗口)，尾部不满整行不建窗）；`DisplayConfig.ExtraWindowsFor` 是四层共用的查询入口** |
 | `IrisVision/Utils/ConfigStore.cs` | appconfig.json 读写（小驼峰序列化） |
-| `IrisVision/Utils/I18n.cs` | 界面国际化（V2.15.0）：`I18n.T("中文","English")` 双参内联翻译，`I18n.Language`（zh-CN/en-US，默认中文，setter 触发 LanguageChanged 由 MainForm 热刷新）；日志保持中文，OK/NG/PLC/IP/SN 专有名词不翻译。新增界面文本一律用 `I18n.T` 双语。**切换入口在主界面标题栏【设置 ▾】下拉菜单（V2.17.0 起收进菜单，V2.18.16 随按钮更名；V2.18.19 起菜单前部按权限插入系统配置/软件调试两项，语言项位置不再固定为第一；此前 V2.15.1 为独立 `btnToggleLanguage`，点击即切即存）** |
-| `IrisVision/Utils/AppTheme.cs` | 界面深浅色主题（V2.16.2，与 I18n 对等）：`AppTheme.Theme`（Light/Dark，默认浅色，setter 触发 ThemeChanged 由 MainForm.ApplyTheme 热刷新）+ `ApplyTo/ApplyOne` 递归上色 + `ApplyGridTheme` 表格适配 + `IsSemanticColor` 语义色保留（OK绿/NG红/PLC黄/主按钮蓝/白字命中保留，新增语义色先加进它）。**切换入口在【设置 ▾】下拉菜单（V2.17.0 起收进菜单，V2.18.16 随按钮更名；V2.18.19 起位置不再固定为第二——前部按权限插入系统配置/软件调试；此前为独立 `btnToggleTheme`，点击即切即存）**；新窗体构造末尾调 `ApplyTheme()`（模态打开瞬间上色，无需订阅事件）；老式 csproj 新文件须显式注册 Compile Include，否则 CS0103 |
-| `IrisVision/Utils/UiLayout.cs` | **屏幕适配唯一入口（V2.18.42；V2.18.44 加 WindowedBounds，所有窗体强制）**：`WorkingArea`（Owner 屏→自身屏→主屏）、`ScaleFor`（纯函数，宽高取较小者，0.80~1.25）、`FitDialog`（弹窗等比缩放+居中+夹紧，缩放前清空 MinimumSize/MaximumSize）、`WindowedBounds`（**主窗体还原尺寸纯函数**：设计客户区+非客户区、**只缩不放**、居中、工作区 92%、非法入参兜底）、`FillWorkingArea`（**无边框**窗体铺满鼠标所在屏工作区；**有边框主窗体改用 WindowState.Maximized**，见 MainForm.OnShown）、`ClampToScreen`（超小屏兜底压进工作区）。**红线：所有弹窗必须在 `UiRound.MakeFormRound` 之后调用**（先补 32px 自绘标题栏再算设计基准）；禁止订阅 Resize 反复 Scale。全局规范见 `~/.config/opencode/AGENTS.md` 的"WinForms 屏幕适配规范" |
+| `IrisVision/Utils/I18n.cs` | 界面国际化（V2.15.0）：`I18n.T("中文","English")` 双参内联翻译，`I18n.Language`（zh-CN/en-US，默认中文，setter 触发 LanguageChanged 由 MainForm 热刷新）；日志保持中文，OK/NG/PLC/IP/SN 专有名词不翻译。新增界面文本一律用 `I18n.T` 双语。**切换入口在主界面标题栏【设置】齿轮图标按钮的下拉菜单（V2.17.0 起收进菜单，V2.18.16 随按钮更名；V2.18.64 按钮改图标；V2.18.19 起菜单前部按权限插入系统配置/软件调试两项，语言项位置不再固定为第一；此前 V2.15.1 为独立 `btnToggleLanguage`，点击即切即存）** |
+| `ThirdParty/kaleidoscope/Kaleidoscope.UI/WinForms/KxIconButton.cs` | **圆形图标按钮（库 V1.9.0，对标 WPF `Views/KxIconButton.cs`）**：悬停柔光/描边 + 按下 0.92 回弹 + 点击涟漪 + 四种语义动效（`Spin`/`Wobble`/`Flip`/`Nod`）+ `ShowMotionArc` 光弧 + `IsNudging` 提醒循环 + `BadgeVisible` 状态圆点；颜色（`GlyphColor`/`HoverGlyphColor`/`GlowColor`/`RingColor`/`RippleColor`/`BadgeColor`）全可覆盖。一个 15ms UI Timer 驱动三条通道；`Dispose`/句柄销毁必停表。**主界面【登录】（人像+Nod）、【设置】（齿轮+Spin）就是它**。回归锚点 = UiProbe ⑯ 组、TestRunner ㉚ 组 |
+| `ThirdParty/kaleidoscope/Kaleidoscope.UI/WinForms/KxIconGlyph.cs` | **24 网格线性图标库（库 V1.9.0）**：`KxIconGlyph`（User/Gear/Settle/Refresh/Check/Close/Minimize/Maximize/Moon/Sun/Search/Menu）+ `KxIconPaths.Create/CreateScaled/StrokeWidthFor`（只描边、基准 2.0 圆头圆角、等比缩放居中、线宽随尺寸换算且最小 1px）。内部缓存 24 网格原始路径、对外返回克隆。 |
+| `ThirdParty/kaleidoscope/Kaleidoscope.UI/WinForms/KxTitleBar.cs` | **通用标题栏控件（库 V1.8.5；V1.9.0 扩三处）**：0° 渐变底 + 图标/主副标题 + 可选系统三钮（最小化/最大化-还原/关闭，自绘 + 悬停）+ 拖窗/双击最大化 + DPI + 换肤。**V1.9.0 新增** `HostArea`/`AddHostItem`（宿主控件区右对齐在系统钮左侧）、`SystemButtonForeColor`/`SystemButtonHoverColor`/`SystemButtonCloseHoverColor`（浅色栏深色墨）、`MaximizeToggle`/`IsMaximizedProvider`（宿主接管最大化，无边框主窗体用）。主界面 `_appTitleBar` 即它（Dock=Top、BarHeight=40）。 |
+| `IrisVision/Utils/AppTheme.cs` | 界面深浅色主题（V2.16.2，与 I18n 对等）：`AppTheme.Theme`（Light/Dark，默认浅色，setter 触发 ThemeChanged 由 MainForm.ApplyTheme 热刷新）+ `ApplyTo/ApplyOne` 递归上色 + `ApplyGridTheme` 表格适配 + `IsSemanticColor` 语义色保留（OK绿/NG红/PLC黄/主按钮蓝/白字命中保留，新增语义色先加进它）。**切换入口在【设置】齿轮图标按钮的下拉菜单（V2.17.0 起收进菜单，V2.18.16 随按钮更名；V2.18.64 按钮改图标；V2.18.19 起位置不再固定为第二——前部按权限插入系统配置/软件调试；此前为独立 `btnToggleTheme`，点击即切即存）**；新窗体构造末尾调 `ApplyTheme()`（模态打开瞬间上色，无需订阅事件）；老式 csproj 新文件须显式注册 Compile Include，否则 CS0103 |
+| `IrisVision/Utils/UiLayout.cs` | **屏幕适配唯一入口（V2.18.42；V2.18.44 加 WindowedBounds；V2.18.64 主窗体无边框，所有窗体强制）**：`WorkingArea`（Owner 屏→自身屏→主屏）、`ScaleFor`（纯函数，宽高取较小者，0.80~1.25）、`FitDialog`（弹窗等比缩放+居中+夹紧，缩放前清空 MinimumSize/MaximumSize）、`WindowedBounds`（**主窗体还原尺寸纯函数**：设计客户区+非客户区、**只缩不放**、居中、工作区 92%、非法入参兜底）、`FillWorkingArea`（**无边框**窗体铺满鼠标所在屏工作区）、`ClampToScreen`（超小屏兜底压进工作区）。**红线：所有弹窗必须在 `UiRound.MakeFormRound` 之后调用**（先补 32px 自绘标题栏再算设计基准）；禁止订阅 Resize 反复 Scale。**V2.18.64 起主窗体是 `FormBorderStyle=None`：全屏 = `Bounds = 工作区`（`UiLayout.WorkingArea`），绝不 `WindowState.Maximized`**。全局规范见 `~/.config/opencode/AGENTS.md` 的"WinForms 屏幕适配规范" |
 | `IrisVision/Utils/DtpClickAnywhere.cs` | **DateTimePicker「点整块弹日期+时钟」（V2.18.60 引入，V2.18.62 定稿）**：原生 DTM 只有右侧 ~17px 小箭头能展开、且**原生月历没有时/分选择**；本类用 `NativeWindow` **子类化吞掉 `WM_LBUTTONDOWN`**，点任意位置都弹 `Controls/DateTimePickerPopup` 卡片。`Attach(dtp)`（幂等，`ConditionalWeakTable`）+ `IsAttached(dtp)`（探针断言）。**五条红线**：① 必须子类化（只订阅 MouseDown 会让箭头仍弹原生月历 → 两套面板并存）；**只拦 DOWN 不拦 UP**（连 UP 吞会让高亮卡住）；② 吞消息前先 `Focus()`；③ 卡片构造失败必须 `base.WndProc` 放行（宁可退回原生月历，不能"点了没反应"）；④ 不走 `KxFrostDialog`（模态专用，非模态下拉套整屏毛玻璃会闪屏）；⑤ 表盘只给当前环画数字（24 个数字同屏太挤）。回归锚点 = UiProbe ⑦ 组 V2.18.61/62 共 17 条 |
 | `IrisVision/Controls/DateTimePickerPopup.cs` | **日期 + 时钟一体弹层（V2.18.61 引入，V2.18.62 改时钟盘）**：非模态圆角卡片（对齐 `DropdownMenu` 范式：无边框 + Region 圆角 + 1px 描边 + `CS_DROPSHADOW` 投影 + 失焦关闭）。布局 = 左日历（7×30 日格 + 月份导航）+ 右时钟盘 186×186，顶部大号 `14 : 30`（点数字或下方"时/分"小标签切换编辑维度），底部预览 +【此刻】【取消】【确定】。卡片 440×317（`CardWidth`/`CardHeight` 常量，改布局必须同步算式）。**底行必须"前一个右缘 + 间距"串联，禁止各写绝对坐标**（V2.18.63 血泪：预览标签写死 `W=200`、右缘 214 压住【此刻】左缘 200，白底盖掉按钮左侧 14px，用户实拍"控件显示不全"）。**写回前必须夹到 `dtp.MinDate/MaxDate`**（越界抛异常）；**关闭要 `_closing` 防重入**（`Deactivate` 里关窗会再触发 `Deactivate`）。`OnDialChanged` **两个维度都要同步**（不能按 `_editingHour` 只同步一个，否则"直接改分钟"会被丢掉） |
 | `IrisVision/Controls/ClockDial.cs` | **圆形时钟表盘（V2.18.62）**：小时模式**内外双环**（外 12~23 / 内 0~11）、分钟模式单环 60 刻度。**核心口径 = 只给"当前环"画数字、另一环只画小圆点** → 视野里永远 12 个数字（24 个同屏实拍嫌挤，两轮返工的结论）。视觉 = 径向渐变盘底 + 品牌蓝已选弧 + 指针 + 尖端圆泡（白字）+ 中心转轴；深浅主题两套配色。交互 = 拖动跟手 / 单击跳值 / ←→↑↓ ±1；值变指针平滑转（角度差先归一到 [-180,180]，否则 350°→10° 会反绕一圈）。**纯函数 `ValueToAngle`/`HitTestValue` 供探针直测**，绘制/命中/指针三处共用，杜绝"指针指的和选中的不一致"；**拖动时必须 `_animTimer.Stop()`**（否则动画抢角度、指针追不上手） |
@@ -924,14 +957,14 @@ OK/NG 才回退标准格式逐位判定。改动相机读应答/判定逻辑必�
 powershell -ExecutionPolicy Bypass -File ".opencode\skills\irisvision-test\scripts\run-all.ps1"
 ```
 
-- **三层验证一条命令跑完**：① 构建（MSBuild Debug 零 error）→ ② 回归用例集（**1111 条**，
+- **三层验证一条命令跑完**：① 构建（MSBuild Debug 零 error）→ ② 回归用例集（**1150 条**，
   `TestRunner.cs` 经 Roslyn csc 编译到 `bin\Debug` 运行，覆盖 SN/型号 ASCII 打包、PLC 从站读写往返、
   配置默认值与旧 json 兼容、扫码错误文本过滤、窗口布局统一模型、点位→程序号映射、密码哈希/DPAPI、
   **S7-300 中转（配置/偏移/Boolean 写法/条码截断/新件清零状态机）**、**本地数据报表（建库/件级汇总/
   点位明细/异步写入/未启用 no-op/显示上限 maxRows）**、**报表导出 Excel（XLSX zip 结构/转义/多表名）**、
   **软件授权 ECDsa（产品身份/设备码/payload/临时密钥签发验签/门禁隔离）**、**用户系统（角色归一/账号名合法性/会话时效/播种/校验/改密/增删/坏行容错）**、I18n、
   **屏幕适配 `UiLayout.ScaleFor`/`WindowedBounds`**；
-  离线可跑不需要现场设备）→ ③ UI 交互回归（**553 条**，真实窗体探针；V2.18.36 起含
+  离线可跑不需要现场设备）→ ③ UI 交互回归（**674 条**，真实窗体探针；V2.18.36 起含
   "新型号从零建点位"一组、**V2.18.37 起含"光环转盘弹窗"一组（双环候选/手输边界/布局/绘制）**、
   **V2.18.41 起该组反射锚点改库基类 `KxFrostForm`、并含最小化跟随 7 条断言**、
   **V2.18.42 起含"屏幕适配"一组（9 弹窗 × 4 档工作区 × 3 断言）**、
@@ -944,13 +977,16 @@ powershell -ExecutionPolicy Bypass -File ".opencode\skills\irisvision-test\scrip
   两页最右控件不出可视区 + 无横向滚动条；TestRunner ㉖ 组另有 14pt 字体复现高风险场景一组）**、
   **V2.18.47 起该组另加 3 条产品型号配置表格锚点（`AutoSizeColumnsMode=Fill` / 列宽合计 ≥ 可视宽-6 /
   表格右缘不出窗体；对应"列表要充满整个区域"）**、
-  **V2.18.51 起另含 ⑮ 组 5 条圆角路径包围盒断言（锁库 V1.8.4 合并后"宿主+库"双重平移复发）**）→ ④ 进程冒烟
+  **V2.18.51 起另含 ⑮ 组 5 条圆角路径包围盒断言（锁库 V1.8.4 合并后"宿主+库"双重平移复发）**、
+  **V2.18.64 起另含 ⑯ 组 21 条自绘标题栏/图标按钮断言（图标路径、按钮默认值/离屏墨迹/四种动效、
+  标题栏 HostArea 右对齐/系统钮墨色/最大化委托优先）**）→ ④ 进程冒烟
   （启动真实 exe 两轮：存活 + 建站/上电初始化日志关键字；**V2.18.35 起每轮启动前自动等
   残留 IrisVision 进程退净（最多 15s）**，防 UI 探针刚结束时的单实例 Mutex 竞态误报
-  "进程提前退出 ExitCode=0"；提前退出会打印当日日志尾部便于定位；**V2.18.44 起每轮另测
-  主窗体最大化/还原 5 组（WS_MAXIMIZEBOX 置位 / 启动 IsZoomed / 铺满工作区不盖任务栏 /
-  还原明显变小 / 能再最大化）+ 日志"主窗体已最大化"关键字；**V2.18.51 起还原/最大化判定
-  改为轮询状态 + 最多重发 3 次**（固定等 700ms 偶发被忙期吞消息，第二轮假红一次坐实）**）。
+  "进程提前退出 ExitCode=0"；提前退出会打印当日日志尾部便于定位；**V2.18.64 起每轮另测
+  主窗体自绘标题栏 4 组（`WS_CAPTION` 未置位=无系统标题栏 / 启动铺满工作区不盖任务栏 /
+  发鼠标消息点自绘最大化钮后变窗口化(≥600×400) / 再点回铺满工作区）+ 日志"主窗体已最大化"关键字；
+  点击走 `Invoke-TitleBarClick`（找高度 40、宽度=窗体宽的 KxTitleBar 子窗口句柄，发
+  WM_LBUTTONDOWN/UP，等价真实用户点按钮）**）。
 - 任一层失败即非零退出并打印 FAIL 明细（含"期望=…实际=…"）；先甄别是"产品 bug（修代码）"还是
   "既有行为锚点变更（确认约定后同步文档再改断言）"，**禁止为了让测试变绿而盲改断言**。
 - ⚠️ TestRunner **禁止调用 `ConfigStore.Load()/Save()`**（无参版固定读写 `bin\Debug\Config\appconfig.json`，

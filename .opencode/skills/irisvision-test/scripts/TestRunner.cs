@@ -52,6 +52,7 @@ using IrisVision.Services;
 using IrisVision.Utils;
 using IrisVision.Views;
 using Kaleidoscope.Security;
+using Kaleidoscope.UI.WinForms;
 using Newtonsoft.Json;
 
 internal static class TestRunner
@@ -133,6 +134,7 @@ internal static class TestRunner
         TestUserSystem();           // ㉗ V2.18.16 正式用户系统（临时文件隔离，不碰生产账号表）
         TestMenuPermission();       // ㉘ V2.18.19 设置菜单权限（系统配置 ≥ admin / 软件调试仅开发者）
         TestUiLayout();             // ㉙ V2.18.42 屏幕适配纯函数（ScaleFor 宽高取小/上下限/非法入参）
+        TestIconGlyphPaths();       // ㉚ V2.18.64 图标路径几何（自绘标题栏图标按钮，纯函数）
         TestI18n();               // ⑧ 放最后（改全局语言状态）
     }
 
@@ -4279,5 +4281,53 @@ internal static class TestRunner
             new Rectangle(0, 0, 1920, 1040), new Size(1900, 1000), Size.Empty, 1f);
         Eq("fillRatio=1.0 / 设计 1900×1000 → 原样 1900×1000（放得下）",
             new Rectangle(10, 20, 1900, 1000), winFull);
+    }
+
+    // ───────────────────────── ㉚ 图标路径几何（V2.18.64）─────────────────────────
+    /// <summary>
+    /// 库内 24 网格图标路径（KxIconPaths）的纯几何断言（V2.18.64 自绘标题栏）。
+    /// <para>主界面自绘标题栏的两个图标按钮（人像/齿轮）与"结算"图标都依赖它；
+    /// 路径跑出网格、缩放算错、描边不换算，都会让图标被裁一半或糊成实心——
+    /// 纯函数可直接断言，不需要开窗体。</para>
+    /// </summary>
+    private static void TestIconGlyphPaths()
+    {
+        Group("㉚ 图标路径几何（V2.18.64 自绘标题栏图标按钮）");
+
+        // ① 三个在用图标：路径非空、落在 24 网格内（含 1px 描边余量）。
+        foreach (var glyph in new[] { KxIconGlyph.User, KxIconGlyph.Gear, KxIconGlyph.Settle })
+        {
+            using (var path = KxIconPaths.Create(glyph))
+            {
+                var b = path.GetBounds();
+                Check(glyph + " 路径非空", b.Width > 8 && b.Height > 8);
+                Check(glyph + " 落在 24 网格内", b.Left >= -1 && b.Top >= -1 && b.Right <= 25 && b.Bottom <= 25);
+            }
+        }
+
+        // ② 等比缩放：缩到 14×14 不外溢；缩到 48×48 且带原点偏移时跟着平移过去。
+        using (var p14 = KxIconPaths.CreateScaled(KxIconGlyph.Settle, new RectangleF(0, 0, 14, 14)))
+        {
+            var b = p14.GetBounds();
+            Check("14×14 缩放不外溢",
+                b.Left >= -0.6 && b.Top >= -0.6 && b.Right <= 14.6 && b.Bottom <= 14.6);
+        }
+        using (var p48 = KxIconPaths.CreateScaled(KxIconGlyph.Settle, new RectangleF(10, 20, 48, 48)))
+        {
+            var b = p48.GetBounds();
+            Check("48×48 缩放跟随方框原点平移（X≥10、Y≥20）", b.Left >= 9.4 && b.Top >= 19.4);
+        }
+
+        // ③ 描边宽度随尺寸换算：14px≈1.17、24px=基准 2、48px=4；极小尺寸仍有 1px 下限。
+        Check("14px 图标描边落在 [1,2)", KxIconPaths.StrokeWidthFor(14f) >= 1f && KxIconPaths.StrokeWidthFor(14f) < 2f);
+        Eq("24px 图标描边 = 基准 2px", 2f, KxIconPaths.StrokeWidthFor(24f));
+        Eq("48px 图标描边 = 4px", 4f, KxIconPaths.StrokeWidthFor(48f));
+        Check("极小图标描边仍有 1px 下限", KxIconPaths.StrokeWidthFor(1f) >= 1f);
+
+        // ④ 未定义图标返回空路径（绘制方据此跳过，绝不抛）。
+        using (var none = KxIconPaths.Create(KxIconGlyph.None))
+        {
+            Eq("None 图标路径为空", 0, none.PointCount);
+        }
     }
 }

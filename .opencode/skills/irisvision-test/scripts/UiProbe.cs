@@ -99,6 +99,7 @@ internal static class UiProbe
         TestNumericUpDownShellAndDevModeGrid();
         TestRoundPathDoubleShift();
         TestPillEdgeAndShellHeight();
+        TestAppTitleBarAndIconButton();
     }
 
     // ─────────── ⑪ 屏幕适配：真实弹窗 × 四档工作区（V2.18.42）───────────
@@ -3724,5 +3725,157 @@ internal static class UiProbe
         if (root == null) return;
         if (root.GetType().Name == "KxPillShell") into.Add(root);
         foreach (Control c in root.Controls) CollectShells(c, into);
+    }
+
+    // ─────────── ⑯ 自绘标题栏 + 图标按钮（V2.18.64）───────────
+    /// <summary>
+    /// 主界面标题栏改造的控件层锚点（V2.18.64）：
+    ///   ① 库内 KxIconGlyph / KxIconPaths：图标路径在 24 网格内、缩放正确、描边随尺寸换算；
+    ///   ② KxIconButton：默认尺寸/属性、离屏绘制有墨迹、四种语义动效执行不抛异常；
+    ///   ③ KxTitleBar 的 V1.9.0 三处扩展：HostArea 右对齐在系统钮左侧、系统钮墨色可配、
+    ///      最大化委托优先（无边框主窗体绝不能靠 WindowState 最大化）。
+    /// <para>MainForm 本体不在这里 new（构造会启动 PLC/相机服务），它的
+    /// "无系统标题栏 + 启动铺满工作区 + 最大化钮双向可用"由 smoke.ps1 的进程级断言覆盖。</para>
+    /// </summary>
+    private static void TestAppTitleBarAndIconButton()
+    {
+        Console.WriteLine();
+        Console.WriteLine("── ⑯ 自绘标题栏 + 图标按钮（V2.18.64）──");
+        try
+        {
+            // —— ① 图标路径（24 网格，只描边） ——
+            foreach (var glyph in new[] { KxIconGlyph.User, KxIconGlyph.Gear, KxIconGlyph.Settle })
+            {
+                using (var path = KxIconPaths.Create(glyph))
+                {
+                    var b = path.GetBounds();
+                    Check(glyph + " 图标路径非空", b.Width > 8 && b.Height > 8);
+                    Check(glyph + " 图标落在 24 网格内（含 1px 描边余量）",
+                        b.Left >= -1 && b.Top >= -1 && b.Right <= 25 && b.Bottom <= 25);
+                }
+            }
+            using (var scaled = KxIconPaths.CreateScaled(KxIconGlyph.User, new RectangleF(0, 0, 14, 14)))
+            {
+                var b = scaled.GetBounds();
+                Check("图标缩放到 14×14 后不外溢（实测 " + b.Left.ToString("0.0") + "~" + b.Right.ToString("0.0") + "）",
+                    b.Left >= -0.6 && b.Top >= -0.6 && b.Right <= 14.6 && b.Bottom <= 14.6);
+                Check("图标缩放到 14×14 后仍占方框一半以上（实测 "
+                      + b.Width.ToString("0.0") + "×" + b.Height.ToString("0.0") + "）",
+                    b.Width >= 7f && b.Height >= 7f);
+            }
+            Check("描边宽度随尺寸换算（14px 落在 1~2，48px≈4）",
+                KxIconPaths.StrokeWidthFor(14f) >= 1f && KxIconPaths.StrokeWidthFor(14f) < 2f
+                && Math.Abs(KxIconPaths.StrokeWidthFor(48f) - 4f) < 0.01f);
+
+            // —— ② 图标按钮 ——
+            using (var btn = new KxIconButton())
+            {
+                btn.Size = new Size(28, 28);
+                Eq("KxIconButton 默认尺寸 28×28", new Size(28, 28), btn.Size);
+                Eq("KxIconButton 默认动效 None", KxIconMotion.None, btn.ClickMotion);
+                Check("KxIconButton 默认不显示状态点", !btn.BadgeVisible);
+                btn.Glyph = KxIconGlyph.Gear;
+                Eq("KxIconButton 可设置图标", KxIconGlyph.Gear, btn.Glyph);
+
+                using (var bmp = new Bitmap(28, 28))
+                {
+                    btn.DrawToBitmap(bmp, new Rectangle(0, 0, 28, 28));
+                    int ink = 0;
+                    for (int y = 6; y < 22; y++)
+                        for (int x = 6; x < 22; x++)
+                        {
+                            var c = bmp.GetPixel(x, y);
+                            if (c.R < 200 || c.G < 200 || c.B < 200) ink++;
+                        }
+                    Check("图标按钮圆心区有可见墨迹（实测 " + ink + " px）", ink > 40);
+                }
+
+                bool motionOk = true;
+                foreach (var m in new[] { KxIconMotion.Spin, KxIconMotion.Wobble, KxIconMotion.Flip, KxIconMotion.Nod })
+                {
+                    try { btn.ClickMotion = m; btn.PerformClick(); }
+                    catch { motionOk = false; }
+                }
+                Check("四种语义动效执行不抛异常（Spin/Wobble/Flip/Nod）", motionOk);
+                btn.IsNudging = true;
+                btn.IsNudging = false;
+                Check("IsNudging 开关不抛异常", true);
+            }
+
+            // —— ③ 标题栏：HostArea 右对齐 + 墨色 + 最大化委托 ——
+            using (var form = new Form())
+            {
+                form.FormBorderStyle = FormBorderStyle.None;
+                form.Size = new Size(900, 200);
+                form.StartPosition = FormStartPosition.Manual;
+                form.Location = new Point(-4000, -4000);
+
+                using (var bar = new KxTitleBar())
+                using (var user = new KxIconButton { Glyph = KxIconGlyph.User, Size = new Size(28, 28) })
+                using (var gear = new KxIconButton { Glyph = KxIconGlyph.Gear, Size = new Size(28, 28) })
+                {
+                    bar.Dock = DockStyle.Top;
+                    bar.BarHeight = 40;
+                    bar.AutoHeight = true;
+                    bar.ShowSystemButtons = true;
+                    bar.ShowMinimizeButton = true;
+                    bar.ShowMaximizeButton = true;
+                    bar.ShowCloseButton = true;
+                    bar.SystemButtonForeColor = Color.FromArgb(20, 30, 40);
+                    bool maximizeRequested = false;
+                    bar.MaximizeToggle = f => { maximizeRequested = true; return true; };
+                    bar.IsMaximizedProvider = () => true;
+                    form.Controls.Add(bar);
+                    bar.AddHostItem(user);
+                    bar.AddHostItem(gear);
+
+                    form.Show();
+                    Application.DoEvents();
+
+                    float scale = bar.DpiScale <= 0 ? 1f : bar.DpiScale;
+                    int sysW = (int)Math.Round(40 * scale) * 3;
+                    Eq("标题栏实际高度 = BarHeight × DPI", bar.ScaledBarHeight, bar.Height);
+                    Check("两个图标按钮都进了 HostArea", user.Parent == bar.HostArea && gear.Parent == bar.HostArea);
+                    Check("HostArea 右对齐在系统钮左侧（右缘 " + bar.HostArea.Right + " ≤ " + (bar.Width - sysW) + "）",
+                        bar.HostArea.Right <= bar.Width - sysW
+                        && bar.HostArea.Right >= bar.Width - sysW - (int)Math.Round(80 * scale));
+                    Check("HostArea 高度不超过栏高（" + bar.HostArea.Height + " ≤ " + bar.Height + "）",
+                        bar.HostArea.Height <= bar.Height);
+
+                    // 点最大化钮（客户区 x = 宽 - 60×DPI）→ 必须走宿主委托，而不是 WindowState。
+                    var onMouseDown = typeof(KxTitleBar).GetMethod("OnMouseDown",
+                        BindingFlags.Instance | BindingFlags.NonPublic);
+                    onMouseDown.Invoke(bar, new object[]
+                    {
+                        new MouseEventArgs(MouseButtons.Left, 1,
+                            bar.Width - (int)Math.Round(60 * scale), (int)Math.Round(20 * scale), 0)
+                    });
+                    Check("点最大化钮走宿主委托（无边框窗不能靠 WindowState）", maximizeRequested);
+
+                    // 浅色栏 + 深色墨：最大化按钮区域必须出现深色像素（不能是近白旧口径）。
+                    using (var bmp = new Bitmap(bar.Width, bar.Height))
+                    {
+                        bar.DrawToBitmap(bmp, new Rectangle(0, 0, bar.Width, bar.Height));
+                        int dark = 0;
+                        int x0 = bar.Width - (int)Math.Round(80 * scale);
+                        int x1 = bar.Width - (int)Math.Round(40 * scale);
+                        for (int x = Math.Max(0, x0); x < Math.Min(bmp.Width, x1); x++)
+                            for (int y = 0; y < bmp.Height; y++)
+                            {
+                                var c = bmp.GetPixel(x, y);
+                                if (c.R < 110 && c.G < 110 && c.B < 110) dark++;
+                            }
+                        Check("系统钮墨色可自定义（浅色栏深色墨，实测深色像素 " + dark + "）", dark > 10);
+                    }
+
+                    form.Close();
+                    Application.DoEvents();
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Check("自绘标题栏/图标按钮组不应抛异常 (异常:" + ex.GetType().Name + ": " + ex.Message + ")", false);
+        }
     }
 }

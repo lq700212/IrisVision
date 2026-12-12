@@ -15,17 +15,22 @@ namespace IrisVision.Views
 {
     /// <summary>
     /// 控制中心主窗体。
-    /// 【界面布局】
+    /// 【界面布局】（V2.18.64：原生标题栏已删，改自绘标题栏；样式为无边框 + 自绘顶栏）
     /// ┌───────────────────────────────────────────────────────────────────┐
-    /// │ 产品型号:[cmbModel▾] 序列号:[框·只读][人工补录] 总数:0 OK:0 NG:0    │
-    /// │        [结算本件] [登录] [设置 ▾]      ●PLC ●扫码枪 ●上相机 ●下相机 │
-    /// │（标题栏实际为单行，受注释宽度限制拆两行示意；                        │
-    /// │  【设置 ▾】下拉：系统配置/软件调试/语言/主题/数据报表/软件授权，      │
-    /// │  V2.18.16 按钮改名；V2.18.24 换圆角卡片菜单（文字行+悬停高亮+分隔线， │
-    /// │  键盘 ↑↓/Enter/Esc 可用，宽度按最长文字自适应）；                     │
-    /// │  相机灯/下拉显示配置名称：有名称显名称，无名称回退"相机N"即序号；    │
-    /// │  ≤2台相机名限长10字符超出"…"截断、灯宽自适应，悬停看完整名/IP/状态；│
-    /// │  ≥3台聚拢成"总标签+下拉"）                                          │
+    /// │ [软件图标] 光阑视界                      [登录▣] [设置⚙]  ─  □  ✕ │ ← _appTitleBar
+    /// │                                    （KxTitleBar；图标按钮=Dock 右对齐，│
+    /// │                                      系统三钮=自绘，全屏=Bounds铺工作区）│
+    /// ├───────────────────────────────────────────────────────────────────┤
+    /// │ 产品型号:[cmbModel▾] 序列号:[框·只读][人工补录] 总数:0 OK:0 NG:0      │ ← pnlTitleBar
+    /// │        [结算本件]                    ●PLC ●扫码枪 ●上相机 ●下相机    │   （业务条）
+    /// │（业务条实际为单行，受注释宽度限制拆两行示意；                          │
+    /// │  V2.18.64 起【登录】【设置】已移出自绘标题栏，本行只剩【结算本件】；   │
+    /// │  【设置⚙】下拉：系统配置/软件调试/语言/主题/数据报表/软件授权，        │
+    /// │  V2.18.16 按钮改名；V2.18.24 换圆角卡片菜单（文字行+悬停高亮+分隔线，   │
+    /// │  键盘 ↑↓/Enter/Esc 可用，宽度按最长文字自适应）；                       │
+    /// │  相机灯/下拉显示配置名称：有名称显名称，无名称回退"相机N"即序号；      │
+    /// │  ≤2台相机名限长10字符超出"…"截断、灯宽自适应，悬停看完整名/IP/状态；  │
+    /// │  ≥3台聚拢成"总标签+下拉"）                                            │
     /// ├───────────────────────────────────────────────────────────────────┤
     /// │  ┌──────┐ ┌──────┐ ┌──────┐ ┌──────┐ ┌──────┐                  │
     /// │  │ W1   │ │ W2   │ │ W3   │ │ W4   │ │ W5   │                   │
@@ -137,10 +142,29 @@ namespace IrisVision.Views
         /// Windows 会把它记作该窗口的还原位置——用户点系统标题栏【还原】就回到这里。
         /// <para>为什么自己留一份：① 启动日志里打印实际还原尺寸，现场排查"点还原没反应"时
         /// 能直接看到它是不是等于工作区；② 回归探针可按同一纯函数（UiLayout.WindowedBounds）
-        /// 复算并对比。窗口化位置本身交给 Windows 记忆，这里<b>不</b>在还原时强行改坐标
-        /// （用户拖到别处再最大化，系统会按新位置还原，干预反而错位）。</para>
+        /// 复算并对比。<b>V2.18.64 起还原位置由主窗体自己保管</b>（无边框 + Bounds 方案，
+        /// 不再交给 Windows 的 WindowState 记忆），见 RestoreWindowed。</para>
         /// </summary>
         private Rectangle _windowedBounds = Rectangle.Empty;
+
+        /// <summary>
+        /// 无边框主窗体的"全屏（最大化）"状态（V2.18.64）。
+        /// <para><b>为什么不用 WindowState.Maximized</b>：窗体已改 FormBorderStyle=None
+        /// （原生标题栏整条删掉、改自绘），无边框窗体走系统最大化会盖住任务栏、
+        /// 把自绘标题栏顶出屏幕（AGENTS 屏幕适配红线）。本程序的全屏 = <c>Bounds = 工作区</c>，
+        /// 由本字段记录当前处于哪一态：计时/绘制最大化钮（单矩形 ↔ 还原双矩形）都读它。</para>
+        /// <para>同步时机：<see cref="ToggleMaximize"/> 主动切换、<see cref="SyncMaximizedState"/>
+        /// 在 Resize 后按"当前 Bounds 是否等于工作区"兜底校正（用户 Aero Snap/拖动时也不会失真）。</para>
+        /// </summary>
+        private bool _isMaximized;
+
+        /// <summary>
+        /// 顶部自绘标题栏左侧的图标位图（V2.18.64）。
+        /// <para>从 <see cref="AppIcon.Get"/>（进程级 Icon 单例，绝不能 Dispose）按 24×24
+        /// 重新取样一份位图交给 KxTitleBar.GlyphImage——32×32 直接缩到 18 会发虚，
+        /// 所以自己 new Icon(size).ToBitmap()。本字段归主窗体所有，FormClosing 释放。</para>
+        /// </summary>
+        private Image _titleIconImage;
 
         // 统计
         private int _total, _ok, _ng;
@@ -176,6 +200,11 @@ namespace IrisVision.Views
             // V2.16.2 深色模式：把配置里持久化的主题同步给全局 AppTheme（与上面语言同步同理，
             // 放在一切界面上色之前；setter 触发的 ThemeChanged 此刻尚无订阅者，安全）。
             AppTheme.Theme = _config.Theme;
+
+            // V2.18.64：装配顶部自绘标题栏（图标/软件名/登录·设置图标按钮/系统三钮）。
+            // 必须在 AppTheme/I18n 同步之后（要取主题色与文案）、InitTitleBarRuntime 之前
+            // （后者负责给两个图标按钮挂 Click 事件）。
+            InitAppTitleBar();
 
             BuildServices();         // PLC/多相机/图像/协调器 就绪（相机灯数量依赖 _cameras）
             InitTitleBarRuntime();   // 按配置补全标题栏：文案/可见性/型号下拉/动态相机灯/紧凑重排
@@ -277,6 +306,209 @@ namespace IrisVision.Views
         }
 
         /// <summary>
+        /// 装配顶部自绘标题栏（V2.18.64）。
+        /// <para><b>为什么改成自绘标题栏</b>：用户要求删掉 Windows 原生标题栏
+        /// （"原生菜单栏"），改为与软件风格一致的自定义栏——左上角保留软件图标 + 软件名，
+        /// 右上角保留最小化/全屏/关闭三钮，并把原来挤在业务条上的【登录】【设置】
+        /// 两个文字按钮改成图标按钮放到标题栏右侧。</para>
+        /// <para><b>分工</b>：KxTitleBar（库内）负责画渐变底/图标/标题/系统三钮、拖窗、
+        /// 双击最大化、DPI 与换肤；本方法只做"装配"——给图标、给配色、把两个图标按钮
+        /// 塞进 HostArea、把最大化/还原交给 MainForm（无边框窗口不能用 WindowState 最大化）。</para>
+        /// <para>调用时机：构造里（AppTheme/I18n 已同步、ConfigStore 已加载之后、
+        /// InitTitleBarRuntime 挂事件之前）。</para>
+        /// </summary>
+        private void InitAppTitleBar()
+        {
+            if (_appTitleBar == null) return;
+
+            // ① 左上角图标：从 exe 内嵌主图标（AppIcon 进程级单例，不能 Dispose）
+            //    重新取一份 24×24 位图给标题栏用（直接缩 32→18 会发虚）。
+            try
+            {
+                Icon appIcon = Utils.AppIcon.Get();
+                if (appIcon != null)
+                {
+                    using (var sized = new Icon(appIcon, new Size(24, 24)))
+                    {
+                        _titleIconImage = sized.ToBitmap();
+                        _appTitleBar.GlyphImage = _titleIconImage;
+                    }
+                    // 图片图标自带完整外观，不套"18×18 半透明白胶囊底"。
+                    _appTitleBar.ShowGlyphBadge = false;
+                    _appTitleBar.LeftInset = 12;
+                }
+            }
+            catch (Exception ex)
+            {
+                // 图标是"面子"：取不到也不许影响启动（与 AppIcon 的容错口径一致）。
+                LogHelper.Warn("标题栏图标加载失败（不影响功能）：" + ex.Message);
+            }
+
+            // ② 系统三钮：最大化/还原由主窗体接管（Bounds = 工作区），
+            //    三钮当前状态也从 _isMaximized 读（无边框窗体的 WindowState 恒 Normal）。
+            _appTitleBar.MaximizeToggle = ToggleMaximizeForTitleBar;
+            _appTitleBar.IsMaximizedProvider = () => _isMaximized;
+
+            // ③ 右侧宿主图标按钮：登录（人像+Nod）/ 设置（齿轮+Spin）。
+            //    尺寸按 DPI 在 LayoutAppTitleBarHostItems 里算；这里先塞进容器。
+            _appTitleBar.AddHostItem(btnLogin);
+            _appTitleBar.AddHostItem(btnAbout);
+            LayoutAppTitleBarHostItems();
+
+            // ④ 配色与文案（I18n 在构造里已同步，可直接取）。
+            ApplyAppTitleBarTheme();
+        }
+
+        /// <summary>
+        /// 标题栏右侧两个图标按钮的尺寸（V2.18.64）：28 逻辑像素 × DPI。
+        /// <para>为什么不用设计器尺寸：这两个按钮是运行时加进 <c>KxTitleBar.HostArea</c> 的，
+        /// 不参与设计器的 AutoScaleMode.Font 缩放，必须自己按 DeviceDpi 算；
+        /// OnShown 与换肤时各调一次（此时窗口句柄已建，DeviceDpi 才是真实值）。</para>
+        /// </summary>
+        private void LayoutAppTitleBarHostItems()
+        {
+            if (_appTitleBar == null || btnLogin == null || btnAbout == null) return;
+            float scale = 1f;
+            try { scale = DeviceDpi / 96f; } catch { scale = 1f; }
+            if (scale <= 0f) scale = 1f;
+            int side = (int)Math.Round(28 * scale);
+            if (btnLogin.Width != side) btnLogin.Size = new Size(side, side);
+            if (btnAbout.Width != side) btnAbout.Size = new Size(side, side);
+            _appTitleBar.PerformLayout();
+        }
+
+        /// <summary>
+        /// 标题栏配色（V2.18.64）：跟随 AppTheme 的浅/深主题。
+        /// <para>浅色 = 与业务条同色（235,242,250），深色 = 45,45,48；系统三钮用正文色墨
+        /// （浅色栏上白色墨看不见——KxTitleBar 为此新增了 SystemButtonForeColor）。</para>
+        /// </summary>
+        private void ApplyAppTitleBarTheme()
+        {
+            if (_appTitleBar == null) return;
+            try
+            {
+                Color barBg = AppTheme.TitleBar;
+                _appTitleBar.GradientFrom = barBg;     // 同色渐变 = 纯色底（KxTitleBar 只有渐变画笔）
+                _appTitleBar.GradientTo = barBg;
+                _appTitleBar.TitleColor = AppTheme.TextPrimary;
+                _appTitleBar.ShowBottomDivider = true;
+                _appTitleBar.DividerColor = AppTheme.Border;
+                _appTitleBar.SystemButtonForeColor = AppTheme.TextPrimary;
+                _appTitleBar.SystemButtonHoverColor = AppTheme.IsDark
+                    ? Color.FromArgb(38, 255, 255, 255)
+                    : Color.FromArgb(24, 52, 152, 219);      // 品牌蓝 9% 淡底
+                _appTitleBar.SystemButtonCloseHoverColor = Color.FromArgb(229, 72, 77);
+
+                foreach (var btn in new[] { btnLogin, btnAbout })
+                {
+                    if (btn == null) continue;
+                    btn.BackColor = barBg;                    // 铺父色兜底（圆边不脏）
+                    btn.GlyphColor = AppTheme.TextPrimary;
+                    btn.HoverGlyphColor = AppTheme.PrimaryBlue;
+                    btn.Invalidate();
+                }
+
+                _appTitleBar.Invalidate();
+            }
+            catch (Exception ex)
+            {
+                LogHelper.Warn("标题栏配色刷新失败（不影响功能）：" + ex.Message);
+            }
+        }
+
+        /// <summary>
+        /// KxTitleBar 的"最大化/还原"请求入口（V2.18.64）。
+        /// <para>返回 true = 已由主窗体接管（不再走控件的 WindowState 默认逻辑）。
+        /// 为什么必须接管：窗体是 FormBorderStyle=None，系统最大化会盖住任务栏、
+        /// 把自绘标题栏顶出屏幕；所以"全屏"= <c>Bounds = 当前屏工作区</c>。</para>
+        /// </summary>
+        private bool ToggleMaximizeForTitleBar(Form form)
+        {
+            if (form != this) return false;
+            ToggleMaximize();
+            return true;
+        }
+
+        /// <summary>全屏 ↔ 窗口化切换（标题栏最大化钮、标题栏双击共用）。</summary>
+        private void ToggleMaximize()
+        {
+            if (IsDisposed) return;
+            if (_isMaximized) RestoreWindowed();
+            else MaximizeToWorkArea();
+        }
+
+        /// <summary>
+        /// 进入"全屏"：记住当前窗口化位置，再把 Bounds 铺满当前屏工作区
+        /// （保留任务栏；多屏时铺鼠标所在屏 = UiLayout.WorkingArea 口径）。
+        /// </summary>
+        private void MaximizeToWorkArea()
+        {
+            try
+            {
+                if (!_isMaximized && WindowState == FormWindowState.Normal)
+                    _windowedBounds = Bounds;            // 记住还原位置
+
+                Rectangle wa = UiLayout.WorkingArea(this);
+                Bounds = wa;
+                _isMaximized = true;
+                _appTitleBar?.Invalidate();              // 最大化钮换成"还原"双矩形
+
+                LogHelper.Info($"主窗体已最大化（工作区 {wa.Width}×{wa.Height}，" +
+                               $"还原尺寸 {_windowedBounds.Width}×{_windowedBounds.Height}）");
+            }
+            catch (Exception ex)
+            {
+                LogHelper.Warn("主窗体最大化失败（不影响功能）：" + ex.Message);
+            }
+        }
+
+        /// <summary>
+        /// 回到窗口化：Bounds 恢复到 <see cref="_windowedBounds"/>（启动/上次最大化前的居中尺寸）。
+        /// <para>该尺寸由 <see cref="UiLayout.WindowedBounds"/> 算出——只缩不放、居中、
+        /// 明显小于工作区，保证用户点【还原】有可见变化。</para>
+        /// </summary>
+        private void RestoreWindowed()
+        {
+            try
+            {
+                Rectangle target = _windowedBounds;
+                if (target.Width <= 0 || target.Height <= 0)
+                {
+                    // 兜底：从未记录过还原尺寸（极端时序）时按当前工作区现场算。
+                    target = UiLayout.WindowedBounds(UiLayout.WorkingArea(this), ClientSize, Size.Empty);
+                    _windowedBounds = target;
+                }
+                Bounds = target;
+                _isMaximized = false;
+                _appTitleBar?.Invalidate();
+                LogHelper.Info($"主窗体已还原为窗口化 {target.Width}×{target.Height}");
+            }
+            catch (Exception ex)
+            {
+                LogHelper.Warn("主窗体还原失败（不影响功能）：" + ex.Message);
+            }
+        }
+
+        /// <summary>
+        /// 按"当前 Bounds 是否等于工作区"校正 <see cref="_isMaximized"/>（V2.18.64 兜底）。
+        /// <para>Aero Snap、拖动窗口、系统快捷键都可能改变 Bounds 而不经过
+        /// <see cref="ToggleMaximize"/>；每次 Resize 后校一次，保证最大化钮画的图标
+        /// 与窗口真实状态永远一致。</para>
+        /// </summary>
+        private void SyncMaximizedState()
+        {
+            if (IsDisposed || !IsHandleCreated || WindowState != FormWindowState.Normal) return;
+            try
+            {
+                bool maximized = Bounds == UiLayout.WorkingArea(this);
+                if (maximized == _isMaximized) return;
+                _isMaximized = maximized;
+                _appTitleBar?.Invalidate();
+            }
+            catch { /* 屏幕信息读取失败：保持原状态 */ }
+        }
+
+        /// <summary>
         /// 标题栏"运行时"初始化（仅构造调用一次）：
         ///   ① 字段/可见性/OK-NG 色块/相机灯 → InitTitleBarFields（可重入，热更时再调）；
         ///   ② 产品型号下拉填充（只一次）；
@@ -347,7 +579,7 @@ namespace IrisVision.Views
             {
                 UiRound.ApplyTitleBar(
                     pnlTitleBar,
-                    new Control[] { btnManualSerial, btnSettlePiece, btnLogin, btnAbout },
+                    new Control[] { btnManualSerial, btnSettlePiece },
                     new Control[] { lblOk, lblNg },
                     cmbModel,
                     lblSerial);
@@ -686,32 +918,29 @@ namespace IrisVision.Views
 
         /// <summary>
         /// 窗体首次显示完成（自动缩放已应用）：先把窗口摆成"窗口化尺寸"（还原目标），
-        /// 再进入最大化（全屏显示、保留任务栏），最后重排标题栏与窗口矩阵。
-        /// <para><b>为什么用 WindowState.Maximized（V2.18.44 修订 V1.11.0）</b>：
-        /// 用户要求系统标题栏的【最大化/还原】按钮可用。旧做法是 Normal + Bounds=工作区，
-        /// 但那样"最大化按钮"必须禁用（MaximizeBox=false），且即使放开，Normal 的
-        /// Bounds 已经等于工作区，点最大化/还原都没有视觉变化，按钮形同虚设。
-        /// 本窗体是 FixedSingle（有系统标题栏与边框），最大化由 Windows 铺满工作区
-        /// （保留任务栏），不会像无边框窗体那样盖任务栏；边缘拖拽缩放仍由
-        /// <see cref="WndProc"/> 把 WM_NCHITTEST 的边缘热区改写为 HTCLIENT 拦掉。</para>
-        /// <para>启动前先把自己摆成"窗口化尺寸"（UiLayout.WindowedBounds），
-        /// Windows 会把它记作还原位置——点【还原】即回到这个居中窗口。</para>
+        /// 再进入全屏，最后重排标题栏与窗口矩阵。
+        /// <para><b>V2.18.64 改为无边框 + Bounds=工作区（撤销 V2.18.44 的 WindowState 方案）</b>：
+        /// 用户要求删掉原生标题栏、改自绘标题栏，窗体变成 <c>FormBorderStyle=None</c>。
+        /// 无边框窗体一旦走 <c>WindowState.Maximized</c> 会盖住任务栏、把自绘标题栏顶出屏幕
+        /// （AGENTS 屏幕适配红线），所以"全屏"改为 <c>Bounds = 工作区</c>，
+        /// 最大化/还原状态由 <see cref="_isMaximized"/> 记录（见 MaximizeToWorkArea/RestoreWindowed）。
+        /// 效果与旧版一致：启动即铺满当前屏（保留任务栏），点标题栏【还原】回到居中窗口化尺寸。</para>
         /// </summary>
         protected override void OnShown(EventArgs e)
         {
             base.OnShown(e);
 
             // ① 算并摆好"还原尺寸"（居中、明显小于工作区，保证点【还原】有可见变化）。
-            //    工作区取鼠标所在屏：首次启动用户在哪块屏操作，就全屏在哪块屏。
-            Rectangle wa = UiLayout.WorkingAreaAtCursor();
-            Size nonClient = new Size(Width - ClientSize.Width, Height - ClientSize.Height);
-            _windowedBounds = UiLayout.WindowedBounds(wa, ClientSize, nonClient);
+            //    工作区取当前窗口所在屏：首次启动用户在哪块屏操作，就全屏在哪块屏。
+            Rectangle wa = UiLayout.WorkingArea(this);
+            _windowedBounds = UiLayout.WindowedBounds(wa, ClientSize, Size.Empty);
             Bounds = _windowedBounds;
 
-            // ② 启动即最大化（= 现场习惯的"全屏"，但保留任务栏与系统标题栏按钮）。
-            //    必须在 Bounds 之后设置，Windows 才会把窗口化尺寸记作"还原位置"。
-            WindowState = FormWindowState.Maximized;
-            LogHelper.Info($"主窗体已最大化（工作区 {wa.Width}×{wa.Height}，还原尺寸 {_windowedBounds.Width}×{_windowedBounds.Height}）");
+            // ② 启动即全屏（= 现场习惯的"全屏"，但保留任务栏与自绘标题栏）。
+            MaximizeToWorkArea();
+
+            // ③ 句柄已建、DPI 已确定：按真实缩放重设两个图标按钮的边长。
+            LayoutAppTitleBarHostItems();
 
             RelayoutTitleBar();
 
@@ -746,6 +975,20 @@ namespace IrisVision.Views
         /// </summary>
         protected override void WndProc(ref Message m)
         {
+            // V2.18.64：把"系统最大化"请求改走本程序的全屏实现（Bounds=工作区）。
+            // 【为什么】窗体是 FormBorderStyle=None：若让 DefWindowProc 处理 SC_MAXIMIZE，
+            // 窗口会铺满整屏、盖住任务栏并把自绘标题栏顶出屏幕。用户触发该命令的典型途径：
+            // ① Win+↑；② 拖到屏幕上沿触发 Aero Snap；③ 第三方工具/脚本发 SC_MAXIMIZE。
+            // 统一改走 MaximizeToWorkArea 后，无论从哪条路进来，结果都是"铺满工作区"。
+            const int WM_SYSCOMMAND = 0x0112;
+            const int SC_MAXIMIZE = 0xF030;
+            const int SC_MASK = 0xFFF0;
+            if (m.Msg == WM_SYSCOMMAND && (m.WParam.ToInt64() & SC_MASK) == SC_MAXIMIZE)
+            {
+                if (!_isMaximized) MaximizeToWorkArea();
+                return;   // 已自行处理，不再交给系统
+            }
+
             // V2.14 滚动宿主滚轮转发：
             // 【为什么】WinForms 的 WM_MOUSEWHEEL 只发给"聚焦控件"，并沿 聚焦控件→父链 冒泡到某个
             // ScrollableControl。若用户还没点击过任何窗口（焦点停在窗体本身）、或焦点落在标题栏的
@@ -835,8 +1078,10 @@ namespace IrisVision.Views
                 if (c.Dock == DockStyle.Right && c.Visible)
                     rightDockLeft = Math.Min(rightDockLeft, c.Left);
 
-            // ③ 操作按钮组（结算本件/登录/设置）：永不隐藏，宽度固定（88×3 + 两个 12 间距）。
-            Control[] actions = { btnSettlePiece, btnLogin, btnAbout };
+            // ③ 操作按钮组（V2.18.64 起只剩【结算本件】）：永不隐藏，宽度固定。
+            //    登录/设置已改成 28×28 图标按钮、移到顶部自绘标题栏（KxTitleBar.HostArea），
+            //    不再占业务条宽度——业务条因此多出约 188px 给型号/序列号/计数。
+            Control[] actions = { btnSettlePiece };
             int actionWidth = 0;
             foreach (var b in actions) if (b.Visible) actionWidth += b.Width + itemGap;
             if (actionWidth > 0) actionWidth -= itemGap;   // 最后一个按钮后不加间距
@@ -1351,7 +1596,9 @@ namespace IrisVision.Views
 
             // 窗口大小变化时重排标题栏（V1.9.9）：相机灯多时右侧 Dock 区很宽，
             // 窗口缩窄会让左侧字段挤进灯区；Resize 时重新按"当前可用宽度"压缩/恢复字段。
-            Resize += (s, e) => RelayoutTitleBar();
+            // V2.18.64：Resize 后顺带校正"是否全屏"（无边框窗体 Aero Snap/拖动都可能
+            // 直接改 Bounds 而不经过 ToggleMaximize，此处按 Bounds==工作区 兜底同步）。
+            Resize += (s, e) => { RelayoutTitleBar(); SyncMaximizedState(); };
 
             // V2.15.0 国际化：语言切换 → 主界面全量刷新文本（切语言入口在设置窗体，
             // 事件在 UI 线程触发；保险起见 InvokeRequired 判断回 UI 线程）。
@@ -1408,6 +1655,9 @@ namespace IrisVision.Views
                 // V2.13.6：ImageStore 归主窗体所有，关闭时显式释放（协调器不再代关）。
                 try { _imageStore?.Dispose(); }
                 catch (Exception ex) { LogHelper.Warn("关闭：图像存储释放异常 " + ex.Message); }
+                // V2.18.64：自绘标题栏的图标位图归主窗体所有（AppIcon 的 Icon 是进程单例，不能碰）。
+                try { _titleIconImage?.Dispose(); _titleIconImage = null; }
+                catch (Exception ex) { LogHelper.Warn("关闭：标题栏图标释放异常 " + ex.Message); }
                 LogHelper.Info("程序关闭，服务已释放");
             };
         }
@@ -1856,18 +2106,19 @@ namespace IrisVision.Views
             lblSerialTitle.Text = I18n.T("序列号:", "Serial:");
             // 登录按钮（V2.18.16）：文本随会话状态——未登录"登录"，已登录显示账号名（过长截断）。
             // 单独抽方法：切语言、登录成功、退出登录三处都要刷，避免三处各写一遍。
-            RefreshLoginButtonText();
+            // 【V2.18.64】图标按钮不再显示文字：改为"右下角绿点 + ToolTip 文案"表达已登录状态
+            // （方法内部处理，名字仍叫 State 以对齐语义）。
+            RefreshLoginButtonState();
             _loginTip = _loginTip ?? new ToolTip();
             _loginTip.SetToolTip(btnLogin, LoginButtonTipText());
-            // 设置按钮（V2.17.0 引入为「选项」，V2.18.16 更名「设置」）：下拉含系统配置/软件调试/
-            // 语言/主题/数据报表/软件授权。下拉项文本每次打开现拼（见 ShowAboutMenu），
-            // 切语言/切主题都不用同步菜单文字。带 ▾ 箭头明确"这是下拉按钮"，
-            // 否则操作员会以为点一下直接进配置、不知道里面还有语言/主题/报表。
-            btnAbout.Text = I18n.T("设置 ▾", "Settings ▾");
+            // 设置按钮（V2.17.0 引入为「选项」，V2.18.16 更名「设置」；V2.18.64 改齿轮图标钮）：
+            // 下拉含系统配置/软件调试/语言/主题/数据报表/软件授权。下拉项文本每次打开现拼
+            // （见 ShowAboutMenu），切语言/切主题都不用同步菜单文字。
+            // 图标按钮没有文字，语义全部走悬停提示——写全"里面有什么"，否则操作员不认识齿轮。
             _aboutTip = _aboutTip ?? new ToolTip();
             _aboutTip.SetToolTip(btnAbout, I18n.T(
-                "系统配置 / 软件调试（仅开发者） / 语言 / 主题 / 数据报表 / 软件授权",
-                "Config / Debug (dev only) / Language / Theme / Report / Activation"));
+                "设置：系统配置 / 软件调试（仅开发者） / 语言 / 主题 / 数据报表 / 软件授权",
+                "Settings: Config / Debug (dev only) / Language / Theme / Report / Activation"));
             btnManualSerial.Text = I18n.T("人工补录", "Manual");
             // 结算本件按钮（V2.18.12 从选项下拉移出）：文本必须装得下 88px 宽按钮
             // （英文 "Settle piece" 实测约 63px）；悬停提示写明"点击即生效、无确认"。
@@ -1880,6 +2131,8 @@ namespace IrisVision.Views
             // V2.16.5 品牌更名：中文界面标题"光阑视界"、英文界面"IrisVision"
             // （exe 文件名 IrisVision.exe 与程序集名保持不变，只改显示名）。
             this.Text = I18n.T("光阑视界", "IrisVision");
+            // V2.18.64：自绘标题栏的软件名同步（那里不跟 Form.Text 自动取，是固定 Title）。
+            if (_appTitleBar != null) _appTitleBar.Title = I18n.T("光阑视界", "IrisVision");
             if (_serialTip != null)
                 _serialTip.SetToolTip(btnManualSerial, I18n.T("手动输入/修改当前序列号", "Enter / modify current serial number"));
 
@@ -1957,6 +2210,10 @@ namespace IrisVision.Views
             // V2.18.13：换肤后重建圆角 Region（Region 按尺寸+形状建，
             // 主题切换不换尺寸，但重刷一遍保证与新配色一致、无遗漏）。
             ApplyTitleBarRound();
+
+            // V2.18.64：自绘标题栏（渐变底/标题墨色/系统三钮墨色）与两个图标按钮一起换肤。
+            // 顺序放在最后：AppTheme.ApplyTo 会把控件树刷一遍，这里再按标题栏语义覆盖回去。
+            ApplyAppTitleBarTheme();
         }
 
         /// <summary>
@@ -2485,7 +2742,7 @@ namespace IrisVision.Views
             _currentUser = (user ?? "").Trim();
             _currentRole = role;
             _lastAuthUtc = DateTime.UtcNow;
-            RefreshLoginButtonText();
+            RefreshLoginButtonState();
             if (_loginTip != null) _loginTip.SetToolTip(btnLogin, LoginButtonTipText());
         }
 
@@ -2495,27 +2752,30 @@ namespace IrisVision.Views
             _currentUser = "";
             _currentRole = LoginRole.None;
             _lastAuthUtc = DateTime.MinValue;
-            RefreshLoginButtonText();
+            RefreshLoginButtonState();
             if (_loginTip != null) _loginTip.SetToolTip(btnLogin, LoginButtonTipText());
             LogHelper.Info("已退出登录");
         }
 
         /// <summary>
-        /// 刷新登录按钮文本（V2.18.16）：未登录显示"登录"，已登录显示账号名。
-        /// <para>按钮宽 88px，账号名超过 6 字符截断加 "…"（完整账号在悬停提示里）；
-        /// 中文"登录"两字、英文 "Login" 都装得下。</para>
+        /// 刷新登录图标按钮的状态（V2.18.16 的 RefreshLoginButtonText；V2.18.64 改图标按钮后更名）。
+        /// <para><b>为什么不再显示文字</b>：按钮已改成 28×28 的圆形人像图标（用户要求
+        /// "改为 icon 按钮"），没有地方放账号名。状态改用两件事表达：
+        /// ① 右下角亮一个绿色小圆点（已登录；未登录=纯人像）；
+        /// ② 悬停 ToolTip 写全"当前账号 + 角色 + 可切换/退出"
+        /// （文案见 <see cref="LoginButtonTipText"/>，三处刷新共用）。</para>
         /// </summary>
-        private void RefreshLoginButtonText()
+        private void RefreshLoginButtonState()
         {
             if (btnLogin == null) return;
-            if (_currentRole == LoginRole.None || string.IsNullOrEmpty(_currentUser))
-            {
-                btnLogin.Text = I18n.T("登录", "Login");
-                return;
-            }
-            string name = _currentUser;
-            if (name.Length > 6) name = name.Substring(0, 6) + "…";
-            btnLogin.Text = name;
+            bool signed = !(_currentRole == LoginRole.None || string.IsNullOrEmpty(_currentUser));
+            btnLogin.BadgeVisible = signed;
+            // Text 不参与绘制（图标按钮），但保留给无障碍/自动化测试读。
+            btnLogin.Text = signed ? _currentUser : I18n.T("登录", "Login");
+            btnLogin.AccessibleName = signed
+                ? I18n.T("当前账号：", "Signed in as ") + _currentUser
+                : I18n.T("登录", "Login");
+            btnLogin.Invalidate();
         }
 
         /// <summary>登录按钮悬停提示：未登录=提示点它登录；已登录=账号+角色+可切换/退出。</summary>
