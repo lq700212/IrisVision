@@ -120,7 +120,8 @@ namespace IrisVision.Views
 
         /// <summary>
         /// 显示窗口集合（V1.12.28 起按"窗口编号"索引，不再用数组下标）：
-        /// 禁用的窗口（DisplayConfig.WindowEnabled=false）不在矩阵显示、不建控件，
+        /// 禁用的窗口（当前型号 ModelWindowPointMap.Enabled=false，V3.0.0 前是全局
+        /// DisplayConfig.WindowEnabled）不在矩阵显示、不建控件，
         /// 因此窗口编号与格子位置不再是 1:1 连续——用字典按编号存取，OnInspectionFinished
         /// 拿到窗口编号即可找到对应控件刷新。键=窗口编号（1 起），值=该窗口的显示控件。
         /// </summary>
@@ -157,6 +158,15 @@ namespace IrisVision.Views
         /// 在 Resize 后按"当前 Bounds 是否等于工作区"兜底校正（用户 Aero Snap/拖动时也不会失真）。</para>
         /// </summary>
         private bool _isMaximized;
+
+        /// <summary>
+        /// 主窗体"窗口化圆角"的重建委托（V3.0.0，见 <see cref="UiRound.ApplyWindowCorners"/>）。
+        /// <para>为什么存成字段：<c>Bounds = 工作区</c> 触发的 Resize 回调里 <see cref="_isMaximized"/>
+        /// 还是旧值（先改 Bounds 再改标志），只靠 Resize 会漏一拍；所以
+        /// <see cref="MaximizeToWorkArea"/>/<see cref="RestoreWindowed"/>/
+        /// <see cref="SyncMaximizedState"/> 状态改完后要显式调一次（委托内部有缓存，重复零成本）。</para>
+        /// </summary>
+        private Action _rebuildWindowCorners;
 
         /// <summary>
         /// 顶部自绘标题栏左侧的图标位图（V2.18.64）。
@@ -213,6 +223,12 @@ namespace IrisVision.Views
             _coordinator.Start();
             ApplyLanguage();   // V2.15.0 国际化：构造末尾统一按配置语言刷新界面文本
             ApplyTheme();      // V2.16.2 深色模式：构造末尾按当前主题全量上色（含动态窗口）
+
+            // V3.0.0：窗口化状态四角圆角（最大化贴边直角）。
+            // 放在构造最末：此时标题栏/窗口矩阵/主题全部就绪，Resize 订阅链已由
+            // SubscribeEvents 挂好（本方法追加的 Resize 处理器排在 SyncMaximizedState 之后，
+            // 兜底路径能读到正确的最大化状态）。状态切换由三个方法显式重建。
+            _rebuildWindowCorners = UiRound.ApplyWindowCorners(this, () => _isMaximized);
         }
 
         /// <summary>组装底层服务（PLC/多相机/图像/协调器）。</summary>
@@ -270,9 +286,14 @@ namespace IrisVision.Views
             _report.Start();
             // 协调器构造尾部参数：S7 中转服务 + 本地报表服务
             // （SN 交付收口见 DeliverSerialNumber，判定中转见 DoCameraShot 的判定即写处）
+            // 【V3.0.0】窗口启用状态按型号解析（DisplayConfig.ResolveWindowEnabled），
+            // 不再直接传全局 display.windowEnabled（已退役，见字段注释）。
+            int windowCount = WindowCount();
             _coordinator = new ProductionCoordinator(_plc, _cameras, cams, _imageStore,
-                _config.Display.WindowEnabled, _config.ProductModel, _config.Display.WindowPointMaps,
-                WindowCount(), _s7Relay, _report);
+                DisplayConfig.ResolveWindowEnabled(
+                    _config.Display.WindowPointMaps, _config.ProductModel, windowCount),
+                _config.ProductModel, _config.Display.WindowPointMaps,
+                windowCount, _s7Relay, _report);
 
             // 连接健康监控：后台心跳 + 断连自动重连 + 边沿日志（不影响任何 UI 刷新）
             _monitor = new ConnectionMonitor(_plc, _cameras);
@@ -513,6 +534,7 @@ namespace IrisVision.Views
                 Bounds = wa;
                 _isMaximized = true;
                 _appTitleBar?.Invalidate();              // 最大化钮换成"还原"双矩形
+                _rebuildWindowCorners?.Invoke();         // V3.0.0：最大化贴边直角（去掉圆角）
 
                 LogHelper.Info($"主窗体已最大化（工作区 {wa.Width}×{wa.Height}，" +
                                $"还原尺寸 {_windowedBounds.Width}×{_windowedBounds.Height}）");
@@ -542,6 +564,7 @@ namespace IrisVision.Views
                 Bounds = target;
                 _isMaximized = false;
                 _appTitleBar?.Invalidate();
+                _rebuildWindowCorners?.Invoke();         // V3.0.0：窗口化恢复四角圆角
                 LogHelper.Info($"主窗体已还原为窗口化 {target.Width}×{target.Height}");
             }
             catch (Exception ex)
@@ -565,6 +588,7 @@ namespace IrisVision.Views
                 if (maximized == _isMaximized) return;
                 _isMaximized = maximized;
                 _appTitleBar?.Invalidate();
+                _rebuildWindowCorners?.Invoke();         // V3.0.0：Aero Snap/拖动后圆角跟随态
             }
             catch { /* 屏幕信息读取失败：保持原状态 */ }
         }
@@ -630,9 +654,10 @@ namespace IrisVision.Views
         /// <para><b>调用时机</b>：必须在 <see cref="RelayoutTitleBar"/> 排布完控件位置之后——
         /// Region 是按控件当前尺寸建的，尺寸没定就裁会得到错误的形状（PoC 实测）。
         /// 构造末尾（OnShown）与窗口 Resize（标题栏重排）各调一次即可。</para>
-        /// <para><b>为什么主界面标题栏不做整窗圆角</b>：主窗是 FixedSingle + 最大化铺满屏幕的
-        /// 工业控制界面，四角圆角在满屏下反而显得"缺角"，且现场 Windows 任务栏需要贴边。
-        /// 圆角只做在控件级（按钮/徽标/输入框）与各弹窗上。</para>
+        /// <para><b>整窗圆角与控件级圆角是两件事</b>：V3.0.0 起"窗口化"状态主窗体四角
+        /// 也裁圆弧（<see cref="UiRound.ApplyWindowCorners"/>，最大化时自动取消），
+        /// 那是 Form.Region；本方法只管**控件级**（按钮/徽标/输入框）的胶囊化，
+        /// 两者互不覆盖——不要在这里再给窗体套 Region。</para>
         /// </summary>
         private void ApplyTitleBarRound()
         {
@@ -1345,10 +1370,14 @@ namespace IrisVision.Views
             try { _coordinator?.Dispose(); }
             catch (Exception ex) { LogHelper.Warn("型号切换：协调器释放异常 " + ex.Message); }
 
+            // 【V3.0.0】窗口启用状态按型号解析（见 DisplayConfig.ResolveWindowEnabled 注释）。
+            int windowCount = WindowCount();
             _coordinator = new ProductionCoordinator(_plc, _cameras,
                 _config.Cameras ?? new List<CameraConfig>(), _imageStore,
-                _config.Display.WindowEnabled, _config.ProductModel, _config.Display.WindowPointMaps,
-                WindowCount(), _s7Relay, _report);   // V2.18.0/V2.18.2：切型号只重建协调器，_s7Relay/_report 复用同一实例
+                DisplayConfig.ResolveWindowEnabled(
+                    _config.Display.WindowPointMaps, _config.ProductModel, windowCount),
+                _config.ProductModel, _config.Display.WindowPointMaps,
+                windowCount, _s7Relay, _report);   // V2.18.0/V2.18.2：切型号只重建协调器，_s7Relay/_report 复用同一实例
             _coordinator.AttachScanners(_scanners);
             _coordinator.LatestSerialNumber = serial;
             SubscribeCoordinatorEvents();
@@ -1377,11 +1406,12 @@ namespace IrisVision.Views
         /// 空窗口要不要显示点位由"窗口/点位配置"里的映射决定（用户可把点位换到空窗口）。
         /// 协调器只对有映射的窗口 SetImage，空窗口不接图。
         ///
-        /// 【V1.12.28 窗口禁用重排】DisplayConfig.WindowEnabled=false 的窗口【不创建控件】：
+        /// 【V1.12.28 窗口禁用重排】当前型号 ModelWindowPointMap.Enabled=false 的窗口【不创建控件】
+        /// （V3.0.0 前读全局 DisplayConfig.WindowEnabled，现统一走 DisplayConfig.ResolveWindowEnabled）：
         /// 从矩阵中"完全移除"该格子，剩余启用窗口按原窗口编号顺序【紧凑排列】（编号保留原值，
         /// 不重新编号），尾部多出的格子留空。窗口编号与格子位置不再一一对应，
         /// 刷新窗口改走 _windowControls[窗口编号] 字典（见 OnInspectionFinished）。
-        /// 为什么保留原编号：窗口编号绑定"相机点位表条目"（前上相机后下相机分组）与 WindowEnabled、
+        /// 为什么保留原编号：窗口编号绑定"相机点位表条目"（前上相机后下相机分组）与窗口启用状态、
         /// StationPrograms（点位→相机程序）等配置，重新编号会打乱既有配置，宁可让格子位置空出。
         /// </summary>
         /// <summary>当前配置下主界面要创建的窗口控件总数（V2.14.18；V2.18.32 加额外窗口）：统一走
@@ -1442,7 +1472,10 @@ namespace IrisVision.Views
             ApplyGridScrollLayout(grid, rows);
 
             // 逐窗口编号创建：禁用的窗口不建控件（从矩阵移除），启用的按顺序紧凑填格子。
-            var enabled = _config.Display.WindowEnabled ?? new List<bool>();
+            // 【V3.0.0】启用状态按当前型号从 ModelWindowPointMap.Enabled 解析（全局
+            // display.windowEnabled 已退役），与协调器/点位配置窗体共用同一纯函数，口径不漂移。
+            var enabled = DisplayConfig.ResolveWindowEnabled(
+                _config.Display.WindowPointMaps, _config.ProductModel, total);
             int cellIdx = 0;
             for (int w = 1; w <= total; w++)
             {

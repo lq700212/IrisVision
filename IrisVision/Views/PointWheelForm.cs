@@ -295,9 +295,27 @@ namespace IrisVision.Views
             // 未传宿主（回归探针/其它调用）时保持基类默认全屏行为，零回归。
             if (coverOwner != null)
             {
-                Rectangle ownerRect = coverOwner is Form ownerForm
-                    ? ownerForm.Bounds
-                    : coverOwner.RectangleToScreen(coverOwner.ClientRectangle);
+                // 【V3.0.0 宿主上溯到最外层主窗】转盘通常从二级弹窗（窗口/点位配置窗）
+                // 里打开，它上面还有设置窗/主窗。只按直接宿主算覆盖矩形，毛玻璃就只糊住
+                // 中间一块、四周留白（用户实拍同款问题）。沿 Owner 链上溯到主窗后，
+                // 覆盖区域 = 整个应用窗口；链异常（拿不到主窗）时退回直接宿主，保持旧行为。
+                Form directOwnerForm = coverOwner.FindForm();
+                Form rootOwnerForm = KxFrostForm.ResolveRootForm(directOwnerForm) ?? directOwnerForm;
+
+                Rectangle ownerRect;
+                if (rootOwnerForm != null)
+                {
+                    ownerRect = rootOwnerForm.Bounds;
+                }
+                else if (coverOwner is Form ownerForm)
+                {
+                    ownerRect = ownerForm.Bounds;
+                }
+                else
+                {
+                    ownerRect = coverOwner.RectangleToScreen(coverOwner.ClientRectangle);
+                }
+
                 if (ownerRect.Width > 0 && ownerRect.Height > 0)
                 {
                     // 内容区以宿主中心为中心（与之前"屏幕居中"同一相对位置）。

@@ -4,7 +4,8 @@
 // 【干什么】把"界面圆角化"收敛到本文件一处，宿主代码不直接调库的 KxPillApplier：
 //   ① ApplyTitleBar：主界面标题栏红框控件（按钮/下拉/序列号框/OK-NG 徽标）胶囊化；
 //   ② ApplyDialog(Form)：弹窗圆角 + 内容区控件胶囊化；
-//   ③ RefreshAfterTheme：换肤后重刷（圆角 Region 需按新尺寸重建）。
+//   ③ RefreshAfterTheme：换肤后重刷（圆角 Region 需按新尺寸重建）；
+//   ④ ApplyWindowCorners(Form)：主窗体"窗口化圆角"（V3.0.0，最大化自动贴边直角）。
 //
 // 【为什么要有这层封装（不直接用库）】
 //   · 库控件族是"通用件"，本工程的圆角口径（哪些控件胶囊、哪些圆角、
@@ -82,6 +83,13 @@ namespace IrisVision.Utils
 
         /// <summary>弹窗圆角半径（px）——与库 KxRoundForm 缺省一致。</summary>
         public const int DialogCornerRadius = 14;
+
+        /// <summary>
+        /// 主窗体"窗口化"状态的四角圆角半径（px，V3.0.0）。
+        /// <para>比弹窗（14）小 2px：主窗体铺满感更强，12 已能明显看出弧线又不像
+        /// "圆角卡片"，与 44px 高的自绘标题栏（栏内圆角按钮 34px）比例协调。</para>
+        /// </summary>
+        public const int WindowCornerRadius = 12;
 
         /// <summary>
         /// 主界面标题栏胶囊化（V2.18.13）。
@@ -547,6 +555,101 @@ namespace IrisVision.Utils
                 form.Resize += (s, e) => rebuild();
             }
             catch { /* 圆角失败只影响四角弧，不拦弹窗使用 */ }
+        }
+
+        /// <summary>
+        /// 主窗体"窗口化圆角"（V3.0.0）：窗口化时四角裁圆弧，**最大化时贴边直角**。
+        /// <para><b>为什么主窗体要单独一个入口，不复用 <see cref="MakeDialogRound"/></b>：
+        /// ① 弹窗是"永远窗口化"的，套一次 Region 就行；主窗体有"窗口化 ↔ 铺满工作区"
+        /// 两态，圆形只在窗口化时有意义——最大化还带圆角会露出桌面四角（像没铺满）；</para>
+        /// <para>② 弹窗圆角在 Shown 后尺寸就固定了；主窗体随时可能被用户还原/最大化/
+        /// Aero Snap，圆角必须跟着状态与尺寸**重建**，且要能 Dispose 旧 Region。</para>
+        /// <para><b>调用方必须显式在状态切换后重建</b>：<c>Bounds = 工作区</c> 触发的
+        /// Resize 回调里"是否最大化"字段还是旧值（先改 Bounds 再改标志），只靠 Resize
+        /// 会漏一拍 → 最大化后残留圆角 / 还原后没有圆角。故本方法返回重建委托，
+        /// 调用方在 MaximizeToWorkArea / RestoreWindowed / SyncMaximizedState 末尾各调一次
+        /// （内部有尺寸+状态缓存，重复调用零成本）。</para>
+        /// <para><b>DPI 处理</b>：Region 用逻辑像素，路径按物理像素建再 Matrix.Scale(1/dpi)
+        /// 换回（与库 KxRoundForm.ApplyRoundRegion 同一套写法）——1.25 倍缩放下圆角
+        /// 才不会显得偏小。</para>
+        /// </summary>
+        /// <param name="form">目标窗体（无边框窗体效果最佳；有系统边框时 Region 会和平滑边缘打架）。</param>
+        /// <param name="isMaximized">"当前是否最大化"判定回调；返回 true 时不裁角。</param>
+        /// <param name="radius">圆角半径（逻辑像素）。</param>
+        /// <returns>重建委托（幂等；状态/尺寸没变时直接返回）。</returns>
+        public static Action ApplyWindowCorners(Form form, Func<bool> isMaximized,
+            int radius = WindowCornerRadius)
+        {
+            if (form == null || form.IsDisposed) return () => { };
+
+            // 缓存上次应用的 (宽, 高, 是否最大化, 半径)：拖动改尺寸时 Resize 频率很高，
+            // 每次都重建 GraphicsPath + SetWindowRgn 会让拖动发涩；值没变直接跳过。
+            int lastW = -1, lastH = -1, lastRad = -1;
+            bool lastMax = false, applied = false;
+
+            Action rebuild = () =>
+            {
+                if (form.IsDisposed) return;
+                try
+                {
+                    bool maximized = false;
+                    try { maximized = isMaximized != null && isMaximized(); } catch { }
+
+                    int w = form.Width;
+                    int h = form.Height;
+                    if (w <= 0 || h <= 0) return;
+
+                    // DPI：DeviceDpi 在句柄创建后才是真实值；构造期（96）算出的圆角
+                    // 会在 Shown/Resize 的重建里被修正（调用方已挂这两条事件）。
+                    float dpi = 1f;
+                    try
+                    {
+                        int d = form.DeviceDpi;
+                        if (d > 0) dpi = d / 96f;
+                    }
+                    catch { }
+                    if (dpi <= 0f) dpi = 1f;
+
+                    int rad = Math.Max(2, (int)Math.Round(radius * dpi));
+                    if (applied && lastW == w && lastH == h && lastMax == maximized && lastRad == rad)
+                        return;
+                    applied = true;
+                    lastW = w; lastH = h; lastMax = maximized; lastRad = rad;
+
+                    Region old = null;
+                    try { old = form.Region; } catch { }
+
+                    if (maximized)
+                    {
+                        // 最大化 = 铺满工作区，四角必须贴边：Region=null 交回系统整矩形裁剪。
+                        form.Region = null;
+                    }
+                    else
+                    {
+                        using (GraphicsPath path = KxRoundPath.RoundRect(
+                                   (int)Math.Ceiling(w * dpi), (int)Math.Ceiling(h * dpi), rad))
+                        {
+                            using (Matrix m = new Matrix())
+                            {
+                                m.Scale(1f / dpi, 1f / dpi);   // 物理像素路径 → 逻辑坐标 Region
+                                path.Transform(m);
+                            }
+                            form.Region = new Region(path);
+                        }
+                    }
+
+                    try { if (old != null) old.Dispose(); } catch { }
+                }
+                catch { /* 圆角失败只影响四角外观，不拦窗口使用 */ }
+            };
+
+            rebuild();
+            // Shown：尺寸/DPI 最终确定（构造期 DeviceDpi 可能还是 96）；
+            // Resize：拖动窗口、Aero Snap、最大化/还原（状态字段由调用方在 Resize
+            // 处理链里先同步，再调本委托；缓存保证同尺寸不重复建）。
+            form.Shown += (s, e) => rebuild();
+            form.Resize += (s, e) => rebuild();
+            return rebuild;
         }
 
         /// <summary>

@@ -98,8 +98,10 @@ internal static class UiProbe
         TestLoginFormLayout();
         TestNumericUpDownShellAndDevModeGrid();
         TestRoundPathDoubleShift();
+        TestMainFormWindowCorners();
         TestPillEdgeAndShellHeight();
         TestAppTitleBarAndIconButton();
+        TestWindowEnabledByModel();
     }
 
     // ─────────── ⑪ 屏幕适配：真实弹窗 × 四档工作区（V2.18.42）───────────
@@ -139,10 +141,13 @@ internal static class UiProbe
         var cfg = new AppConfig();
 
         // 设计尺寸 = Designer.cs ClientSize + 32（MakeFormRound 补的自绘标题栏）
+        // 设计尺寸 = Designer.cs 的 ClientSize（蓝横幅窗不补 32px 标题栏；无横幅弹窗 = ClientSize + 32）
         CheckOneFit("系统配置", new Size(960, 732), () => new SettingsForm(cfg, "U171-A"), areas, names);
         CheckOneFit("开发者模式", new Size(840, 1032),
             () => new DeveloperModeForm(null, null, null, null, null, null, "", new AppConfig(), null), areas, names);
-        CheckOneFit("S7 中转配置", new Size(760, 574), () => new S7RelayConfigForm(new S7RelayConfig()), areas, names);
+        // V3.0.0：S7 窗简化后设计器 ClientSize=(760,516)（展开态；默认收起显示 402 高）。
+        // 这里必须传展开态——设计器布局的唯一事实来源是展开态，RestoreToDesign 也按它还原。
+        CheckOneFit("S7 中转配置", new Size(760, 516), () => new S7RelayConfigForm(new S7RelayConfig()), areas, names);
         CheckOneFit("存图目录结构", new Size(624, 698), () => new DirTreeEditForm(new ImageConfig()), areas, names);
         CheckOneFit("用户管理", new Size(680, 502), () => new UserManagerForm("dev"), areas, names);
         CheckOneFit("产品型号配置", new Size(440, 394), () => new ModelIndexEditForm(new List<ModelIndexItem>()), areas, names);
@@ -906,6 +911,107 @@ internal static class UiProbe
                     var chkClear2 = dlg2.Controls.Find("chkClearOnNewPiece", true).FirstOrDefault() as CheckBox;
                     Check("新件清零=false 预载 → 不勾选", chkClear2 != null && !chkClear2.Checked);
                 }
+
+                // ── V3.0.0 高级设置折叠：默认一屏只留基础区，低频项点开才见 ────────────────
+                // 【为什么要测】用户反馈"S7 弹窗太杂"，本次把 14 个低频控件收进【高级设置】折叠区。
+                // 这一组锁五件事：
+                //   ① 默认收起（进窗第一眼只有 7 个输入 + 3 个开关，将来谁把默认改成展开会爆红）；
+                //   ② 21 个配置控件一个不少（Name 是契约：预载与 OnOk 全靠 Controls.Find 取值，
+                //      简化布局时误删/改名 = "保存后配置丢失"，必须硬拦）；
+                //   ③ 收起态高级项真的不可见、基础项真的可见（防止只在形式上翻了个布尔）；
+                //   ④ 展开后窗体仍不出工作区（展开是"变高 114×缩放"，小屏上不能顶出屏幕）；
+                //   ⑤ 再收起高度回到原值（两态互逆，不累积误差）。
+                // ⚠️ Visible 必须 Show 之后读（未 Show 的窗体子控件恒 false，本文件头部红线）；
+                //    调用 SetAdvancedExpanded 时窗体若在屏幕上会被"保持居中"挪到屏幕中央，
+                //    断言完立刻挪回屏幕外，避免打断用户。
+                using (var dlg3 = new S7RelayConfigForm(new S7RelayConfig()))
+                {
+                    var setAdv = typeof(S7RelayConfigForm).GetMethod("SetAdvancedExpanded",
+                        BindingFlags.NonPublic | BindingFlags.Instance);
+                    var fAdv = typeof(S7RelayConfigForm).GetField("_advancedExpanded",
+                        BindingFlags.NonPublic | BindingFlags.Instance);
+                    var fExpH = typeof(S7RelayConfigForm).GetField("_expandedClientH",
+                        BindingFlags.NonPublic | BindingFlags.Instance);
+                    Check("S7 弹窗存在折叠入口 SetAdvancedExpanded", setAdv != null);
+                    Check("S7 弹窗两态状态字段齐全（_advancedExpanded/_expandedClientH）",
+                        fAdv != null && fExpH != null);
+
+                    dlg3.StartPosition = FormStartPosition.Manual;
+                    dlg3.Location = new Point(-3000, -3000);
+                    dlg3.Show();
+                    Application.DoEvents();
+
+                    // ① 21 个配置控件 Name 契约（少一个 = 配置字段读不到/存不回）
+                    var requiredNames = new[]
+                    {
+                        "chkEnabled", "chkClearOnNewPiece", "chkVerboseLog",
+                        "txtIp", "cmbCpu", "nudDb",
+                        "nudBarcodeOffset", "nudResultOffset", "nudBarcodeLen",
+                        "cmbResultMode", "nudAggregateIdle",
+                        "nudRack", "nudSlot", "nudTimeout", "nudWriteInterval", "nudHeartbeat",
+                        "nudBoolByteOffset", "nudHbBit", "nudMesHbBit", "nudReadyBit", "nudCompleteBit",
+                    };
+                    Check("S7 弹窗 21 个配置控件一个不少（Name 契约）",
+                        requiredNames.All(n => dlg3.Controls.Find(n, true).Length > 0));
+
+                    // ② 默认收起 + 可见性
+                    Check("S7 弹窗默认收起高级区", fAdv != null && Equals(fAdv.GetValue(dlg3), false));
+                    var advNames = new[]
+                    {
+                        "nudRack", "nudSlot", "nudTimeout", "nudWriteInterval", "nudHeartbeat",
+                        "nudBoolByteOffset", "nudHbBit", "nudMesHbBit", "nudReadyBit", "nudCompleteBit",
+                    };
+                    Check("收起态：高级项全部不可见（机架/槽位/超时/周期/布尔位号）",
+                        advNames.All(n =>
+                        {
+                            var c = dlg3.Controls.Find(n, true).FirstOrDefault();
+                            return c != null && !c.Visible;
+                        }));
+                    var baseNames = new[] { "txtIp", "nudBarcodeOffset", "nudResultOffset", "chkEnabled" };
+                    Check("收起态：基础项全部可见（IP/条码偏移/判定偏移/启用开关）",
+                        baseNames.All(n =>
+                        {
+                            var c = dlg3.Controls.Find(n, true).FirstOrDefault();
+                            return c != null && c.Visible;
+                        }));
+                    var toggle3 = dlg3.Controls.Find("lblAdvancedToggle", true).FirstOrDefault() as Label;
+                    Check("收起态折叠条文字以 ▸ 开头（暗示可展开）",
+                        toggle3 != null && toggle3.Text.StartsWith("▸"));
+
+                    int hCollapsed = dlg3.ClientSize.Height;
+                    int hExpanded = fExpH == null ? -1 : (int)fExpH.GetValue(dlg3);
+                    Check("收起态比展开态矮（高级区真的收起来了）", hExpanded > hCollapsed);
+
+                    // ③ 展开：高级项全部恢复可见 + 高度回到基准 + 不出工作区
+                    setAdv.Invoke(dlg3, new object[] { true });
+                    Application.DoEvents();
+                    Check("展开后：高级项全部可见",
+                        advNames.All(n =>
+                        {
+                            var c = dlg3.Controls.Find(n, true).FirstOrDefault();
+                            return c != null && c.Visible;
+                        }));
+                    Eq("展开后客户区高度回到展开基准", hExpanded, dlg3.ClientSize.Height);
+                    Check("展开后折叠条文字以 ▾ 开头（暗示可收起）",
+                        toggle3 != null && toggle3.Text.StartsWith("▾"));
+                    var wa3 = Screen.FromControl(dlg3).WorkingArea;
+                    Check("展开后窗体不出工作区（Bottom=" + dlg3.Bottom + " ≤ " + wa3.Bottom + "）",
+                        dlg3.Bottom <= wa3.Bottom && dlg3.Right <= wa3.Right);
+                    dlg3.Location = new Point(-3000, -3000);   // 挪回屏幕外，别打扰用户
+
+                    // ④ 再收起：高度回到原值（两态互逆）
+                    setAdv.Invoke(dlg3, new object[] { false });
+                    Application.DoEvents();
+                    Eq("再次收起后高度回到收起态", hCollapsed, dlg3.ClientSize.Height);
+                    Check("再次收起后高级项重新隐藏",
+                        advNames.All(n =>
+                        {
+                            var c = dlg3.Controls.Find(n, true).FirstOrDefault();
+                            return c != null && !c.Visible;
+                        }));
+                    dlg3.Location = new Point(-3000, -3000);
+                    dlg3.Close();
+                }
             }
             finally { f.Close(); }
         }
@@ -968,7 +1074,6 @@ internal static class UiProbe
 
         var form = new WindowPointForm(
             new List<int> { 1, 2, 3, 4 }, 2, 2, cams,
-            new List<bool> { true, true, true, true },
             new List<string> { "U171-A", "Z121-A" }, false, "U171-A", new List<ModelWindowPointMap>());
         // 放到屏幕外：探针要真实 Show（格子控件必须有句柄才能绘制/登记命中区），但不打断用户
         form.StartPosition = FormStartPosition.Manual;
@@ -1170,7 +1275,6 @@ internal static class UiProbe
             // 复现不了现场 6×4 的布局。
             using (var geoForm = new WindowPointForm(
                 new List<int> { 1, 2, 3, 4 }, 1, 1, cams,
-                new List<bool> { true, true, true, true },
                 new List<string> { "U171-A", "Z121-A" }, true, "U171-A", new List<ModelWindowPointMap>()))
             {
                 geoForm.StartPosition = FormStartPosition.Manual;
@@ -1273,7 +1377,7 @@ internal static class UiProbe
             };
             using (var mf = new WindowPointForm(
                 new List<int> { 1 }, 1, 1, newModelCams,
-                new List<bool> { true }, new List<string> { "U171-A", "daf" }, true, "daf",
+                new List<string> { "U171-A", "daf" }, true, "daf",
                 new List<ModelWindowPointMap>()))
             {
                 mf.StartPosition = FormStartPosition.Manual;
@@ -1576,13 +1680,156 @@ internal static class UiProbe
     {
         var form = new WindowPointForm(
             new List<int> { 1, 2, 3, 4 }, 2, 2, cams,
-            new List<bool> { true, true, true, true },
             new List<string> { "U171-A", "Z121-A" }, false, "U171-A", new List<ModelWindowPointMap>());
         form.StartPosition = FormStartPosition.Manual;
         form.Location = new Point(-3000, -3000);
         form.Show();
         Application.DoEvents();
         return form;
+    }
+
+    // ─────────── ⑱ 窗口启用按型号存储（V3.0.0）───────────
+    /// <summary>
+    /// 【为什么要有这一组】V3.0.0 把"窗口禁用"从全局 `display.windowEnabled` 改为按产品型号
+    /// 存在 `display.windowPointMaps[].enabled`（用户要求"窗口禁用跟随型号"）。三个口径纯逻辑
+    /// 用例锁不住（都在窗体编辑副本里）：
+    ///   ① 构造函数不再吃"全局启用列表"实参——再造一个 List&lt;bool&gt; 形参会让人以为还有全局状态；
+    ///   ② 切型号时 `_enabled` 必须换指向（A 的禁用不能串到 B）；
+    ///   ③ 点确定只写"真正按过圆钮"的型号（只切型号看一眼不能改配置）。
+    /// 另：型号表 Enabled 为 null（从未编辑）时按全启用显示，且点确定不凭空写数组。
+    /// </summary>
+    private static void TestWindowEnabledByModel()
+    {
+        Console.WriteLine();
+        Console.WriteLine("── ⑱ 窗口启用按型号存储（V3.0.0）──");
+
+        // ① 构造签名：全局启用列表已彻底删除，只留按型号映射表
+        var ctor = typeof(WindowPointForm).GetConstructors()
+            .OrderByDescending(c => c.GetParameters().Length).First();
+        var ps = ctor.GetParameters();
+        Check("V3.0.0 构造参数不再有全局启用列表",
+            ps.All(p => p.ParameterType != typeof(List<bool>)));
+        Check("V3.0.0 构造参数含按型号映射表",
+            ps.Any(p => p.ParameterType == typeof(List<ModelWindowPointMap>)));
+
+        var cams = ProbeCameras();
+        // 非自适 2×2：U171-A=5 点位 → max(4,5)=5 窗；Z121-A=2 点位 → max(4,2)=4 窗；
+        // Z121-C 无点位表 → max(4,0)=4 窗（全空窗口）。
+        var maps = new List<ModelWindowPointMap>
+        {
+            new ModelWindowPointMap
+            {
+                ModelName = "U171-A",
+                Points = DisplayConfig.DefaultWindowPointMap(cams, "U171-A", 5),
+                Enabled = new List<bool> { true, false, true, true, true },
+            },
+            new ModelWindowPointMap
+            {
+                ModelName = "Z121-A",
+                Points = DisplayConfig.DefaultWindowPointMap(cams, "Z121-A", 4),
+                Enabled = new List<bool> { false, true, true, true },
+            },
+            new ModelWindowPointMap
+            {
+                ModelName = "Z121-C",      // 从未编辑过启用状态（Enabled=null）
+                Points = DisplayConfig.DefaultWindowPointMap(cams, "Z121-C", 4),
+            },
+        };
+        var u171 = maps[0];
+        var z121 = maps[1];
+        var z121c = maps[2];
+
+        var form = new WindowPointForm(
+            new List<int>(), 2, 2, cams,
+            new List<string> { "U171-A", "Z121-A", "Z121-C" }, false, "U171-A", maps);
+        form.StartPosition = FormStartPosition.Manual;
+        form.Location = new Point(-3000, -3000);
+        form.Show();
+        Application.DoEvents();
+        try
+        {
+            // ② 初始值 = 当前型号（U171-A）自己的启用表
+            var en = (List<bool>)GetField(form, "_enabled");
+            Check("V3.0.0 初始启用状态取当前型号（U171-A）",
+                en.Count == 5 && en[0] && !en[1] && en[2] && en[3] && en[4]);
+
+            // ③ 切 Z121-A → 换指向，取 Z121-A 自己的表；U171-A 的禁用位不得串过来
+            Call(form, "ApplyMatrixForModel", "Z121-A");
+            Application.DoEvents();
+            var enZ = (List<bool>)GetField(form, "_enabled");
+            Check("V3.0.0 切型号后启用状态换成该型号的",
+                (int)GetField(form, "_windowCount") == 4
+                && enZ.Count == 4 && !enZ[0] && enZ[1] && enZ[2] && enZ[3]);
+            Check("V3.0.0 型号间启用状态不串（Z121-A 窗2 仍启用）", enZ[1]);
+
+            // ④ 型号表 Enabled=null（从未编辑）→ 显示全启用
+            Call(form, "ApplyMatrixForModel", "Z121-C");
+            Application.DoEvents();
+            var enC = (List<bool>)GetField(form, "_enabled");
+            Check("V3.0.0 型号无启用表 → 全启用",
+                enC.Count == 4 && enC.All(x => x));
+
+            // ⑤ 切回 U171-A → 原禁用位仍在（换指向不是复制覆盖）
+            Call(form, "ApplyMatrixForModel", "U171-A");
+            Application.DoEvents();
+            var enBack = (List<bool>)GetField(form, "_enabled");
+            Check("V3.0.0 切回原型号启用状态原样恢复",
+                enBack.Count == 5 && enBack[0] && !enBack[1] && enBack[2] && enBack[3] && enBack[4]);
+
+            // ⑥ 只切型号、没按圆钮就点确定 → 三个型号的 Enabled 都不动（浏览不改配置）
+            typeof(WindowPointForm).GetMethod("OnOk",
+                BindingFlags.NonPublic | BindingFlags.Instance).Invoke(form, null);
+            Check("V3.0.0 未动圆钮点确定不写启用状态",
+                u171.Enabled != null && u171.Enabled.Count == 5
+                && u171.Enabled[0] && !u171.Enabled[1]
+                && z121.Enabled != null && z121.Enabled.Count == 4
+                && !z121.Enabled[0] && z121.Enabled[1]);
+            Check("V3.0.0 从未编辑的型号不被凭空写入启用数组", z121c.Enabled == null);
+        }
+        finally
+        {
+            form.Close();
+            form.Dispose();
+        }
+
+        // ⑦ 真正按过圆钮的型号才写回；没动过的型号保持原值
+        var cams2 = ProbeCameras();
+        var maps2 = new List<ModelWindowPointMap>
+        {
+            new ModelWindowPointMap
+            {
+                ModelName = "U171-A",
+                Points = DisplayConfig.DefaultWindowPointMap(cams2, "U171-A", 5),
+                Enabled = new List<bool> { true, false, true, true, true },
+            },
+            new ModelWindowPointMap
+            {
+                ModelName = "Z121-A",
+                Points = DisplayConfig.DefaultWindowPointMap(cams2, "Z121-A", 4),
+                Enabled = new List<bool> { false, true, true, true },
+            },
+        };
+        using (var form2 = new WindowPointForm(
+            new List<int>(), 2, 2, cams2,
+            new List<string> { "U171-A", "Z121-A" }, false, "U171-A", maps2))
+        {
+            form2.StartPosition = FormStartPosition.Manual;
+            form2.Location = new Point(-3000, -3000);
+            form2.Show();
+            Application.DoEvents();
+            Call(form2, "ApplyMatrixForModel", "Z121-A");
+            Application.DoEvents();
+            Call(form2, "ToggleWindowDisabled", 0);      // Z121-A 窗1：false → true
+            Application.DoEvents();
+            typeof(WindowPointForm).GetMethod("OnOk",
+                BindingFlags.NonPublic | BindingFlags.Instance).Invoke(form2, null);
+            var enU = maps2[0].Enabled;
+            var enZ = maps2[1].Enabled;
+            Check("V3.0.0 动过的型号写回新启用值",
+                enZ != null && enZ.Count == 4 && enZ[0] && enZ[1] && enZ[2] && enZ[3]);
+            Check("V3.0.0 没动过的型号启用状态不变",
+                enU != null && enU.Count == 5 && enU[0] && !enU[1] && enU[2]);
+        }
     }
 
     private static object GetField(object o, string name)
@@ -2459,6 +2706,83 @@ internal static class UiProbe
             Check("V2.18.70 WPF 弹窗自动挂主窗 Owner（切回应用时回前台）",
                 File.Exists(wpfDialogCs) && File.ReadAllText(wpfDialogCs)
                     .Contains("AttachOwnerToMainWindow();"));
+
+            // ── ⑨-f 多级弹窗的毛玻璃覆盖整个应用窗口（V3.0.0 用户实拍：
+            //      "设置 → 图片存储结构"二级弹窗只有中间一块被模糊、右侧整片留白） ──
+            // 根因：V2.18.69 起遮罩只盖"宿主窗口 ∪ 弹窗矩形"，而二级弹窗的 Owner 是
+            // 上一级弹窗（再往外才是遮罩/主窗），直接拿它算就只糊住一级弹窗那一小块。
+            // 修法 = 沿 Form.Owner 链上溯到最外层主窗体（库 KxFrostForm.ResolveRootForm）。
+            // 这里锁四件事：
+            //   ① 纯函数链语义（null / 单层 / 多级 / 末端是遮罩=链不可信返回 null）；
+            //   ② KxFrostDialog 真的用"上溯后的 hostForm"算覆盖矩形与挂 owner；
+            //   ③ PointWheelForm 自己算覆盖矩形，也必须上溯（否则同级弹窗同样只糊局部）；
+            //   ④ 源码防回退：上溯调用点不能被删回"直接用 owner"。
+            try
+            {
+                Check("V3.0.0 ResolveRootForm(null) 返回 null（判空不抛）",
+                    KxFrostForm.ResolveRootForm(null) == null);
+
+                using (var root = new Form())
+                using (var mid = new Form())
+                using (var leaf = new Form())
+                {
+                    // 单层：leaf.Owner = root → root
+                    leaf.Owner = root;
+                    Check("V3.0.0 单层 Owner 上溯到根（leaf→root）",
+                        ReferenceEquals(KxFrostForm.ResolveRootForm(leaf), root));
+
+                    // 多级：leaf.Owner = mid, mid.Owner = root → root
+                    leaf.Owner = mid;
+                    mid.Owner = root;
+                    Check("V3.0.0 多级 Owner 上溯到最外层主窗（leaf→mid→root）",
+                        ReferenceEquals(KxFrostForm.ResolveRootForm(leaf), root));
+
+                    // 无 owner：返回自身
+                    mid.Owner = null;
+                    Check("V3.0.0 无 Owner 时返回自身",
+                        ReferenceEquals(KxFrostForm.ResolveRootForm(mid), mid));
+
+                    // 真实弹窗链：leaf.Owner=遮罩B → 设置窗 → 遮罩A → 主窗
+                    using (var maskA = new KxFrostForm())
+                    using (var maskB = new KxFrostForm())
+                    {
+                        leaf.Owner = maskB;
+                        maskB.Owner = mid;
+                        mid.Owner = maskA;
+                        maskA.Owner = root;
+                        Check("V3.0.0 真实弹窗链上溯穿两层遮罩落到主窗",
+                            ReferenceEquals(KxFrostForm.ResolveRootForm(leaf), root));
+
+                        // 链末端就是遮罩（主窗句柄未建、遮罩没挂上 owner）→ null：
+                        // 遮罩可能停在 -32000 离场哨兵位，拿它算覆盖矩形会得到屏幕外怪矩形，
+                        // 调用方必须退回"按传入宿主原样算"的旧口径。
+                        maskA.Owner = null;
+                        Check("V3.0.0 链末端是遮罩时返回 null（链不可信，不拿哨兵坐标算）",
+                            KxFrostForm.ResolveRootForm(leaf) == null);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Check("V3.0.0 宿主上溯纯函数组不应抛异常 (异常:" + ex.GetType().Name + ")", false);
+            }
+
+            if (File.Exists(kxDialogCs))
+            {
+                string dialogSrc2 = File.ReadAllText(kxDialogCs);
+                Check("V3.0.0 弹窗宿主解析走上溯（ResolveHostForm 调 ResolveRootForm）",
+                    dialogSrc2.Contains("private static Form? ResolveHostForm(IWin32Window? owner)")
+                    && dialogSrc2.Contains("KxFrostForm.ResolveRootForm(direct) ?? direct"));
+                Check("V3.0.0 覆盖矩形与遮罩 owner 都用上溯后的 hostForm（不直接用 owner）",
+                    dialogSrc2.Contains("ResolveCoverBounds(coverSource, dialog, screenBounds)")
+                    && dialogSrc2.Contains("overlay.Owner = hostForm;"));
+            }
+
+            string wheelCs = Path.Combine(AppDomain.CurrentDomain.BaseDirectory,
+                @"..\..\..\IrisVision\Views\PointWheelForm.cs");
+            Check("V3.0.0 转盘遮罩也上溯到最外层主窗（二级弹窗同样糊满全窗）",
+                File.Exists(wheelCs) && File.ReadAllText(wheelCs)
+                    .Contains("KxFrostForm.ResolveRootForm("));
 
             // ── ⑩ 固定像素布局锚点（V2.18.40 全屏毛玻璃遮罩：内容区 560×560 屏幕居中） ──
             // 窗体本身覆盖鼠标所在屏幕（无边框全屏遮罩），表盘/按钮固定在屏幕中央的
@@ -3824,6 +4148,98 @@ internal static class UiProbe
         catch (Exception ex)
         {
             Check("圆角路径几何组不应抛异常 (异常:" + ex.GetType().Name + ")", false);
+        }
+    }
+
+    // ─────────── ⑮-b 主窗体窗口化圆角（V3.0.0）───────────
+    /// <summary>
+    /// 主窗体"窗口化四角圆角 / 最大化贴边直角"回归（V3.0.0）。
+    ///
+    /// 【为什么要有这一组】用户要求"主窗口在窗口化（非最大化）状态下四角也要圆"。
+    /// 实现入口 = `UiRound.ApplyWindowCorners`（宿主唯一入口，见 `UiRound` 头部约定），
+    /// 内部给 Form 套 Region；最大化时把 Region 置 null（带圆角会露出桌面四角，像没铺满）。
+    ///
+    /// 【本组锁四件事】
+    /// ① 窗口化：Region 非空，且四角采样点**真的落在 Region 外**（只判断"Region!=null"
+    ///    挡不住"建了个整矩形 Region"的假实现）；
+    /// ② 最大化：Region == null（贴边直角）；
+    /// ③ 还原：重建后圆角回来（两态互逆，对应 MainForm.RestoreWindowed 的显式 rebuild）；
+    /// ④ 重复 rebuild 幂等（MainForm 的 Resize 兜底会高频触发，不能每次炸/泄漏）。
+    ///
+    /// 【为什么不构造 MainForm】MainForm 构造会建 PLC/相机/扫码枪服务、真的连设备；
+    /// 圆角逻辑全在 `UiRound` 入口里，用裸无边框 Form 验证即可。MainForm 侧接线
+    /// 另用源码防回退断言锁（见本组末尾）。
+    /// </summary>
+    private static void TestMainFormWindowCorners()
+    {
+        Console.WriteLine();
+        Console.WriteLine("── ⑮-b 主窗体窗口化圆角（V3.0.0）──");
+        try
+        {
+            bool maximized = false;
+            using (var f = new Form())
+            {
+                f.FormBorderStyle = FormBorderStyle.None;   // 主窗体同款：无系统边框 + 自绘标题栏
+                f.ClientSize = new Size(640, 420);          // 够大，12 逻辑像素圆弧可见
+
+                Action rebuild = UiRound.ApplyWindowCorners(f, () => maximized);
+
+                Check("窗口化：窗体有 Region（四角被裁）", f.Region != null);
+                Check("窗口化：左上角采样点(1,1) 在 Region 外（真裁出圆弧）",
+                    f.Region != null && !f.Region.IsVisible(new Point(1, 1)));
+                Check("窗口化：右上角采样点(W-2,1) 在 Region 外",
+                    f.Region != null && !f.Region.IsVisible(new Point(f.Width - 2, 1)));
+                Check("窗口化：左下角采样点(1,H-2) 在 Region 外",
+                    f.Region != null && !f.Region.IsVisible(new Point(1, f.Height - 2)));
+                Check("窗口化：右下角采样点(W-2,H-2) 在 Region 外",
+                    f.Region != null && !f.Region.IsVisible(new Point(f.Width - 2, f.Height - 2)));
+                Check("窗口化：中心点仍在 Region 内（只裁四角，不裁内容）",
+                    f.Region != null && f.Region.IsVisible(new Point(f.Width / 2, f.Height / 2)));
+
+                // 最大化：先改状态、再由调用方显式 rebuild（MainForm.MaximizeToWorkArea 同款链路）。
+                // 不写这条就会踩"Resize 回调里标志还是旧值"的坑：最大化后残留圆角。
+                maximized = true;
+                rebuild();
+                Check("最大化：Region 被清空（贴边直角，不露桌面四角）", f.Region == null);
+
+                // 还原：圆角必须回来（MainForm.RestoreWindowed 同款）。
+                maximized = false;
+                rebuild();
+                Check("还原：圆角 Region 重新建立",
+                    f.Region != null && !f.Region.IsVisible(new Point(1, 1)));
+
+                // 幂等：MainForm 的 Resize 兜底会重复调，同状态同尺寸直接跳过、不重建不炸。
+                rebuild();
+                rebuild();
+                Check("重复 rebuild 幂等（Region 仍有效且角仍被裁）",
+                    f.Region != null && !f.Region.IsVisible(new Point(1, 1)));
+            }
+
+            // MainForm 侧接线防回退（不构造 MainForm，直接读源码）：
+            // ① 入口必须是 UiRound.ApplyWindowCorners（宿主不直接调库，UiRound 是唯一圆角入口）；
+            // ② 三处状态方法（MaximizeToWorkArea / RestoreWindowed / SyncMaximizedState）末尾
+            //    各调一次 _rebuildWindowCorners —— 源码里除字段声明/赋值外至少 3 次调用。
+            // 路径口径与 ⑯ 组 V2.18.67 源码断言一致：探针跑在 bin\Debug，向上三级到仓库根。
+            string mainCs = Path.Combine(AppDomain.CurrentDomain.BaseDirectory,
+                @"..\..\..\IrisVision\Views\MainForm.cs");
+            if (!File.Exists(mainCs))
+            {
+                Check("⑮-b 定位 MainForm.cs 源码（探针运行目录异常时会失败）", false);
+            }
+            else
+            {
+                string mainSrc = File.ReadAllText(mainCs);
+                Check("MainForm 圆角走 UiRound.ApplyWindowCorners 入口",
+                    mainSrc.Contains("UiRound.ApplyWindowCorners(this"));
+                int rebuildCalls = System.Text.RegularExpressions.Regex.Matches(
+                    mainSrc, @"_rebuildWindowCorners\??\.Invoke\(\)").Count;
+                Check("MainForm 三处状态方法都显式重建圆角（实测 " + rebuildCalls + " 次调用）",
+                    rebuildCalls >= 3);
+            }
+        }
+        catch (Exception ex)
+        {
+            Check("主窗体圆角组不应抛异常 (异常:" + ex.GetType().Name + ")", false);
         }
     }
 

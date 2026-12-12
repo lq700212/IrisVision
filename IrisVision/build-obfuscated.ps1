@@ -12,12 +12,14 @@
 #      任何坏方法立即中止发布（2026-12-02 现场事故防线，见
 #      tools\Check-ObfuscatedIl.ps1 文件头）；
 #   5. 自动打包成"可直接上传/部署"的 zip（纯 ASCII 文件名，
-#      排除运行时 Logs），版本号取最近 git tag。
+#      排除运行时 Logs 与 Mapping.txt（混淆名对照表仅内部保留，不外发），
+#      版本号取最近 git tag。
 #
 # 产物：
 #   - 混淆目录：项目\IrisVision\bin\Obfuscated\
-#     （现场部署时整个目录拷过去即可，含 exe + 两个第三方 dll + config）
-#   - 上传包：  bin\IrisVision_{版本号}_obfuscated.zip（本条为 V2.16 起新增）
+#     （现场部署时整个目录拷过去即可，含 exe + 第三方 dll + config + Mapping.txt）
+#   - 上传包：  bin\IrisVision_{版本号}_release.zip
+#     （V3.0.0 起更名并剔除 Mapping.txt，可直接上传 GitHub Release 发给客户）
 #
 # 用法（本仓库根目录）：
 #   & ".\IrisVision\build-obfuscated.ps1"
@@ -167,16 +169,18 @@ if (-not $VersionTag) {
     $VersionTag = (& git -C $RepoRoot describe --tags --abbrev=0 2>$null) -replace '^v', ''
 }
 if (-not $VersionTag) { $VersionTag = Get-Date -Format 'yyyyMMdd' }
-# 纯 ASCII 文件名：防中文文件名跨机器/网盘/上传控件乱码
-$ZipPath = Join-Path $ScriptDir "bin\IrisVision_${VersionTag}_obfuscated.zip"
+# 纯 ASCII 文件名：防中文文件名跨机器/网盘/上传控件乱码。
+# V3.0.0 起包名用 _release.zip（面向客户的发布包），不再叫 _obfuscated.zip。
+$ZipPath = Join-Path $ScriptDir "bin\IrisVision_${VersionTag}_release.zip"
 if (Test-Path $ZipPath) { Remove-Item $ZipPath -Force }
 # 只打固定发布文件（不复用"限定通配"以免把 Logs 等运行时文件混进包）；
 # x64/x86 是 SQLite 原生 interop 目录，必须整目录随包。hsl.dat 若存在也要带上，
 # 否则现场 HSL 未授权、S7 通讯受限流运行。
+# V3.0.0 起【不打 Mapping.txt】（混淆原名↔新名对照表只留混淆目录内部排查用，
+# 外发会让反编译者少走一大截弯路）。
 $PackFiles = @(
     (Join-Path $OutDir "IrisVision.exe"),
     (Join-Path $OutDir "IrisVision.exe.config"),
-    (Join-Path $OutDir "Mapping.txt"),
     (Join-Path $OutDir "Newtonsoft.Json.dll"),
     (Join-Path $OutDir "NModbus.dll"),
     (Join-Path $OutDir "HslCommunication.dll"),
@@ -202,5 +206,6 @@ Write-Host "             Kaleidoscope.UI.WinForms.dll（圆角控件库）/"
 Write-Host "             x64|x86\SQLite.Interop.dll / IrisVision.exe.config[ / hsl.dat]"
 Write-Host "  [体积治理 V2.18.13] 发布包**不再含** GxIAPINET / Mv3dLpNet / MvCameraControl /"
 Write-Host "             NModbus.Serial —— 本工程用不到这些厂商 SDK 与 Modbus RTU（省约 3MB）。"
-Write-Host "  另含 obfuscar 的 Mapping.txt（原名↔混淆名对照表，仅内部排查崩溃栈用，勿对外泄露）"
+Write-Host "  [V3.0.0] 发布包**不含** Mapping.txt（原名↔混淆名对照表）：只保留在混淆目录"
+Write-Host "           $OutDir 内，供内部排查崩溃栈，是否外发由发布人自行决定。"
 Write-Host "  [SECURITY] hsl.dat 是 HSL 商业授权文件：随包发布后请勿再转发给无关方。"

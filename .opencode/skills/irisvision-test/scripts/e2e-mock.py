@@ -195,9 +195,12 @@ def prepare(app, template, work, sn, s7):
             {"cameraId": int(dn.get("cameraId") or 1), "stationNo": 1},
         ],
         "extraWindows": 0,
+        # V3.0.0：窗口启用状态改为按型号存（display.windowPointMaps[].enabled），
+        # 全局 display.windowEnabled 已删除，这里不再写它。
+        "enabled": [True, True],
     }]
     cfg["display"]["windowStationMap"] = [1, 1]
-    cfg["display"]["windowEnabled"] = [True, True]
+    cfg["display"].pop("windowEnabled", None)
     cfg["display"]["autoFit"] = True
 
     if s7:

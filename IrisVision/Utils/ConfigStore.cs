@@ -63,7 +63,9 @@ namespace IrisVision.Utils
         /// 空段兜底 + 数组对齐（加载与保存共用）：
         ///   - Cameras/ProductModels/Scanners 缺省或为空 → 现场默认值（两台相机、四型号）；
         ///   - Display/Image/Security 为 null → 模型默认实例；
-        ///   - WindowStationMap/WindowEnabled 按窗口总数对齐；归档目录补 {相机} 层。
+        ///   - WindowStationMap 按窗口总数对齐（历史留档）；窗口启用状态见
+        ///     各型号 ModelWindowPointMap.Enabled（V3.0.0）；
+        ///   - 归档目录补 {相机} 层。
         /// 反序列化时 Newtonsoft 对"属性已有实例的集合"是复用并 Add 而非整值替换，
         /// 所以模型初始化器里的集合必须给空列表，默认值统一在这里补（V1.9.9）。
         /// </summary>
@@ -86,6 +88,10 @@ namespace IrisVision.Utils
             // 必须在两个型号迁移之后执行：MigrateZ121Split 会用**新**默认表补 Z121-B（已是 24），
             // 本步只负责把"早已拆好、表里仍带旧值 27"的现场配置就地改掉（只改旧默认值，见方法注释）。
             FixZ121BStation18(cfg);
+            // V3.0.0：Z121-A/B/C 上相机"无程序点位"清理（客户 2026-12-12 现场确认不拍照）。
+            // 默认表已在 DefaultCameras 里移除；本步把已部署旧配置里的出厂旧值同步删掉，
+            // 只命中"型号+点位+旧默认程序号"完全匹配的条目（现场手工改过的不动），幂等。
+            RemoveZ121NonShootingStations(cfg);
             // V2.13.8：扫码枪空列表也兜底一台现场默认 TCP 扫码枪（此前只兜底 null、空列表时
             // 主界面/测试窗体【完全没有扫码枪】——表现为"扫码枪状态未连接/测试页找不到选项"，
             // 即使扫码枪网络可达（Test-NetConnection 通）也不会接入）。与 Cameras 空列表兜底
@@ -189,6 +195,7 @@ namespace IrisVision.Utils
             // 保证窗口→存图点位映射长度与窗口总数一致（缺的补默认、多的截断）
             EnsureStationMap(cfg);
             // V2.13：保证窗口↔点位独立映射（WindowPointMaps）各型号表长度与窗口总数一致
+            // （V3.0.0 起它也是窗口启用状态的唯一存储：ModelWindowPointMap.Enabled）
             EnsureWindowPointMaps(cfg);
             // V2.12.1：归档子目录必须含 {相机} 层（上下相机同号点位靠它隔开），缺则自动补
             // V2.14.13：先做"历史脏配置归一化"（把"完整路径当一层"的 SubDirs 拆成单层、去盘符/去根前缀/
@@ -507,6 +514,66 @@ namespace IrisVision.Utils
             if (fixedAny)
                 LogHelper.Info("配置修正（V2.18.70）：Z121-B 点位 18 的相机程序号已由 P027 修正为 P024"
                     + "（客户定稿；现场自定义值不会被动）。");
+        }
+
+        /// <summary>
+        /// 【V3.0.0】Z121-A/B/C 上相机"无程序点位"清理（客户 2026-12-12 现场确认）。
+        ///
+        /// 【为什么需要】现场相机程序库里下列点位没有对应程序、不拍照：
+        ///   Z121-A/C：12、14、15、16、17；Z121-B：8、12、14、15、16、17。
+        /// 默认表（<see cref="Models.CameraConfig.DefaultCameras"/>）已移除这些条目；
+        /// 但已部署机器的 Config\appconfig.json 里保存的是旧的完整 18 点位表，
+        /// 不迁移的话升级后主界面仍按旧点位建窗/等结果，与现场实际不符。
+        ///
+        /// 【删除规则：型号 + 点位 + 旧默认程序号 三者完全匹配】
+        ///   Z121-A/C：12→P023(23)、14~17→P024(24)；
+        ///   Z121-B  ：8→P030(30)、12→P023(23)、14~17→P024(24)。
+        /// 【为什么校验程序号】现场可能已手工把这些点位改配了有效程序（说明用户有意保留），
+        /// 只删"仍是出厂旧值"的条目——与 FixZ121BStation18 的防御式迁移同一口径。
+        /// 下相机 Z121 只有点位 1~3，天然不命中，故无需区分相机身份。
+        /// 【幂等】删完第二次调用不再命中；只动 Z121 三个型号，U171-A/旧 Z121 表不碰。
+        /// </summary>
+        private static void RemoveZ121NonShootingStations(Models.AppConfig cfg)
+        {
+            if (cfg?.Cameras == null) return;
+            bool removedAny = false;
+            int removedCount = 0;
+
+            foreach (var cam in cfg.Cameras)
+            {
+                var table = cam?.ModelStationPrograms;
+                if (table == null) continue;
+                foreach (var m in table)
+                {
+                    if (m == null || m.Programs == null) continue;
+                    string model = (m.ModelName ?? "").Trim();
+                    int before = m.Programs.Count;
+
+                    if (string.Equals(model, "Z121-A", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(model, "Z121-C", StringComparison.OrdinalIgnoreCase))
+                    {
+                        // 点位 12 → P023；点位 14、15、16、17 → P024（出厂旧值）
+                        m.Programs.RemoveAll(x => x != null
+                            && ((x.StationNo == 12 && x.ProgramNo == 23)
+                                || (x.StationNo >= 14 && x.StationNo <= 17 && x.ProgramNo == 24)));
+                    }
+                    else if (string.Equals(model, "Z121-B", StringComparison.OrdinalIgnoreCase))
+                    {
+                        // 点位 8 → P030；点位 12 → P023；点位 14、15、16、17 → P024（出厂旧值）
+                        m.Programs.RemoveAll(x => x != null
+                            && ((x.StationNo == 8 && x.ProgramNo == 30)
+                                || (x.StationNo == 12 && x.ProgramNo == 23)
+                                || (x.StationNo >= 14 && x.StationNo <= 17 && x.ProgramNo == 24)));
+                    }
+
+                    int removed = before - m.Programs.Count;
+                    if (removed > 0) { removedAny = true; removedCount += removed; }
+                }
+            }
+
+            if (removedAny)
+                LogHelper.Info($"配置修正（V3.0.0）：Z121 无程序点位已清理（共移除 {removedCount} 条；"
+                    + "Z121-A/C 点位 12/14~17、Z121-B 点位 8/12/14~17；现场自定义程序值不会被动）。");
         }
 
         /// <summary>
@@ -905,16 +972,16 @@ namespace IrisVision.Utils
         }
 
         /// <summary>
-        /// 保证 WindowStationMap（历史兼容字段）与 WindowEnabled（窗口启用列表）都和
-        /// 显示窗口总数对齐（V2.12.1 统一；V2.14.18 窗口总数改按 ResolveLayout.windowCount）：
+        /// 保证 WindowStationMap（历史兼容字段）与显示窗口总数对齐（V2.12.1 统一；
+        /// V2.14.18 窗口总数改按 ResolveLayout.windowCount）：
         /// 窗口总数 = 主界面要创建的窗口控件数（自适应=各相机按当前型号点位表条目数之和；
-        /// 非自适=行列乘积、含空窗口）。WindowEnabled 覆盖全部窗口（含空窗口，默认启用），
-        /// 禁用任意窗口（含空窗口）主界面就少一格。
-        /// Rows/Columns 仅决定排列形状、不决定点位数；WindowStationMap 已退役，
-        /// 只按"点位=窗口编号"补齐对齐留档，不参与任何运行逻辑。
-        /// 对齐规则不变：长度不足 → 点位按"点位=窗口编号"补上、启用按 true 补上（默认规则）；
-        /// 长度超出 → 多余截断（窗口数改小后，超出部分丢弃）。
-        /// 在加载与保存各调一次，保证运行时取 map[i]/enabled[i] 永不越界。
+        /// 非自适=行列乘积、含空窗口）。Rows/Columns 仅决定排列形状、不决定点位数；
+        /// WindowStationMap 已退役，只按"点位=窗口编号"补齐对齐留档，不参与任何运行逻辑。
+        /// 【V3.0.0】窗口启用状态已改为按型号存（<see cref="Models.ModelWindowPointMap.Enabled"/>，
+        /// 读取统一走 <see cref="Models.DisplayConfig.ResolveWindowEnabled"/>），本方法不再处理它；
+        /// 各型号表的启用列表长度对齐见 EnsureWindowPointMaps。
+        /// 对齐规则：长度不足 → 点位按"点位=窗口编号"补上；长度超出 → 多余截断。
+        /// 在加载与保存各调一次，保证运行时取 map[i] 永不越界。
         /// </summary>
         private static void EnsureStationMap(Models.AppConfig cfg)
         {
@@ -934,12 +1001,6 @@ namespace IrisVision.Utils
             while (map.Count < windowCount) map.Add(map.Count + 1);
             if (map.Count > windowCount) map.RemoveRange(windowCount, map.Count - windowCount);
             cfg.Display.WindowStationMap = map;
-
-            // 窗口启用列表同步对齐（V1.12.28）：缺的按默认"启用"，多的截断
-            var enabled = cfg.Display.WindowEnabled ?? new List<bool>();
-            while (enabled.Count < windowCount) enabled.Add(true);
-            if (enabled.Count > windowCount) enabled.RemoveRange(windowCount, enabled.Count - windowCount);
-            cfg.Display.WindowEnabled = enabled;
         }
 
         /// <summary>
@@ -1035,6 +1096,16 @@ namespace IrisVision.Utils
                     found.Points = def;
                 }
                 // 长度恰好匹配且全为有效 ID（当前相机均存在）→ 保留用户手动编辑过的映射，不动
+
+                // 【V3.0.0】该型号的窗口启用列表（用户编辑过才有值）对齐到本型号窗口总数：
+                // 长度不足补 true（新增窗口默认启用）、超长截断。为 null/空表示"从未编辑"，
+                // 保持缺省（运行时 ResolveWindowEnabled 视为全部启用），不凭空写数组。
+                if (found != null && found.Enabled != null && found.Enabled.Count > 0)
+                {
+                    while (found.Enabled.Count < layout.windowCount) found.Enabled.Add(true);
+                    if (found.Enabled.Count > layout.windowCount)
+                        found.Enabled.RemoveRange(layout.windowCount, found.Enabled.Count - layout.windowCount);
+                }
             }
         }
 

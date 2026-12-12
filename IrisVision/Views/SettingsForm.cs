@@ -78,7 +78,7 @@ namespace IrisVision.Views
         /// "前上相机后下相机"默认铺排（DefaultWindowPointMap / AutoFitCameraStarts）依赖相机
         /// 【列表顺序】——若把排序后的表格行序直接回写 _cfg.Cameras，列表就变成 [下,上]，
         /// 任何重新生成默认铺排的路径（恢复默认/点位表长度变化重置）都会得到"先下后上"的翻转铺排，
-        /// 窗口编号语义与 WindowEnabled 禁用错位。故保存时（CollectCamerasFromGrid）按本字段恢复
+        /// 窗口编号语义与按型号的启用状态禁用错位。故保存时（CollectCamerasFromGrid）按本字段恢复
         /// 原始配置顺序，排序只影响"展示顺序"、不影响"持久化顺序"，两处彻底解耦。
         /// - Config：来源 CameraConfig 引用（复用保留 WindowPointForm 配好的 StationPrograms 映射表）；
         /// - OriginalIndex：该相机在 _cfg.Cameras 里的原始下标；-1 = 本次新增行（无原始下标，保存时排最后）。
@@ -663,7 +663,6 @@ namespace IrisVision.Views
                 using (var dlg = new WindowPointForm(_cfg.Display.WindowStationMap,
                                                      (int)nudRows.Value, (int)nudCols.Value,
                                                      CollectCamerasFromGrid(),
-                                                     _cfg.Display.WindowEnabled,
                                                      // 【V2.18.49】型号候选只取配置 ProductModels（唯一权威=型号配置
                                                      // 弹窗里的映射表）。不再 Union DefaultProductModels——
                                                      // 否则用户删掉的预置型号在本下拉里依旧可选、等于没删。

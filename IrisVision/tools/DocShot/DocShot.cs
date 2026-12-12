@@ -342,7 +342,6 @@ public static class DocShot
             Shoot(new WindowPointForm(
                 new List<int>(clone.Display.WindowStationMap ?? new List<int>()),
                 clone.Display.Rows, clone.Display.Columns, clone.Cameras,
-                new List<bool>(clone.Display.WindowEnabled ?? new List<bool>()),
                 models, clone.Display.AutoFit, clone.ProductModel ?? "U171-A",
                 clone.Display.WindowPointMaps, m => { }), "windowpoint");
             Shoot(new SettingsForm(clone, clone.ProductModel ?? "U171-A"), "settings");

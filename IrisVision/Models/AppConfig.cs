@@ -388,21 +388,25 @@ namespace IrisVision.Models
                             (16, 10), (17, 12)) },
                         // V2.18.48 客户换型方案：旧 Z121 拆成 Z121-A/B/C 三个产品型号，
                         // 上相机程序号按型号不同（点位 7/8 有差异），下相机三型号保持完全一致。
-                        // 三者点位都仍是 1~18，窗口总数/默认铺排与旧 Z121 相同（不改变现场布局）。
+                        // 【V3.0.0 点位表精简（客户 2026-12-12 现场确认）】下列点位在相机程序库
+                        // 里没有对应程序、现场不拍照，直接从点位表移除（效果等价于窗口禁用，
+                        // 且按型号天然隔离——旧全局 windowEnabled 不区分型号会串）：
+                        //   Z121-A/C：移除点位 12、14、15、16、17（剩 13 条）；
+                        //   Z121-B  ：再额外移除点位 8（7/8 同程序 P030，只留 7），共 12 条。
+                        // 移除后窗口总数：A/C=上13+下3=16、B=上12+下3=15（U171-A 21 窗不受影响）。
+                        // 已部署旧配置由 ConfigStore.RemoveZ121NonShootingStations 自动迁移。
                         new ModelStationPrograms { ModelName = "Z121-A", Programs = Table(
                             (1, 13), (2, 14), (3, 28), (4, 15), (5, 16), (6, 18), (7, 19), (8, 20),
-                            (9, 21), (10, 21), (11, 23), (12, 23), (13, 24), (14, 24), (15, 24),
-                            (16, 24), (17, 24), (18, 27)) },
+                            (9, 21), (10, 21), (11, 23), (13, 24), (18, 27)) },
                         // V2.18.70：点位 18 客户 2026-12-12 定稿为 P024（旧预置 P027 写错，
                         // 与点位 13~17 用同一程序）；已部署配置由 ConfigStore.FixZ121BStation18 自动修正。
+                        // V3.0.0：点位 8/12/14~17 无程序不拍照，已从表中移除（见上方说明）。
                         new ModelStationPrograms { ModelName = "Z121-B", Programs = Table(
-                            (1, 13), (2, 14), (3, 28), (4, 15), (5, 16), (6, 18), (7, 30), (8, 30),
-                            (9, 21), (10, 21), (11, 23), (12, 23), (13, 24), (14, 24), (15, 24),
-                            (16, 24), (17, 24), (18, 24)) },
+                            (1, 13), (2, 14), (3, 28), (4, 15), (5, 16), (6, 18), (7, 30),
+                            (9, 21), (10, 21), (11, 23), (13, 24), (18, 24)) },
                         new ModelStationPrograms { ModelName = "Z121-C", Programs = Table(
                             (1, 13), (2, 14), (3, 28), (4, 15), (5, 16), (6, 18), (7, 31), (8, 20),
-                            (9, 21), (10, 21), (11, 23), (12, 23), (13, 24), (14, 24), (15, 24),
-                            (16, 24), (17, 24), (18, 27)) }
+                            (9, 21), (10, 21), (11, 23), (13, 24), (18, 27)) }
                     }
                 },
                 new CameraConfig
@@ -530,6 +534,21 @@ namespace IrisVision.Models
 
         /// <summary>窗口→(相机,点位) 映射（长度=该型号窗口总数，Points[i]=窗口 i+1）</summary>
         public List<WindowPointItem> Points { get; set; } = new List<WindowPointItem>();
+
+        /// <summary>
+        /// 【V3.0.0 窗口启用列表按型号存】该型号下"第 i+1 号窗口是否启用"。
+        /// <para><b>为什么按型号存</b>：窗口编号绑定"该型号的相机点位表条目顺序"，不同型号点位表
+        /// 完全不同（U171-A 21 条、Z121-A/C 16 条、Z121-B 15 条），一套全局列表切型号时会被
+        /// "按当前型号窗口数截断/补齐"，无法同时服务多个型号——现场表现为"给 A 型号禁用的窗口
+        /// 在 B 型号上禁错了点位"。按型号各存一份后互不干扰。</para>
+        /// <para><b>长度语义</b>：约定长度 = 该型号窗口总数，读取一律走
+        /// <see cref="DisplayConfig.ResolveWindowEnabled"/>——长度不足按 true 补、超长截断；
+        /// 为 null/空表示该型号全部启用。保存时 ConfigStore.EnsureWindowPointMaps 会把已存在
+        /// 的列表对齐到该型号窗口总数。</para>
+        /// <para><b>写回入口</b>：只有 WindowPointForm 点【确定】时写（且只写本次真正动过禁用/启用
+        /// 的型号）；主界面建窗、协调器跳过判定、设置页预览只读。</para>
+        /// </summary>
+        public List<bool> Enabled { get; set; }
     }
 
     /// <summary>
@@ -749,7 +768,7 @@ namespace IrisVision.Models
             // 【窗口总数 = max(行×列, 点位数+额外窗口)】——**这是兼容旧配置的关键**：
             //   旧版非自适窗口总数恒=行×列（点位不够多出的格子=空窗口），升级后 extra=0，
             //   若直接返回"点位数+extra"会让旧配置的窗口数缩水（如 4×7=28 格缩成 21 格，
-            //   WindowEnabled/映射被截断，现场窗口凭空消失）。取 max 后旧行为分毫不变；
+            //   窗口映射/启用列表被截断，现场窗口凭空消失）。取 max 后旧行为分毫不变；
             //   【增加窗口】让"点位数+extra"超过行×列后才真正追加新格子。
             //   行列放不下时自动补行到 ceil(总数/列)；尾部不满的格子不建窗（V2.18.32：
             //   这样【增加窗口】能精确 +N，不会因为补行一次性多出整行空窗口）。
@@ -885,6 +904,55 @@ namespace IrisVision.Models
         }
 
         /// <summary>
+        /// 【V3.0.0】解析"某产品型号当前各窗口是否启用"（主窗体/协调器/点位窗体统一入口）。
+        ///
+        /// 【唯一存储】窗口禁用状态按产品型号存在 <see cref="ModelWindowPointMap.Enabled"/>，
+        /// 凡是要读"窗口 i 是否启用"的地方（主界面建窗、协调器跳过判定、点位配置窗体、
+        /// 设置页预览）都必须走本方法，禁止各处再自己遍历 WindowPointMaps——两套口径必然漂移，
+        /// 现场表现为"界面禁用了但相机照拍"。
+        ///
+        /// 【对齐规则】
+        ///   - 型号表存在且 Enabled 非空：取前 windowCount 个；不足的补 true（新窗口默认启用）；
+        ///   - 型号没配表 / Enabled 为 null/空：返回全 true（等价于"全部启用"）；
+        ///   - windowCount ≤ 0：返回空列表（调用方按"越界=启用"处理，不会崩）。
+        /// 【为什么不要求长度严格相等】窗口数会因【增加窗口】/点位表增删而变；严格相等会让
+        /// "刚禁用的窗口"因为长度差一格而全部失效。前缀保留 + 补 true（超长截断）语义最稳。
+        /// </summary>
+        /// <param name="maps">DisplayConfig.WindowPointMaps（按型号分表）</param>
+        /// <param name="productModel">当前产品型号（大小写不敏感）</param>
+        /// <param name="windowCount">该型号窗口总数（DisplayConfig.ResolveLayout.windowCount）</param>
+        public static List<bool> ResolveWindowEnabled(
+            List<ModelWindowPointMap> maps, string productModel, int windowCount)
+        {
+            var result = new List<bool>();
+            int total = Math.Max(0, windowCount);
+            if (total == 0) return result;
+
+            List<bool> source = null;
+            if (maps != null && !string.IsNullOrWhiteSpace(productModel))
+            {
+                foreach (var m in maps)
+                {
+                    if (m == null) continue;
+                    if (string.Equals(m.ModelName, productModel, StringComparison.OrdinalIgnoreCase))
+                    {
+                        source = m.Enabled;
+                        break;
+                    }
+                }
+            }
+
+            if (source == null || source.Count == 0)
+            {
+                for (int i = 0; i < total; i++) result.Add(true);   // 缺省=全部启用
+                return result;
+            }
+            for (int i = 0; i < total; i++)
+                result.Add(i < source.Count ? source[i] : true);     // 不足补 true、超长截断
+            return result;
+        }
+
+        /// <summary>
         /// 校验"窗口↔点位映射表"所有条目的 CameraId 是否都指向真实存在的相机（V2.13.10 引入）。
         /// 【V2.14.18 空窗口支持】null 条目（空窗口，未配置点位）合法、跳过校验——非自适下
         ///   windowCount &gt; 点位数时默认铺排尾部就是空窗口，映射表允许这些 null 存在。
@@ -946,17 +1014,6 @@ namespace IrisVision.Models
         ///     带着自定义映射导致加载解析混乱，但不参与任何存图/显示/切程序逻辑。
         /// </summary>
         public List<int> WindowStationMap { get; set; } = new List<int>();
-
-        /// <summary>
-        /// 窗口是否启用（V1.12.28 新增，长度=窗口总数，见 WindowCountFor）。
-        /// 第 i+1 号窗口的点位坏了/停用时把对应元素置 false：
-        ///   - 主界面矩阵"完全移除"该格子，剩余窗口重新紧凑排列（窗口编号保留原值）；
-        ///   - PLC 拍照请求写到该点位时，上位机不触发相机、不显示、不存图、不计数，
-        ///     直接把结果写成 3（跳过，等同告诉 PLC"本点位未检测，请走下一工位"）。
-        /// 编辑入口：系统设置 →"窗口/点位配置…"里点格子右上角圆钮或右键格子（V2.18.28）。
-        /// 长度由 ConfigStore.EnsureStationMap 在加载/保存时自动对齐（缺的补 true，多的截断）。
-        /// </summary>
-        public List<bool> WindowEnabled { get; set; } = new List<bool>();
 
         /// <summary>
         /// 【V2.13】窗口↔点位独立映射（按产品型号分表，JSON `windowPointMaps`）。

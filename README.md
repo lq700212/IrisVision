@@ -6,11 +6,11 @@
 它派两台基恩士相机切程序开拍，每张图一个 OK/NG 徽标落进大屏窗口矩阵，
 判定立刻写回 PLC 放行，图片按 SN 全量归档。**
 
-![version](https://img.shields.io/badge/version-V2.18.72-blue)
+![version](https://img.shields.io/badge/version-V3.0.0-blue)
 ![framework](https://img.shields.io/badge/-.NET%20Framework%204.7.2%20WinForms-5C2D91?logo=dotnet)
 ![language](https://img.shields.io/badge/language-C%23%207.3-239120?logo=csharp)
 ![platform](https://img.shields.io/badge/platform-Windows-0078D6?logo=windows)
-![tests](https://img.shields.io/badge/tests-1269%20regression%20%2B%20737%20UI-passing)
+![tests](https://img.shields.io/badge/tests-1277%20regression%20%2B%20782%20UI-passing)
 
 Windows 桌面程序，第三方 DLL 随仓库 `libs/` 与 `ThirdParty/kaleidoscope` 子模块拷贝——
 **离线可编译，不依赖 NuGet**（首次拉代码先执行 `git submodule update --init`）。
@@ -121,7 +121,7 @@ PLC 一发拍照请求，窗口逐格出图、右下角 OK/NG 徽标变色：
 & "D:\Program Files\Microsoft Visual Studio\18\Enterprise\MSBuild\Current\Bin\MSBuild.exe" `
   IrisVision/IrisVision.csproj /p:Configuration=Debug /p:Platform=AnyCPU /t:Build /nologo /v:m /m
 
-# ② 自动化验证（构建 → 1269 条回归用例 → 737 条 UI 探针 → 两轮进程冒烟，一条命令全绿）
+# ② 自动化验证（构建 → 1277 条回归用例 → 782 条 UI 探针 → 两轮进程冒烟，一条命令全绿）
 powershell -ExecutionPolicy Bypass -File ".opencode\skills\irisvision-test\scripts\run-all.ps1"
 
 # ③ 桌面快捷方式（名"光阑视界 IrisVision"，图标取 exe 内嵌）
@@ -182,12 +182,14 @@ IP / 编号 / 目录只在 `CameraConfig.DefaultCameras()` 与 `appconfig.json` 
 | 型号 | 上相机点位 | 下相机点位 | 自适应铺排 |
 | --- | --- | --- | --- |
 | U171-A（默认） | 1~17 | 1~4 | 3×7 = 21 格 |
-| Z121-A / B / C | 1~18 | 1~3 | 3×7 = 21 格 |
+| Z121-A / C | 1~11、13、18（13 点） | 1~3 | 4×4 = 16 格 |
+| Z121-B | 1~7、9~11、13、18（12 点） | 1~3 | 3×5 = 15 格 |
 
 - **切换型号**：主界面标题栏型号下拉直切——写盘 + 窗口矩阵按新型号点位表重排 + 立即下发 PLC
   （40007 序号 + 40008~40012 型号 ASCII）。
 - **窗口↔点位**：默认"前上相机后下相机"铺排；【窗口/点位配置…】里可拖方块换位、双击格子编辑
-  （光环转盘选点位/程序号，手输新点位号=新建）、点右上圆钮禁用/启用；结果按型号保存。
+  （光环转盘选点位/程序号，手输新点位号=新建）、点右上圆钮禁用/启用；点位映射与**禁用状态都按
+  型号各存一份**（`windowPointMaps[].points/enabled`），换型互不影响。
 - **点位→程序号**：按"相机 + 型号"分表（`modelStationPrograms`），触发前命中先切程序、同程序自动跳过。
 - **存图点位 = 相机点位号**（不是窗口序号），上下相机点位号重复靠存图目录 `{相机}` 层隔开。
 
@@ -201,7 +203,7 @@ IP / 编号 / 目录只在 `CameraConfig.DefaultCameras()` 与 `appconfig.json` 
 | `productModel` / `productModels` | `U171-A` / 四型号候选 | 当前型号 + 型号清单 |
 | `cameras[]` | 上 `19.87.6.213` → `D:\IV存图\2`，下 `19.87.6.212` → `D:\IV存图\1` | 每台相机：IP / 端口 / 编号 / FTP 目录 / PLC 通道 / 点位程序表 |
 | `plc{}` | 监听 `0.0.0.0:502`、unitId 1 | 从站监听 + 寄存器地址 + 型号序号映射 |
-| `display{}` | 自适应铺排、OK 绿 / NG 红 | 窗口矩阵行列、颜色与各项显隐 |
+| `display{}` | 自适应铺排、OK 绿 / NG 红；`windowPointMaps[]` 每个型号含 `points` + `enabled` | 窗口矩阵行列、颜色与各项显隐、按型号的窗口↔点位与禁用状态 |
 | `image{}` | `{年月日}/{SN}/{相机}/{OKNG}`、保留 30 天 | 存图根目录、层级、定期清理 |
 | `scanners[]` | `19.87.6.100:9004`、触发指令 `LON` | 多台扫码枪，TCP / 串口两种 |
 | `s7Relay{}` | DB1、布尔 `DBB4200`、条码 `4204`、判定 `4224` | S7-300 / MES 协议中转（见下） |
@@ -236,6 +238,8 @@ IP / 编号 / 目录只在 `CameraConfig.DefaultCameras()` 与 `appconfig.json` 
 - **新件清零** `clearOnNewPiece`（默认开）：新件扫码后在安全窗口把 DB1 写成"本件 SN + Result=0"，
   不置 READY，避免检测期间现场看到上一件旧结论。
 - 配置入口：【设置】→【系统配置】→【S7 中转配置…】；地址全部可配，现场改点表不用改代码。
+  弹窗按"日常要改 / 开通调试"分层：高频项直接显示，机架/槽位/超时/周期/布尔字节偏移与 4 个位号
+  收进【▸ 高级设置】折叠区（默认收起，点一下展开，参数一个不少）。
 
 ### 本地数据报表（report{}）
 
@@ -280,7 +284,8 @@ IP / 编号 / 目录只在 `CameraConfig.DefaultCameras()` 与 `appconfig.json` 
 ```
 
 - 流程：Release 构建 → Obfuscar 混淆 → 补第三方 dll + config → **IL 健康探针** → 启动保活冒烟
-  → 自动打包 `IrisVision\bin\IrisVision_{版本号}_obfuscated.zip`（版本号取最近 git tag）。
+  → 自动打包 `IrisVision\bin\IrisVision_{版本号}_release.zip`（版本号取最近 git tag；
+    混淆名对照表 `Mapping.txt` 只留在 `bin\Obfuscated\` 内部排查用，不进发布包）。
 - **IL 探针不可跳过**：`tools/Check-ObfuscatedIl.ps1` 对全部方法强制 JIT，任何坏方法立即中止发布。
   `obfuscar.xml` 的 `HideStrings` 固定 `false`（曾写坏方法 IL 导致现场事故），升级混淆器并通过
   探针才允许重新开启。
@@ -321,7 +326,7 @@ docs/                          文档中心（见下）
 ## 给接手的开发者
 
 - 文件一律 **UTF-8**；`Config/*.json`、`Logs/`、`bin/`、`obj/`、`MainSetting\LicenseState.ini` 不入库。
-- **改动后必须构建验证**，并跑 `run-all.ps1`（构建 → 1269 条回归 → 737 条 UI 探针 → 两轮冒烟）；
+- **改动后必须构建验证**，并跑 `run-all.ps1`（构建 → 1269 条回归 → 771 条 UI 探针 → 两轮冒烟）；
   任一失败先分清"产品 bug"还是"约定变更"，再改。
 - 通讯 / 握手 / 映射类改动必须同步 `docs/IrisVision.md` 对应章节与 `CHANGELOG.md`；
   新界面文本走 `I18n.T("中文","English")` 双语、构造末尾接 `AppTheme` 深浅主题。

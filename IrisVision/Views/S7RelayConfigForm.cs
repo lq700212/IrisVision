@@ -1,4 +1,5 @@
 using System;
+using System.Drawing;
 using System.Windows.Forms;
 using IrisVision.Models;
 using IrisVision.Utils;
@@ -11,7 +12,21 @@ namespace IrisVision.Views
     /// 【为什么用弹窗而不塞进设置页主界面】
     ///   设置页已经有 PLC 区/显示区/存图区/相机表/扫码枪表，纵向空间排满；
     ///   而 S7 中转要配 6 个字节偏移 + 连接参数 + 两个周期共十几个字段，塞进主界面会挤爆。
-    ///   独立弹窗把它们按"连接参数 / 时间参数 / DB1 偏移"三组摆清楚，一屏看完。
+    ///
+    /// 【V3.0.0 简化：基础区一屏看完，低频项收进【高级设置】折叠区】
+    ///   用户反馈"这个弹窗太杂"。信息分层原则：现场日常只改 IP / DB / 两个偏移 / 结果发送；
+    ///   机架/槽位/超时/两个周期/布尔位号/条码长度这些**基本固定**的值收进折叠区。
+    ///   <para><b>零契约改动</b>：21 个配置字段仍在、控件 Name 全部保留、区间/校验/写回口径
+    ///   一字未动——只是把其中 14 项的 <c>Visible</c> 默认置 false、窗体高度随之收起。
+    ///   折叠只影响"看不看得见"，绝不影响 <see cref="OnOk"/> 收集值（隐藏控件照样读 Value），
+    ///   也不会丢配置（<see cref="LoadFromConfig"/> 照常填全部控件）。</para>
+    ///   <para><b>折叠怎么实现</b>：设计器以"展开态"为唯一布局事实来源（VS 设计器能看全量控件），
+    ///   构造末尾 <see cref="SetAdvancedExpanded"/>(false) 收起：隐藏高级控件 → 提示行与按钮行
+    ///   上移 → 客户区高度减掉同一段 → 重新居中。两态坐标在构造末尾（<c>UiLayout.FitDialog</c>
+    ///   缩放完成后）各记一份，因此 0.8~1.25 任何缩放档都能精确落位。</para>
+    ///   <para><b>为什么不用 Panel 容器包高级区</b>：本窗是 AutoScaleMode.Font 的绝对定位窗，
+    ///   再套一层 Panel 会让"设计器坐标 → 运行时坐标"多一层换算，且 <c>Control.Scale</c>
+    ///   对嵌套容器的缩放口径容易和顶层不一致；直接用控件数组翻 Visible 最稳，也最少改动布局。</para>
     ///
     /// 【编辑模式（编辑副本，确定才写回——与 ModelIndexEditForm/WindowPointForm 同一套纪律）】
     ///   构造时把目标 S7RelayConfig 的字段**逐项拷贝**到 _edits 副本并填进控件；
@@ -36,6 +51,24 @@ namespace IrisVision.Views
 
         /// <summary>编辑副本（构造时从目标拷贝，控件只绑副本；取消不影响原配置）。</summary>
         private readonly S7RelayConfig _edits;
+
+        // ── V3.0.0 高级设置折叠（低频配置项默认收起，一屏只留日常要改的字段）──────────
+        /// <summary>高级区控件清单（收/展时统一翻 Visible；构造末尾 InitAdvancedSection 填）。</summary>
+        private Control[] _advancedControls;
+
+        /// <summary>当前是否展开（设计器是展开态；构造末尾收成 false）。</summary>
+        private bool _advancedExpanded = true;
+
+        /// <summary>
+        /// 两态坐标基准是否已记录（构造末尾、FitDialog 缩放完成后才置 true）。
+        /// 为 false 时 SetAdvancedExpanded 只记状态不重排——那时窗体还没缩放，重排必错。
+        /// </summary>
+        private bool _advancedReady;
+
+        // 展开态实测坐标（缩放后；构造末尾记录，两态切换都以此为准，不写死设计常量）
+        private int _expandedHintTop, _expandedOkTop, _expandedCancelTop, _expandedClientH;
+        // 收起态计算坐标（= 提示行紧跟折叠条 + 按钮同量上移 + 客户区减同一段高度）
+        private int _collapsedHintTop, _collapsedOkTop, _collapsedCancelTop, _collapsedClientH;
 
         /// <summary>
         /// 创建 S7 中转配置对话框。
@@ -78,6 +111,9 @@ namespace IrisVision.Views
 
             btnOk.Click += (s, e) => OnOk();
             btnCancel.Click += (s, e) => OnCancel();
+            // V3.0.0：折叠条是 Label 不是 Button——零边框、贴合"标题行"观感（视觉见设计器注释）。
+            // 点击切换展开/收起；键盘用户走 Tab 到不了它，故另在提示行 ToolTip 里说明可点。
+            lblAdvancedToggle.Click += (s, e) => SetAdvancedExpanded(!_advancedExpanded);
             LoadFromConfig();
             ApplyLanguage(); // V2.15.0 国际化：按当前语言初始化文本
             ApplyTheme();    // V2.16.2 深色模式：打开瞬间按当前主题上色
@@ -91,6 +127,114 @@ namespace IrisVision.Views
             // 置灰可防现场以为"分点位模式也受这个值控制"而白调。
             cmbResultMode.SelectedIndexChanged += (s, e) => UpdateAggregateIdleEnabled();
             UpdateAggregateIdleEnabled();
+
+            // V3.0.0：高级设置默认收起（必须在 FitDialog 之后——两态坐标要按缩放后的实际值记，
+            // 这里记完立刻收起，所以默认打开的窗体只有基础区那一屏高）。
+            InitAdvancedSection();
+            RememberExpandedBaseline();
+            SetAdvancedExpanded(false);
+        }
+
+        /// <summary>
+        /// V3.0.0：把"高级设置"涉及的全部控件登记成一组（收/展时统一翻 Visible）。
+        /// <para><b>清单必须永远是"低频项"</b>：机架/槽位/超时/两个周期/布尔字节偏移/4 个位号;
+        /// 条码最大长度在基础区（跟着条码偏移一起看），不要收进来。</para>
+        /// <para>新增字段时先判断它属于哪一区：日常要改的进基础区，现场基本固定的才进本清单。</para>
+        /// </summary>
+        private void InitAdvancedSection()
+        {
+            _advancedControls = new Control[]
+            {
+                lblRack, nudRack,
+                lblSlot, nudSlot,
+                lblTimeout, nudTimeout,
+                lblWriteInterval, nudWriteInterval,
+                lblHeartbeat, nudHeartbeat,
+                lblBoolByteOffset, nudBoolByteOffset,
+                lblHbBit, nudHbBit,
+                lblMesHbBit, nudMesHbBit,
+                lblReadyBit, nudReadyBit,
+                lblCompleteBit, nudCompleteBit,
+            };
+        }
+
+        /// <summary>
+        /// V3.0.0：记录"展开态"的实际坐标，并算出"收起态"。
+        /// <para><b>为什么必须现在记、不能写死设计常量</b>：调用点是 <c>UiLayout.FitDialog</c> 之后，
+        /// 窗体与全部控件已被 <c>Control.Scale</c> 按 0.8~1.25 缩放过；设计器的 424/454/516
+        /// 只有 1.0 倍时才对得上，写死会在小屏/大屏上错位。</para>
+        /// <para><b>收起态怎么算</b>：提示行紧跟折叠条下方（间距固定 10px，不随缩放——
+        /// 它只是视觉留白），按钮行与提示行同量上移（保持原有间距），客户区高度减掉同一段，
+        /// 于是"底部留白"两态完全一致。</para>
+        /// </summary>
+        private void RememberExpandedBaseline()
+        {
+            _expandedHintTop = lblHint.Top;
+            _expandedOkTop = btnOk.Top;
+            _expandedCancelTop = btnCancel.Top;
+            _expandedClientH = ClientSize.Height;
+
+            int hintTop = lblAdvancedToggle.Bottom + 10;
+            int delta = _expandedHintTop - hintTop;
+            if (delta <= 0 || delta > _expandedClientH / 2)
+            {
+                // 布局异常（折叠条把提示行压住/增量离谱）→ 不折叠，宁可"杂"也不能把界面切坏。
+                _advancedReady = false;
+                return;
+            }
+
+            _collapsedHintTop = hintTop;
+            _collapsedOkTop = _expandedOkTop - delta;
+            _collapsedCancelTop = _expandedCancelTop - delta;
+            _collapsedClientH = _expandedClientH - delta;
+            _advancedReady = true;
+        }
+
+        /// <summary>
+        /// V3.0.0：展开/收起【高级设置】。两态坐标来自 <see cref="RememberExpandedBaseline"/>，
+        /// 只改可见性/坐标/客户区高度，**不改任何配置值，也不影响 OnOk 收集**（隐藏控件照样读 Value）。
+        /// <para>切换后若窗体已显示则重新居中：本窗是无边框模态窗、高度变了但系统不会自动重排位置，
+        /// 不居中会"往上长/往下缩"看起来像跳动。</para>
+        /// </summary>
+        /// <param name="expanded">true=展开（显示全部 21 项）；false=收起（只留基础区）。</param>
+        private void SetAdvancedExpanded(bool expanded)
+        {
+            _advancedExpanded = expanded;
+            if (!_advancedReady) return;   // 构造期还没缩放完：只记状态，不重排
+
+            if (_advancedControls != null)
+            {
+                foreach (var c in _advancedControls)
+                {
+                    if (c != null && !c.IsDisposed) c.Visible = expanded;
+                }
+            }
+
+            lblHint.Top = expanded ? _expandedHintTop : _collapsedHintTop;
+            btnOk.Top = expanded ? _expandedOkTop : _collapsedOkTop;
+            btnCancel.Top = expanded ? _expandedCancelTop : _collapsedCancelTop;
+
+            int targetH = expanded ? _expandedClientH : _collapsedClientH;
+            if (ClientSize.Height != targetH)
+            {
+                // 高度变了 MakeDialogRound 订阅的 Resize 会自动重建圆角 Region（不用手动补）。
+                ClientSize = new Size(ClientSize.Width, targetH);
+            }
+
+            UpdateAdvancedToggleText();
+
+            if (IsHandleCreated && Visible)
+            {
+                UiLayout.CenterInWorkingArea(this, UiLayout.WorkingArea(this));
+            }
+        }
+
+        /// <summary>V3.0.0：折叠条文案（▸=收起可展开、▾=展开可收起）随语言与状态刷新。</summary>
+        private void UpdateAdvancedToggleText()
+        {
+            string title = I18n.T("高级设置（机架/槽位 · 超时与周期 · 布尔位号）",
+                "Advanced (rack/slot, timeouts, bool bits)");
+            lblAdvancedToggle.Text = (_advancedExpanded ? "▾ " : "▸ ") + title;
         }
 
         /// <summary>
@@ -328,8 +472,12 @@ namespace IrisVision.Views
             lblWriteInterval.Text = I18n.T("写入周期(ms):", "Write (ms):");
             lblHeartbeat.Text = I18n.T("心跳周期(ms):", "Heartbeat (ms):");
             lblBarcodeLen.Text = I18n.T("条码最大长度:", "Max barcode:");
-            lblOffsetsTitle.Text = I18n.T("DB1 地址（已实测：D4200 = DBB4200，不是字索引 8400）",
-                "DB1 addresses (measured: D4200 = DBB4200, not word index 8400)");
+            // V3.0.0：原 lblOffsetsTitle（"DB1 地址（已实测：D4200 = DBB4200…）"长句）已改为
+            // 三个短小组标题（连接/数据地址/判定），技术解读全部收进各自 ToolTip——
+            // 界面只留"这是什么"，不摆"当年为什么这么定"。
+            lblGroupConn.Text = I18n.T("连接", "Connection");
+            lblGroupData.Text = I18n.T("数据地址", "Data addresses");
+            lblGroupResult.Text = I18n.T("判定", "Result");
             lblBoolByteOffset.Text = I18n.T("布尔字节偏移:", "Bool byte off:");
             lblHbBit.Text = I18n.T("PLC心跳位:", "PLC hb bit:");
             lblMesHbBit.Text = I18n.T("MES心跳位:", "MES hb bit:");
@@ -350,13 +498,11 @@ namespace IrisVision.Views
                 I18n.T("分点位（每点位一条）", "Per station")
             });
             cmbResultMode.SelectedIndex = modeIdx >= 0 && modeIdx < cmbResultMode.Items.Count ? modeIdx : 0;
+            // V3.0.0：说明墙压成一行（完整口径在 ToolTip 里）。一行只回答"写什么格式"。
             lblHint.Text = I18n.T(
-                "数据口径（V2.18.9 定稿）：Barcord = String[18]（S7 String，2 字节头 maxLen/actLen + 18 字符，共 20 字节 DBB4204~4223，不足补 0）；" +
-                "Result = REAL 4 字节大端 @DBB4224~4227（OK=1.0 / NG=2.0 / 未出=0.0）。\r\n" +
-                "布尔 4 个共享 DBB4200 的 D4200.0~.3，上位机按位写（DB1.DBX4200.n）——只改自己那一位，不会覆盖 MES 的 MES_heartbeat/COMPLETE。",
-                "Data (V2.18.9): Barcord = String[18] (S7 String, 2-byte header maxLen/actLen + 18 chars, 20 bytes at DBB4204~4223, zero-padded); " +
-                "Result = REAL 4-byte big-endian at DBB4224~4227 (OK=1.0 / NG=2.0 / none=0.0).\r\n" +
-                "The four booleans share DBB4200 (D4200.0~.3) and are written bit-wise (DB1.DBX4200.n), so the MES heartbeat/COMPLETE bits are never overwritten.");
+                "Barcord = String[18] · Result = REAL 4B 大端 · 布尔按位写（不覆盖 MES 位）",
+                "Barcord = String[18] · Result = REAL 4B big-endian · booleans written bit-wise");
+            UpdateAdvancedToggleText();
             btnOk.Text = I18n.T("确  定", "OK");
             btnCancel.Text = I18n.T("取  消", "Cancel");
         }

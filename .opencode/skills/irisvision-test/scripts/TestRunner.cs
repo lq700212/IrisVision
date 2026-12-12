@@ -1606,7 +1606,7 @@ internal static class TestRunner
         // 构造窗体只为拿到实例方法 ResolveProgramNo（不 Show，无窗口副作用）
         var form = new WindowPointForm(
             new List<int>(), 1, 1, new List<CameraConfig> { cam },
-            new List<bool>(), new List<string> { "U171-A", "Z121-A" }, false, "U171-A",
+            new List<string> { "U171-A", "Z121-A" }, false, "U171-A",
             new List<ModelWindowPointMap>());
         try
         {
@@ -2558,9 +2558,11 @@ internal static class TestRunner
         Eq("下请求3/结果6", "3/6", defs[1].PlcRequestAddress + "/" + defs[1].PlcResultAddress);
         Eq("上U171-A 17条", 17, defs[0].ProgramsFor("U171-A").Count);
         Eq("下U171-A 4条", 4, defs[1].ProgramsFor("U171-A").Count);
-        Eq("上Z121-A 18条", 18, defs[0].ProgramsFor("Z121-A").Count);
-        Eq("上Z121-B 18条", 18, defs[0].ProgramsFor("Z121-B").Count);
-        Eq("上Z121-C 18条", 18, defs[0].ProgramsFor("Z121-C").Count);
+        // V3.0.0 客户 2026-12-12 定稿：Z121 无程序点位已从预置表移除
+        // （Z121-A/C 去掉 12/14/15/16/17 → 13 条；Z121-B 再去掉 8 → 12 条）。
+        Eq("上Z121-A 13条", 13, defs[0].ProgramsFor("Z121-A").Count);
+        Eq("上Z121-B 12条", 12, defs[0].ProgramsFor("Z121-B").Count);
+        Eq("上Z121-C 13条", 13, defs[0].ProgramsFor("Z121-C").Count);
         Eq("下Z121-A/B/C 各3条",
             3, defs[1].ProgramsFor("Z121-A").Count
             + (defs[1].ProgramsFor("Z121-B").Count == 3 ? 0 : 100)
@@ -2644,8 +2646,8 @@ internal static class TestRunner
                 || (!string.Equals(x.ModelName, "Z121", StringComparison.OrdinalIgnoreCase)
                     && !string.Equals(x.ModelName, "U171", StringComparison.OrdinalIgnoreCase))));
         Check("迁移补上 U171-A/Z121-A/B/C 相机表",
-            legacyUp.ProgramsFor("U171-A").Count == 17 && legacyUp.ProgramsFor("Z121-A").Count == 18
-            && legacyUp.ProgramsFor("Z121-B").Count == 18 && legacyUp.ProgramsFor("Z121-C").Count == 18
+            legacyUp.ProgramsFor("U171-A").Count == 17 && legacyUp.ProgramsFor("Z121-A").Count == 13
+            && legacyUp.ProgramsFor("Z121-B").Count == 12 && legacyUp.ProgramsFor("Z121-C").Count == 13
             && legacyLow.ProgramsFor("U171-A").Count == 4 && legacyLow.ProgramsFor("Z121-A").Count == 3);
         Eq("迁移按最新定稿修正 U171-A 点位5→P004", 4,
             legacyUp.ProgramsFor("U171-A").Find(x => x.StationNo == 5).ProgramNo);
@@ -2661,9 +2663,10 @@ internal static class TestRunner
             legacy.Plc.ModelIndexes.Any(x => x.ModelName == "daf" && x.ModelIndex == 3));
         var legacyMapA = legacy.Display.WindowPointMaps.Find(x => x.ModelName == "Z121-A");
         var legacyMapB = legacy.Display.WindowPointMaps.Find(x => x.ModelName == "Z121-B");
-        Check("迁移保留 Z121 额外窗口与手工布局",
-            legacyMapA != null && legacyMapA.ExtraWindows == 2 && legacyMapA.Points.Count == 23
-            && legacyMapA.Points[0] != null && legacyMapA.Points[0].StationNo == 2);
+        Check("迁移保留 Z121 额外窗口（旧 23 条映射按新点位表重置）",
+            legacyMapA != null && legacyMapA.ExtraWindows == 2 && legacyMapA.Points.Count == 18
+            && legacyMapB != null && legacyMapB.ExtraWindows == 2 && legacyMapB.Points.Count == 17
+            && legacyMapA.Points[0] != null && legacyMapA.Points[0].StationNo == 1);
         Check("迁移深拷贝（A/B 不共享 Points 条目）",
             legacyMapA != null && legacyMapB != null
             && !ReferenceEquals(legacyMapA.Points[0], legacyMapB.Points[0]));
@@ -2976,16 +2979,65 @@ internal static class TestRunner
         Eq("候选为 null 不炸", null,
             WindowPointForm.ValidateNewModelName("NEW", null, 10));
 
-        // —— EnsureStationMap 对齐：缺补 true，多截断 ——
+        // —— EnsureStationMap 对齐：WindowStationMap 缺补、多截断（V3.0.0 起仅留档） ——
         var s1 = new AppConfig { Cameras = CameraConfig.DefaultCameras(), ProductModel = "U171-A" };
-        s1.Display.WindowEnabled.Clear();
+        s1.Display.WindowStationMap.Clear();
         InvokePrivateStatic(tStore, "EnsureStationMap", s1);
-        Check("enabled补到21全true", s1.Display.WindowEnabled.Count == 21 && s1.Display.WindowEnabled.All(x => x));
         Check("map补到21", s1.Display.WindowStationMap.Count == 21);
-        s1.Display.WindowEnabled.Add(false);
-        s1.Display.WindowEnabled.Add(false);
+        s1.Display.WindowStationMap.Add(99);
+        s1.Display.WindowStationMap.Add(99);
         InvokePrivateStatic(tStore, "EnsureStationMap", s1);
-        Check("超长截断回21", s1.Display.WindowEnabled.Count == 21);
+        Check("map超长截断回21", s1.Display.WindowStationMap.Count == 21);
+
+        // —— V3.0.0 窗口启用按型号存储：统一解析入口 ResolveWindowEnabled（纯函数） ——
+        var enMaps = new List<ModelWindowPointMap>
+        {
+            new ModelWindowPointMap
+            {
+                ModelName = "Z121-A", Points = new List<WindowPointItem>(),
+                Enabled = new List<bool> { true, false, true }
+            },
+        };
+        var re1 = DisplayConfig.ResolveWindowEnabled(enMaps, "z121-a", 5);
+        Check("ResolveEnabled 型号命中（忽略大小写）+不足补true",
+            re1.Count == 5 && re1[0] && !re1[1] && re1[2] && re1[3] && re1[4]);
+        var re2 = DisplayConfig.ResolveWindowEnabled(enMaps, "U171-A", 4);
+        Check("ResolveEnabled 无表→全true", re2.Count == 4 && re2.All(x => x));
+        var re3 = DisplayConfig.ResolveWindowEnabled(null, "Z121-A", 2);
+        Check("ResolveEnabled null表→全true", re3.Count == 2 && re3.All(x => x));
+        Check("ResolveEnabled 0窗→空表", DisplayConfig.ResolveWindowEnabled(enMaps, "Z121-A", 0).Count == 0);
+        var re4 = DisplayConfig.ResolveWindowEnabled(
+            new List<ModelWindowPointMap>
+            {
+                new ModelWindowPointMap { ModelName = "X", Enabled = new List<bool> { false, false, false, false } }
+            }, "X", 2);
+        Check("ResolveEnabled 超长截断", re4.Count == 2 && !re4[0] && !re4[1]);
+
+        // —— V3.0.0 EnsureWindowPointMaps：型号 Enabled 对齐到该型号窗口总数 ——
+        var s2 = new AppConfig { Cameras = CameraConfig.DefaultCameras(), ProductModel = "U171-A" };
+        s2.Display.WindowPointMaps.Clear();
+        s2.Display.WindowPointMaps.Add(new ModelWindowPointMap
+        {
+            ModelName = "U171-A",
+            Points = new List<WindowPointItem>(),
+            Enabled = new List<bool> { true, false },
+        });
+        InvokePrivateStatic(tStore, "EnsureWindowPointMaps", s2);
+        var s2U = s2.Display.WindowPointMaps.Find(x => x.ModelName == "U171-A");
+        Check("型号Enabled不足21补true（保留原禁用位）",
+            s2U != null && s2U.Enabled != null && s2U.Enabled.Count == 21
+            && s2U.Enabled[0] && !s2U.Enabled[1] && s2U.Enabled[20]);
+        for (int i = 0; i < 40; i++) s2U.Enabled.Add(true);
+        InvokePrivateStatic(tStore, "EnsureWindowPointMaps", s2);
+        Check("型号Enabled超长截断回21", s2U.Enabled.Count == 21);
+        var s2B = new AppConfig { Cameras = CameraConfig.DefaultCameras(), ProductModel = "U171-A" };
+        s2B.Display.WindowPointMaps.Clear();
+        s2B.Display.WindowPointMaps.Add(new ModelWindowPointMap
+        { ModelName = "U171-A", Points = new List<WindowPointItem>() });
+        InvokePrivateStatic(tStore, "EnsureWindowPointMaps", s2B);
+        var s2BU = s2B.Display.WindowPointMaps.Find(x => x.ModelName == "U171-A");
+        Check("型号Enabled为空→不凭空写数组",
+            s2BU != null && (s2BU.Enabled == null || s2BU.Enabled.Count == 0));
 
         // —— NormalizeSubDirs 脏路径归一 ——
         Func<List<string>, List<string>> normSubs = subs =>
@@ -3106,7 +3158,12 @@ internal static class TestRunner
         Check("json含modelIndexes", j.Contains("\"modelIndexes\""));
         Check("json含windowPointMaps", j.Contains("\"windowPointMaps\""));
         Check("json含autoFit", j.Contains("\"autoFit\""));
-        Check("json含windowEnabled", j.Contains("\"windowEnabled\""));
+        // V3.0.0：全局 windowEnabled 已删除，启用状态改为型号表内的 enabled
+        camelCfg.Display.WindowPointMaps.Add(new ModelWindowPointMap
+        { ModelName = "X", Enabled = new List<bool> { true } });
+        j = JsonConvert.SerializeObject(camelCfg, settings);
+        Check("json含enabled（按型号）", j.Contains("\"enabled\""));
+        Check("json不含已删除的全局windowEnabled", !j.Contains("\"windowEnabled\""));
         Check("json含productModels", j.Contains("\"productModels\""));
     }
 

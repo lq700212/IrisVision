@@ -48,7 +48,8 @@ namespace IrisVision.Services
     /// 【点位与窗口】PLC 请求里带点位编号，该点位是【相机局部点位号】
     ///   （相机各自从 1 起、会重复），上位机按"该相机 ID + 这台相机的点位表"定位窗口
     ///   （见 TryResolveActiveWindow，窗口=相机点位表条目，前上相机后下相机分组）；
-    ///   该窗口被禁用（WindowEnabled=false）时视为"该点位跳过"，直接写结果 3。
+    ///   该窗口被禁用（当前型号 ModelWindowPointMap.Enabled=false，V3.0.0 前为全局
+    ///   WindowEnabled）时视为"该点位跳过"，直接写结果 3。
     ///   存图点位 = 相机点位号（文件名 {点位}），按相机的 {相机} 目录层隔离（见 ImageStore）。
     ///
     /// 【线程】请求轮询在后台线程（PositionTimer），相机触发/取图/归档在 Task 后台线程。
@@ -64,7 +65,10 @@ namespace IrisVision.Services
         private readonly List<KeyenceIV4Camera> _cameras;   // 每台相机一个服务实例
         private readonly List<CameraConfig> _cameraCfgs;    // 对应的相机配置（程序映射/FTP目录等）
         private readonly ImageStore _imageStore;
-        private readonly List<bool> _windowEnabled;         // 窗口→是否启用（V1.12.28）
+        private readonly List<bool> _windowEnabled;         // 窗口→是否启用（V1.12.28；
+                                                            //  V3.0.0 起由 MainForm 传入"当前型号"的
+                                                            //  DisplayConfig.ResolveWindowEnabled 结果，
+                                                            //  不再直接引用全局 display.windowEnabled）
         private readonly string _productModel;              // 固定产品型号（V2.7，每次扫码写入 PLC）
         /// <summary>S7-300 / MES 中转服务（V2.18.0）：本件 SN 与判定写进 S7-300 的 DB1，MES 只读 DB1。
         /// 归 MainForm 所有（BuildServices 创建/释放），协调器只调用不 Dispose。可为 null（未启用/未传时
@@ -1014,7 +1018,7 @@ namespace IrisVision.Services
             // 存图点位号（V2.12.1 定稿）：统一用【相机点位号】stationNo 进文件名 {点位}——
             // 点位由相机点位表唯一决定，上下相机点位号各自从 1 起会重复（如上相机 1~20、下相机 1~4），
             // 同名文件靠 ImageStore 的目录 {相机} 层按相机隔开（见 ImageStore 类注释），不再用全局窗口编号。
-            // windowIndex 仅用于"显示窗口定位 / WindowEnabled/是否跳过"判定。
+            // windowIndex 仅用于"显示窗口定位 / 窗口是否启用（跳过）"判定。
             int storeStation = stationNo;
             // 【V2.18.2 本地报表】本拍程序号与耗时提到方法级：finally 记点位明细要用。
             // programNo：-1=未切换（OF/PW 失败或映射未命中），报表里能看出"这拍没切成功"。
@@ -1548,7 +1552,7 @@ namespace IrisVision.Services
         ///   即"空窗口不归任何相机所属点位的显示位"，其点位是用户后续手动分配过去的。
         /// 找不到窗口：
         ///   - 该点位不归本相机拍（另一台相机的点位）→ 返回 false，调用方按"跳过"处理（写结果 3）；
-        /// 该窗口被禁用（WindowEnabled=false）→ 返回 false（同样是跳过，不拍照不计数）。
+        /// 该窗口被禁用（当前型号 ModelWindowPointMap.Enabled=false）→ 返回 false（同样是跳过，不拍照不计数）。
         /// </summary>
         private bool TryResolveActiveWindow(int cameraId, int stationNo, out int windowIndex)
         {
@@ -1586,7 +1590,9 @@ namespace IrisVision.Services
             return IsWindowEnabled(windowIndex);
         }
 
-        /// <summary>某号窗口是否启用（V1.12.28）：配置缺省/越界一律视为启用（新窗口默认开）。</summary>
+        /// <summary>某号窗口是否启用（V1.12.28）：配置缺省/越界一律视为启用（新窗口默认开）。
+        /// 【V3.0.0】_windowEnabled 由 MainForm 按当前型号解析
+        /// （DisplayConfig.ResolveWindowEnabled），每型号各一份，切型号重建协调器即换表。</summary>
         private bool IsWindowEnabled(int w)
         {
             if (_windowEnabled == null) return true;

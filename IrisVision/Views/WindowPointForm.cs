@@ -121,8 +121,9 @@ namespace IrisVision.Views
     ///   未禁用时圆钮是红圈禁止符（点它=禁用），已禁用时是绿圈对勾（点它=启用），一眼可分：
     ///   禁用的格子显示灰底"已禁用"；生效后主界面该窗口不显示（矩阵紧凑重排）、PLC 拍照请求写到
     ///   该点位时上位机不触发相机、不显示、不存图、不计数，直接把结果写成 3（跳过）让 PLC 走下一工位。
-    /// 所有改动先落在内存编辑副本上，点"确定"才写回 DisplayConfig.WindowEnabled、
-    ///   WindowPointMaps 与各相机 ModelStationPrograms（同一实例引用，保证设置窗体保存时拿到最新值）；
+    /// 所有改动先落在内存编辑副本上，点"确定"才写回 **各型号的窗口启用状态**
+    ///   （ModelWindowPointMap.Enabled，V3.0.0 起按型号存）、WindowPointMaps 与各相机
+    ///   ModelStationPrograms（同一实例引用，保证设置窗体保存时拿到最新值）；
     ///   WindowStationMap 已退役不再写回（见 DisplayConfig.WindowStationMap 注释）。
     ///   【格子高亮配色（V2.14.21，V2.18.21 扩展拖拽目标蓝）】四种状态四种颜色、互不混淆：
     ///   普通选中=浅黄（_selectedIdx，单击选中的提示高亮，V2.18.28 起不再承担"禁用按钮定位"）；拖拽目标=浅蓝（_dropTarget，
@@ -271,11 +272,30 @@ namespace IrisVision.Views
         /// 取值，确保英文模式下"No switch"既能显示、字符串比对也匹配。</summary>
         private static string NoSwitch => I18n.T("不切换", "No switch");
 
-        /// <summary>编辑副本（V1.12.28 窗口禁用）：与 _map 同下标表示"该窗口是否启用"，确定时整体写回。</summary>
-        private readonly List<bool> _enabled;
+        /// <summary>
+        /// 【V3.0.0 改为按型号】各产品型号的"窗口是否启用"编辑副本：key=型号，
+        /// value=该型号下"第 i+1 号窗口是否启用"（长度=该型号窗口总数）。
+        /// <para>为什么按型号存：窗口编号绑定该型号的相机点位表条目顺序，不同型号点位表不同
+        /// （U171-A 21 条、Z121-A/C 16 条、Z121-B 15 条），一套全局禁用状态切型号必错位。
+        /// 详见 AppConfig.ModelWindowPointMap.Enabled 注释。</para>
+        /// <para>初始值来源（<see cref="SeedEnabledFor"/>）：型号表已有 Enabled 用它，否则全部启用。</para>
+        /// </summary>
+        private readonly Dictionary<string, List<bool>> _enabledEdits
+            = new Dictionary<string, List<bool>>(StringComparer.OrdinalIgnoreCase);
 
-        /// <summary>确定时写回的启用列表目标（DisplayConfig.WindowEnabled 的引用）</summary>
-        private readonly List<bool> _enabledTarget;
+        /// <summary>
+        /// 当前矩阵型号的启用编辑副本（= _enabledEdits[_matrixModel] 的引用，切型号时换指向）。
+        /// 与 _map 同下标表示"该窗口是否启用"；点【确定】由 OnOk 写回型号表。
+        /// </summary>
+        private List<bool> _enabled;
+
+        /// <summary>
+        /// 本次真正点过"禁用/启用"圆钮的型号集合（V3.0.0，大小写不敏感）。
+        /// <para>与 _extraTouched 同一口径：只切到某型号看一眼、什么都没按，
+        /// 点【确定】时**不得**往配置里写 enabled 数组（否则浏览即改配置）。</para>
+        /// </summary>
+        private readonly HashSet<string> _enabledTouched
+            = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         /// <summary>相机配置列表（V1.12.25，主配置引用，确定时把各自映射写回）</summary>
         private readonly List<CameraConfig> _cameras;
@@ -375,13 +395,14 @@ namespace IrisVision.Views
         private readonly Action<string> _onModelChanged;
 
 public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfig> cameras,
-            List<bool> enabledTarget, List<string> productModels, bool autoFit, string productModel,
+            List<string> productModels, bool autoFit, string productModel,
             List<ModelWindowPointMap> windowPointMaps, Action<string> onModelChanged = null,
             int modelNameRegisters = 5)
         {
             // 注意：targetMap（WindowStationMap）参数仍接收但 V2.12.1 起不再写回（点位由相机点位表
-            // 决定），保留参数仅为兼容调用方签名；本窗体实际落盘的只有 WindowEnabled + 相机点位表
-            // + V2.13 的窗口↔点位独立映射（windowPointMaps，见 _windowPointMapsTarget）。
+            // 决定），保留参数仅为兼容调用方签名；本窗体实际落盘的只有 **按型号的窗口启用状态**
+            // （ModelWindowPointMap.Enabled，V3.0.0）+ 相机点位表 + V2.13 的窗口↔点位独立映射
+            // （windowPointMaps，见 _windowPointMapsTarget）。
             _cameras = cameras ?? new List<CameraConfig>();
             _productModels = productModels ?? new List<string>();
             _autoFit = autoFit;
@@ -418,11 +439,9 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
             while (_map.Count < total) _map.Add(_map.Count + 1);
             if (_map.Count > total) _map.RemoveRange(total, _map.Count - total);
 
-            // 复制一份"窗口是否启用"编辑副本（V1.12.28）：确定时写回 enabledTarget
-            _enabledTarget = enabledTarget ?? new List<bool>();
-            _enabled = new List<bool>(_enabledTarget);
-            while (_enabled.Count < total) _enabled.Add(true);
-            if (_enabled.Count > total) _enabled.RemoveRange(total, _enabled.Count - total);
+            // 复制一份"窗口是否启用"编辑副本（V1.12.28；V3.0.0 改为按型号存）。
+            _enabledEdits[_matrixModel] = SeedEnabledFor(_matrixModel, total);
+            _enabled = _enabledEdits[_matrixModel];
 
             // V2.13：为当前铺排型号 seed 窗口↔点位编辑副本（默认=前上相机后下相机铺排）。
             // 若目标配置里已有该型号的已编辑映射（长度=该型号窗口总数），载入继续编辑——
@@ -430,7 +449,7 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
             // 【V2.14.x 修复"取消也生效"】目标配置（WindowPointMaps）里的 Points 是持久化引用，
             // 必须深拷贝一份当编辑副本。若直接引用它，SwapCells/ResetAll
             // 的改动会立刻污染配置——用户点【取消】点位改动照样生效、后续设置页保存照落盘
-            // （WindowEnabled/_programEdits 本来就是副本，唯独这里漏了拷贝）。
+            // （_enabledEdits/_programEdits 本来就是副本，唯独这里漏了拷贝）。
             var defMap = DisplayConfig.DefaultWindowPointMap(_cameras, _matrixModel, _windowCount);
             var seed = _windowPointMapsTarget.FirstOrDefault(x => x != null
                 && string.Equals(x.ModelName, _matrixModel, StringComparison.OrdinalIgnoreCase));
@@ -604,6 +623,16 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
                     _windowPointEdits[_matrixModel] = defMap;
             }
 
+            // V3.0.0：切型号时启用列表也要跟着换——已编辑过的型号沿用编辑副本，
+            // 首次切到的型号按"型号表 Enabled 非空 → 用它；否则全 true"取初值（无全局兜底）。
+            // 必须在 ResizeMapsToWindowCount 之前换指向，否则会去调整上一个型号的列表。
+            if (!_enabledEdits.TryGetValue(_matrixModel, out var enabledList) || enabledList == null)
+            {
+                enabledList = SeedEnabledFor(_matrixModel, _windowCount);
+                _enabledEdits[_matrixModel] = enabledList;
+            }
+            _enabled = enabledList;
+
             // 历史字段/启用列表/编辑映射统一对齐到新窗口总数（新增的尾部格子=空窗口 null）。
             ResizeMapsToWindowCount();
 
@@ -613,10 +642,34 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
         }
 
         /// <summary>
+        /// 【V3.0.0】取某型号"窗口是否启用"的初始编辑副本（长度=该型号窗口总数）。
+        /// <para><b>取值</b>：型号表 Enabled 非空 → 用它；否则全部启用（不凭空写数组）。</para>
+        /// <para><b>对齐规则</b>：一律按 total 截断/补 true，保证界面取出 `_enabled[i]` 永不越界。</para>
+        /// </summary>
+        private List<bool> SeedEnabledFor(string model, int total)
+        {
+            List<bool> src = null;
+            if (_windowPointMapsTarget != null && !string.IsNullOrWhiteSpace(model))
+            {
+                var table = _windowPointMapsTarget.FirstOrDefault(x => x != null
+                    && string.Equals(x.ModelName, model, StringComparison.OrdinalIgnoreCase));
+                if (table != null && table.Enabled != null && table.Enabled.Count > 0)
+                    src = table.Enabled;
+            }
+
+            var list = new List<bool>(Math.Max(0, total));
+            for (int i = 0; i < Math.Max(0, total); i++)
+                list.Add(src == null || i >= src.Count ? true : src[i]);
+            return list;
+        }
+
+        /// <summary>
         /// 把 _map / _enabled / 当前型号的窗口↔点位编辑副本对齐到 _windowCount（V2.18.32 抽公共）。
         /// <para>长度不足：_map 按"点位=窗口编号"补、_enabled 补 true、映射尾部补 null（空窗口）；
         /// 长度超出：一律截断。窗口总数变化只来自"切型号 / 增加窗口"，两者都走本方法，
         /// 禁止各自再写一套对齐逻辑。</para>
+        /// <para>【V3.0.0】_enabled 是指向 _enabledEdits[当前型号] 的引用（切型号时已换指向），
+        /// 本方法只调整该型号自己的列表，绝不跨型号串改。</para>
         /// </summary>
         private void ResizeMapsToWindowCount()
         {
@@ -1467,7 +1520,9 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
                 return;
             }
             _enabled[idx] = !_enabled[idx];
-            LogHelper.Info($"窗口 {idx + 1} 已{( _enabled[idx] ? "启用" : "禁用")}（点确定后生效）");
+            // V3.0.0：记录"该型号真的动过启用状态"，OnOk 只写回这些型号（浏览不写配置）。
+            _enabledTouched.Add(_matrixModel);
+            LogHelper.Info($"型号「{_matrixModel}」窗口 {idx + 1} 已{( _enabled[idx] ? "启用" : "禁用")}（点确定后生效）");
             // V2.18.29：状态切换给一句浮层确认（圆钮图标本身也变了，文字只做补充，3.2s 消失）。
             ShowHint(_enabled[idx]
                 ? I18n.T($"窗口 {idx + 1} 已启用", $"Window {idx + 1} enabled")
@@ -2197,6 +2252,8 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
             map.Clear();
             map.AddRange(def);
             for (int i = 0; i < _enabled.Count; i++) _enabled[i] = true;
+            // V3.0.0：恢复默认是明确的用户动作（含"全部重新启用"），该型号启用状态必须写回。
+            _enabledTouched.Add(_matrixModel);
             LogHelper.Info($"型号「{_matrixModel}」窗口↔点位已恢复默认铺排并全部启用（点确定后生效）");
             _selectedIdx = -1;
             _swapFlash.Clear();    // V2.14.21：恢复默认不产生"交换"语义，清掉残留的交换完成闪烁
@@ -2441,19 +2498,38 @@ public WindowPointForm(List<int> targetMap, int rows, int cols, List<CameraConfi
         }
 
         /// <summary>
-        /// 确定：把编辑副本整体写回目标（各相机点位→程序号映射，含按型号分表），再关闭。
+        /// 确定：把编辑副本整体写回目标（各相机点位→程序号映射，含按型号分表；窗口启用状态按型号），
+        /// 再关闭。
         /// 写回规则（V2.8；V2.12.x 起不再写默认表）：
         ///   - 所有型号槽位 → CameraConfig.ModelStationPrograms（按型号名合并：已有同名表更新
         ///     Programs，没有的追加；没编辑过的型号表原样保留不丢）；StationPrograms 默认表不碰。
         /// V2.12.1 起【不写回 WindowStationMap】（已退役：点位由相机点位表唯一决定，运行时/显示/
-        /// 存图都不读它，写回反而污染历史字段）；窗口禁用状态照常写回。
+        /// 存图都不读它，写回反而污染历史字段）。
+        /// 【V3.0.0】窗口启用状态按型号写回 ModelWindowPointMap.Enabled，且**只写本次真正动过的
+        /// 型号**（浏览不改配置）。
         /// 两处都是"同实例引用写回"，设置窗体点保存时自动带上最新值。
         /// </summary>
         private void OnOk()
         {
-            // V1.12.28：把"窗口是否启用"编辑副本整体写回（同实例引用，设置窗体保存时自动落盘）
-            _enabledTarget.Clear();
-            _enabledTarget.AddRange(_enabled);
+            // 【V3.0.0】窗口启用状态按型号写回 ModelWindowPointMap.Enabled（唯一存储）。
+            // 【只写真正动过的型号】_enabledEdits 里还有 SeedEnabledFor 生成的默认值（切过去看过
+            // 但没按过圆钮），写进配置等于"只切型号看一眼就改配置"——与 _extraTouched 同一口径。
+            if (_windowPointMapsTarget != null)
+            {
+                foreach (var model in _enabledTouched)
+                {
+                    if (string.IsNullOrWhiteSpace(model)) continue;
+                    if (!_enabledEdits.TryGetValue(model, out var enabled) || enabled == null) continue;
+                    var m = _windowPointMapsTarget.FirstOrDefault(x => x != null
+                        && string.Equals(x.ModelName, model, StringComparison.OrdinalIgnoreCase));
+                    if (m == null)
+                    {
+                        m = new ModelWindowPointMap { ModelName = model, Points = new List<WindowPointItem>() };
+                        _windowPointMapsTarget.Add(m);
+                    }
+                    m.Enabled = new List<bool>(enabled);
+                }
+            }
 
             // V2.13：把"窗口↔点位映射"编辑副本整体写回 WindowPointMaps（按型号分表合并）：
             //   每个编辑过的型号 → 同名表更新 Points（长度=该型号窗口总数，构造/切型号时已保证），
