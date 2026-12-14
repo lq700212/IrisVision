@@ -17,11 +17,13 @@
   `IrisVision/Utils/UiRound.cs`（**唯一入口，宿主代码不直接调库**，杜绝"各窗体各写一套"），
   控件本体在 `ThirdParty/kaleidoscope/Kaleidoscope.UI/WinForms`（**V1.6.0 起库按平台重构**：
   旧 `Kaleidoscope.UI.WinForms/` 移入 `Kaleidoscope.UI/WinForms/`，程序集名/命名空间不变，
-  引用方只改 csproj 路径；**当前子模块 = V1.14.0**（`Kaleidoscope.UI.WinForms` 1.13.0、
-  WPF `Kaleidoscope.UI` 2.10.0，2026-12-14 由 V1.10.5 快进；含跨栈 **`KxDateTimePicker` 日期时间选择控件**——日历 +
+  引用方只改 csproj 路径；**当前子模块 = V1.14.1**（`Kaleidoscope.UI.WinForms` 1.13.1、
+  WPF `Kaleidoscope.UI` 2.10.1，2026-12-14 由 V1.10.5 快进；含跨栈 **`KxDateTimePicker` 日期时间选择控件**——日历 +
   真实双针时钟表盘，点整框弹出、选择即生效，见下方"日期时间选择"红线；
-  **V1.14.0 起另含设置按钮预设 `KxSettingsButton`**（齿轮 + Spin，34px 壳 / 图标占比 0.6，
-  两栈同参，齿轮几何在 `Shared/KxIconGeometry.cs` 单源——见下方"图标按钮"红线），跨项目复用；**V1.7.0 起含跨栈毛玻璃
+  **V1.14.0 起另含设置按钮预设 `KxSettingsButton`**，V1.14.1 定稿为
+  **Segoe MDL2 Assets E713 字体齿轮（16px）+ Spin + 32px 壳 / 图标占比 0.6 + 悬停预转 45°**，
+  两栈同参；矢量齿轮几何在 `Shared/KxIconGeometry.cs` 单源（现只服务线性图标族的
+  `KxIconGlyph.Gear`）——见下方"图标按钮"红线，跨项目复用；**V1.7.0 起含跨栈毛玻璃
   `KxFrost`（WinForms）/ `KxWpfFrost`（WPF），算法内核在库内 `Kaleidoscope.UI/Shared/KxFrostCore.cs`，
   两平台链接同一份源文件；V1.8.0 起含两个毛玻璃弹窗入口 `KxFrostForm` / `KxFrostDialog`，
   **V1.8.2 起毛玻璃默认"按需刷新"**（`KxCaptureGuard` 捕获排除只在补帧瞬间生效，
@@ -262,17 +264,23 @@
   关键帧/涟漪/光弧/角色布局；WinForms 与 WPF 两 csproj `<Compile Link>` 同一份源文件，
   **改数值只改这里、别在控件里写死**）**。主界面【登录】=人像+Nod、
   【设置】=齿轮+Spin，由 `KxTitleBar.AddHostItem` 放进标题栏 `HostArea`（右对齐在系统三钮左侧）。
-  **【V3.0.2 红线：设置按钮用库预设 `KxSettingsButton`，别再逐项赋值】**：该预设（库 V1.14.0）
-  在构造里固定"齿轮 + `Spin` + 34px 壳 + `GlyphRatio=0.6` + `AccessibleName="设置"`"五项，两栈
-  （WinForms `Kaleidoscope.UI.WinForms.KxSettingsButton` / WPF `Views.KxSettingsButton`）同参，
-  取值来自 `Shared/KxIconButtonCore.cs` 的 `SettingsButtonSide/GlyphRatio/IconSize`。
+  **【V3.0.3 红线：设置按钮用库预设 `KxSettingsButton`，别再逐项赋值】**：该预设（库 V1.14.1）
+  在构造里固定"**Segoe MDL2 Assets 的 E713 字体齿轮（Windows 系统设置同款）+ `Spin` + 32px 壳 +
+  `GlyphRatio=0.6` + 字号 16px + 悬停预转 45°（8 齿一齿距） + `AccessibleName="设置"`**"，
+  两栈（WinForms `Kaleidoscope.UI.WinForms.KxSettingsButton` / WPF `Views.KxSettingsButton`）同参，
+  取值来自 `Shared/KxIconButtonCore.cs` 的
+  `SettingsButtonSide/SettingsButtonGlyphRatio/SettingsGlyphChar/SettingsGlyphFontFamily/SettingsGlyphFontSize`。
   宿主 `btnAbout` 只用预设默认值，**设计器不得再写 `btnAbout.Glyph`/`btnAbout.ClickMotion`、
-  代码里不得再写 `btnAbout.GlyphRatio`**（UiProbe ⑯ 组读源码防回退）——抄漏任一项就退化
-  （漏动效=点了没反应、漏占比=齿轮贴圆边），改参数请改库、两栈与所有宿主一起受益。
-  `btnLogin` 仍是普通 `KxIconButton`（人像 + Nod + 本类常量 0.6），两者尺寸必须同为 34px，
-  否则标题栏两个圆钮高度差一截。**齿轮形状唯一事实来源 = `Shared/KxIconGeometry.cs`**
-  （外圈 8.4 / 轴孔 3 / 8 齿 8.6→10.9，`BuildGearPath()` 文本必须 `InvariantCulture` 格式化——
-  逗号小数点的区域会把 WPF path 解析坏），WinForms 由 `KxIconGlyph.Gear` 读同一份常量。
+  代码里不得再写 `btnAbout.GlyphRatio`/`GlyphText`/`GlyphFontFamily`/`GlyphFontSize`**
+  （UiProbe ⑯ 组读源码防回退）——抄漏任一项就退化（漏动效=点了没反应、
+  漏字体=私有区 E713 回退成方框），改参数请改库、两栈与所有宿主一起受益。
+  `btnLogin` 仍是普通 `KxIconButton`（人像 + Nod + 本类常量 0.6），两者尺寸必须同为 32px，
+  否则标题栏两个圆钮高度差一截。**设置按钮的齿轮字形不再走矢量几何**——E713 取自字体轮廓
+  （`GraphicsPath.AddString` + `FillPath`，与矢量路径共用同一个 `_iconAngle` 旋转通道，
+  点击/悬停动效对字形同样生效）；**矢量齿轮 `KxIconGlyph.Gear` 保留给线性图标族**
+  （`Shared/KxIconGeometry.cs`：齿尖 10.2 / 齿根 7.5 / 轴孔 2.8 / 8 齿 / 齿顶半角 7° /
+  齿侧半角 13° / 相位 -90°，`BuildGearPath()` 文本必须 `InvariantCulture` 格式化——
+  逗号小数点的区域会把 WPF path 解析坏）。
   **`KxTitleBar` 同时扩了三处（都带默认值，弹窗零影响）**：`HostArea` 宿主控件区、
   `SystemButtonForeColor`/`SystemButtonHoverColor`/`SystemButtonCloseHoverColor`（浅色栏深色墨）、
   `MaximizeToggle`/`IsMaximizedProvider`（宿主接管"全屏"——无边框主窗体必须用 `Bounds=工作区`，
@@ -392,11 +400,13 @@
   ② **【登录】【设置】是 `KxIconButton` 图标按钮**（人像+Nod / 齿轮+Spin，库 V1.9.0），
   由 `KxTitleBar.AddHostItem` 加入 `HostArea`（右对齐在系统三钮左侧），尺寸按 `DeviceDpi` 在
   `LayoutAppTitleBarHostItems` 里算（运行时控件不吃设计器 AutoScale）；**别再改回文字胶囊按钮**
-  （业务条被挤爆就是这个原因）。**【V2.18.65 观感口径（用户实拍"太小、不醒目"后定稿）】**：
-  **34px 壳 + `GlyphRatio=0.6`（图标 ≈20px）+ 常态品牌蓝 `GlyphColor` + 两钮间距 10px**，
-  配合 `BarHeight=44`（40px 栏里 34px 圆上下只剩 3px）；`GlyphRatio` 是库属性（默认 0.5、
-  越界夹到 0.2~0.9）。**不要**为了"再大点"把按钮做到与系统三钮等高（40px+ 会与关闭钮抢视线、
-  挤掉标题文字），也**不要**改回深灰常态色（浅蓝栏上看着像装饰）；
+  （业务条被挤爆就是这个原因）。**【V3.0.3 观感口径（V2.18.65"太小、不醒目" → 库 V1.14.1 字体齿轮定稿）】**：
+  **32px 壳 + E713 字体齿轮 16px（`GlyphRatio=0.6` 绘制框）+ 常态品牌蓝 `GlyphColor` +
+  两钮间距 10px**，配合 `BarHeight=44`（44px 栏里 32px 圆上下各剩 6px）；`GlyphRatio` 是库属性
+  （V1.11.2 起默认 0.75、越界夹到 0.2~0.9）。**不要**为了"再大点"把按钮做到与系统三钮等高
+  （40px+ 会与关闭钮抢视线、挤掉标题文字），也**不要**改回深灰常态色（浅蓝栏上看着像装饰）；
+  齿轮形态由字体轮廓保证（粗环 + 8 枚宽方齿 + 中心轴孔 = Windows 设置同款），
+  **不要**为了"更粗"再手调 `GlyphFontSize` 或换回手工矢量（16px 下字体轮廓最稳）。
   ③ **登录状态表达 = 人像右侧等级文字 + ToolTip**（`RefreshLoginButtonState`；
   **V2.18.67 起不再画右下角绿点**——`BadgeVisible` 能力仍留在库内、本宿主不赋值，
   需要状态圆点的其它宿主照旧可用）：**等级文字（V2.18.66）= 库 V1.10.0 `ShowRoleText`**
@@ -1008,9 +1018,9 @@ OK/NG 才回退标准格式逐位判定。改动相机读应答/判定逻辑必�
 | `IrisVision/Utils/ConfigStore.cs` | appconfig.json 读写（小驼峰序列化）。**V2.18.70 新增 `FixZ121BStation18`**（`ApplyDefaults` 内、`MigrateU171Rename` 之后）：只命中"型号 Z121-B + 点位 18 + 程序号恰好 27"，改成 24；现场手工改过的值一律不动、二次调用幂等；下相机 Z121-B 只有点位 1~3 天然不命中。**V3.0.0 新增 `RemoveZ121NonShootingStations`**（`ApplyDefaults` 内、`FixZ121BStation18` 之后、`EnsureWindowPointMaps` 之前）：按"型号 + 点位号 + 旧默认程序号"三者精确匹配，从 Z121-A/C 默认点位表删 12/14/15/16/17、Z121-B 再删 8；现场手工改过程序号的条目不动、幂等；`EnsureWindowPointMaps` 随之按新点位数重算窗口数（A/C 16、B 15） |
 | `IrisVision/Utils/I18n.cs` | 界面国际化（V2.15.0）：`I18n.T("中文","English")` 双参内联翻译，`I18n.Language`（zh-CN/en-US，默认中文，setter 触发 LanguageChanged 由 MainForm 热刷新）；日志保持中文，OK/NG/PLC/IP/SN 专有名词不翻译。新增界面文本一律用 `I18n.T` 双语。**切换入口在主界面标题栏【设置】齿轮图标按钮的下拉菜单（V2.17.0 起收进菜单，V2.18.16 随按钮更名；V2.18.64 按钮改图标；V2.18.19 起菜单前部按权限插入系统配置/软件调试两项，语言项位置不再固定为第一；此前 V2.15.1 为独立 `btnToggleLanguage`，点击即切即存）** |
 | `ThirdParty/kaleidoscope/Kaleidoscope.UI/WinForms/KxIconButton.cs` | **圆形图标按钮（库 V1.9.0；V1.10.0 加角色/等级文字）**：悬停柔光/描边 + 按下 0.92 回弹 + 点击涟漪 + 四种语义动效（`Spin`/`Wobble`/`Flip`/`Nod`）+ `ShowMotionArc` 光弧 + `IsNudging` 提醒循环 + `BadgeVisible` 状态圆点；颜色（`GlyphColor`/`HoverGlyphColor`/`GlowColor`/`RingColor`/`RippleColor`/`BadgeColor`）全可覆盖。一个 15ms UI Timer 驱动三条通道；`Dispose`/句柄销毁必停表。**V1.10.0 新增"图标 + 角色文字"模式**：`ShowRoleText`（默认 false，关闭时逐像素=V1.9.0）/`RoleText`/`RoleTone`（`KxRoleTone` Muted/Info/Warn）/`RoleTextColor`/**`RoleGlyphColor`（null=跟随 `RoleTextColor`，图标与文字同色）**/`HasRoleText`/`MeasureRoleLayout(side)`/`MeasureRoleTextWidth`——圆壳左对齐、文字画在右侧垂直居中且不随按压缩放，**控件不自改尺寸**（宿主按测量值设 `Size`）。**主界面【登录】（人像+Nod，登录后右侧显示"开发者/管理员/操作员"且图标同色）就是它；【设置】自 V3.0.2 起改用库内预设 `KxSettingsButton`（见下方两行）**。**V1.10.2 起动效参数/关键帧/缓动/涟漪光弧/角色布局全部改调 `Shared/KxIconButtonCore.cs`（见下一行）**。回归锚点 = UiProbe ⑯ 组、TestRunner ㉚ 组 |
-| `ThirdParty/kaleidoscope/Kaleidoscope.UI/Shared/KxIconButtonCore.cs` | **`KxIconButton` 动效内核（库 V1.10.2，WinForms + WPF 共用一份源文件）**：命名空间 `Kaleidoscope.UI`、零 UI 框架依赖（不引 WinForms/WPF/Drawing），与 `Shared/KxFrostCore.cs` 同范式。内容 = ① 几何/节拍常量（`DefaultGlyphRatio=0.5`、`DefaultPressScale=0.92`、`AnimIntervalMs=15`、`PressReleaseMs=130`、`RippleMs=500`、`DefaultMotionDurationMs=600`、`MinMotionDurationMs=80`、WPF 秒制对应值、`NudgeGapMs`、`ArcDurationFactor=1.15`）；② 缓动 `Clamp01`/`EaseOutCubic`/`EaseInOutQuad`/`Piecewise`；③ `WobbleTimes/WobbleAngles/WobbleEases`、`NodTimes/NodOffsets/NodEases` + `WobbleAngleAt`/`NodOffsetAt`；④ 涟漪 `RippleStartRatio=0.55`/`RippleEndRatio=1`/`RipplePeakAlpha=190`/`RipplePenWidth=1.6` + WPF 基准 `WpfRippleStartScale=0.6`/`WpfRippleEndScale=1.45`/`WpfRipplePeakOpacity=0.7`；⑤ 光弧 `ArcPenWidth=1.8`/`ArcPeakAlpha=230`/`WpfArcPeakOpacity=0.9`/`ArcRiseRatio=0.14`/`ArcInset=1.5`/`ArcTotalDegrees=-360`/`ArcSweepDegrees=90`/`ArcStartAngleDegrees=-90` + `ArcAngleAt`/`ArcIntensity`/`ArcAlphaAt`/`ArcOpacityAt`；⑥ 角色布局 `RoleTextGap=6`/`RoleTextRightPad=2`/`MinRoleSide=12` + `MeasureRoleLayoutWidth`/`RoleShellCenterX`/`RoleTextLeft`。两个 csproj 均 `<Compile Include="..\Shared\KxIconButtonCore.cs" Link="Shared\KxIconButtonCore.cs" />`（**别改成各栈复制一份**） |
-| `ThirdParty/kaleidoscope/Kaleidoscope.UI/WinForms/KxSettingsButton.cs` | **设置按钮预设（库 V1.14.0，WinForms 侧）**：继承 `KxIconButton`，构造固定"齿轮 + `Spin` + 34px 壳 + `GlyphRatio=0.6` + `AccessibleName="设置"`"，覆盖 `DefaultSize` 为 34×34（设计器里拖控件即画对尺寸）。参数全取 `Shared/KxIconButtonCore.cs` 的 `SettingsButtonSide/GlyphRatio/IconSize`；WPF 对等物 = `WPF/Views/KxSettingsButton.cs`（同参数 + `Themes/Generic.xaml` 隐式样式）。**宿主只用默认值，不要再手设 `Glyph`/`ClickMotion`/`GlyphRatio`**（抄漏任一项就退化）。回归锚点 = TestRunner ㉚ 组 + UiProbe ⑯ 组（含宿主源码防回退） |
-| `ThirdParty/kaleidoscope/Kaleidoscope.UI/Shared/KxIconGeometry.cs` | **24 网格图标几何唯一事实来源（库 V1.14.0，WinForms + WPF 共用一份源文件）**：命名空间 `Kaleidoscope.UI`、零 UI 框架依赖；齿轮参数 `GearOuterRadius=8.4`/`GearHubRadius=3`/`GearToothCount=8`/`GearToothInnerRadius=8.6`/`GearToothOuterRadius=10.9`（从外圈外侧伸 8 枚径向短齿、靠圆头描边成轮廓——小尺寸下多边形齿会糊成实心圆）+ `BuildGearPath()` 生成矢量 path 文本（**必须 `InvariantCulture` 格式化**，否则逗号小数点的区域会让 WPF 解析失败、图标静默不显示）。WinForms 由 `KxIconGlyph.Gear` 读常量建 `GraphicsPath`，WPF 由 `Geometry.Parse` 解析同一份文本（两栈几何包围盒实测均为 `(1.1,1.1,21.8,21.8)`）。两 csproj `<Compile Link>` 链接同一份，**别各写一套** |
+| `ThirdParty/kaleidoscope/Kaleidoscope.UI/Shared/KxIconButtonCore.cs` | **`KxIconButton` 动效内核（库 V1.10.2，WinForms + WPF 共用一份源文件）**：命名空间 `Kaleidoscope.UI`、零 UI 框架依赖（不引 WinForms/WPF/Drawing），与 `Shared/KxFrostCore.cs` 同范式。内容 = ① 几何/节拍常量（`DefaultGlyphRatio=0.75`、`DefaultPressScale=0.92`、`AnimIntervalMs=15`、`PressReleaseMs=130`、`RippleMs=500`、`DefaultMotionDurationMs=600`、`MinMotionDurationMs=80`、WPF 秒制对应值、`NudgeGapMs`、`ArcDurationFactor=1.15`）；② 缓动 `Clamp01`/`EaseOutCubic`/`EaseInOutQuad`/`Piecewise`；③ `WobbleTimes/WobbleAngles/WobbleEases`、`NodTimes/NodOffsets/NodEases` + `WobbleAngleAt`/`NodOffsetAt`；④ 涟漪 `RippleStartRatio=0.55`/`RippleEndRatio=1`/`RipplePeakAlpha=190`/`RipplePenWidth=1.6` + WPF 基准 `WpfRippleStartScale=0.6`/`WpfRippleEndScale=1.45`/`WpfRipplePeakOpacity=0.7`；⑤ 光弧 `ArcPenWidth=1.8`/`ArcPeakAlpha=230`/`WpfArcPeakOpacity=0.9`/`ArcRiseRatio=0.14`/`ArcInset=1.5`/`ArcTotalDegrees=-360`/`ArcSweepDegrees=90`/`ArcStartAngleDegrees=-90` + `ArcAngleAt`/`ArcIntensity`/`ArcAlphaAt`/`ArcOpacityAt`；⑥ 角色布局 `RoleTextGap=6`/`RoleTextRightPad=2`/`MinRoleSide=12` + `MeasureRoleLayoutWidth`/`RoleShellCenterX`/`RoleTextLeft`。两个 csproj 均 `<Compile Include="..\Shared\KxIconButtonCore.cs" Link="Shared\KxIconButtonCore.cs" />`（**别改成各栈复制一份**） |
+| `ThirdParty/kaleidoscope/Kaleidoscope.UI/WinForms/KxSettingsButton.cs` | **设置按钮预设（库 V1.14.1 定稿，WinForms 侧）**：继承 `KxIconButton`，构造固定"**Segoe MDL2 Assets E713 字体齿轮（16px，Windows 设置同款）+ `Spin` + 32px 壳 + `GlyphRatio=0.6` + 悬停预转 45° + `AccessibleName="设置"`**"，覆盖 `DefaultSize` 为 32×32（设计器里拖控件即画对尺寸）。参数全取 `Shared/KxIconButtonCore.cs` 的 `SettingsButtonSide/SettingsButtonGlyphRatio/SettingsGlyphChar/SettingsGlyphFontFamily/SettingsGlyphFontSize`；WPF 对等物 = `WPF/Views/KxSettingsButton.cs`（同参数 + `Themes/Generic.xaml` 隐式样式）。**宿主只用默认值，不要再手设 `Glyph`/`ClickMotion`/`GlyphRatio`/`GlyphText`/`GlyphFontFamily`/`GlyphFontSize`**（抄漏任一项就退化：动效/字形/尺寸三档）。字形走字体轮廓（`AddString`+`FillPath`）与矢量路径共用 `_iconAngle` 旋转通道。回归锚点 = TestRunner ㉚ 组 + UiProbe ⑯ 组（含宿主源码防回退） |
+| `ThirdParty/kaleidoscope/Kaleidoscope.UI/Shared/KxIconGeometry.cs` | **24 网格图标几何唯一事实来源（库 V1.14.1 重制轮廓，WinForms + WPF 共用一份源文件）**：命名空间 `Kaleidoscope.UI`、零 UI 框架依赖；常量 `GridSize=24`/`Center=12`/`GearTipRadius=10.2`/`GearRootRadius=7.5`/`GearHubRadius=2.8`/`GearToothCount=8`/`GearTipHalfAngle=7`/`GearFlankHalfAngle=13`/`GearPhaseDegrees=-90`——齿从盘面连体长出（闭式轮廓：齿根弧 → 齿侧线 → 齿顶弧 → 齿侧线），不再"外圈圆 + 8 枚放射短齿"（旧形与太阳图标同构）；+ `BuildGearPath()` 生成矢量 path 文本（**必须 `InvariantCulture` 格式化**，否则逗号小数点的区域会让 WPF 解析失败、图标静默不显示）。**只服务线性图标族 `KxIconGlyph.Gear`**（设置按钮自 V1.14.1 起改用 MDL2 E713 字体字形，不再走本几何）。WinForms 由 `KxIconGlyph.Gear` 读常量建 `GraphicsPath`，WPF 由 `Geometry.Parse` 解析同一份文本。两 csproj `<Compile Link>` 链接同一份，**别各写一套** |
 | `ThirdParty/kaleidoscope/Kaleidoscope.UI/Shared/KxDialogWindowPolicy.cs` | **弹窗窗口策略跨栈内核（库 V1.10.4 / WPF V2.7.4，WinForms + WPF 共用一份源文件）**：命名空间 `Kaleidoscope.UI`、零 UI 框架依赖（不引 WinForms/WPF/Drawing，几何用自带整数 `KxRect`）。`KxDialogStartPosition`（Default/Manual/CenterScreen/CenterOwner）；常量 `DialogShowsInTaskbar=false`（任务栏只留主窗）、`OffscreenOffset=-32000`（最小化离场哨兵，从 `KxFrostForm` 下沉）；`KxRect`（`Right/Bottom/IsEmpty/Empty`、`Union`〔任一为空直接返回另一个〕、`Intersect`、`CenteredIn`）；纯函数 `ResolveDialogBounds`（宽高 ≤0 钳 1）/`ResolveCoverBounds`（owner∪弹窗 → 夹屏，算不出返回 `Empty` 由调用方退回全屏）/`ResolveOverlayBounds`（最小化移屏幕外、尺寸不变）。两 csproj `<Compile Link>` 链接同一份源文件。回归锚点 = TestRunner ㉜ 组 33 条 + UiProbe ⑨-e 组 |
 | `ThirdParty/kaleidoscope/Kaleidoscope.UI/WinForms/KxIconGlyph.cs` | **24 网格线性图标库（库 V1.9.0）**：`KxIconGlyph`（User/Gear/Settle/Refresh/Check/Close/Minimize/Maximize/Moon/Sun/Search/Menu）+ `KxIconPaths.Create/CreateScaled/StrokeWidthFor`（只描边、基准 2.0 圆头圆角、等比缩放居中、线宽随尺寸换算且最小 1px）。内部缓存 24 网格原始路径、对外返回克隆。 |
 | `ThirdParty/kaleidoscope/Kaleidoscope.UI/WinForms/KxTitleBar.cs` | **通用标题栏控件（库 V1.8.5；V1.9.0 扩三处；V1.10.0 双击修复）**：0° 渐变底 + 图标/主副标题 + 可选系统三钮（最小化/最大化-还原/关闭，自绘 + 悬停）+ 拖窗/双击最大化 + DPI + 换肤。**V1.9.0 新增** `HostArea`/`AddHostItem`（宿主控件区右对齐在系统钮左侧）、`SystemButtonForeColor`/`SystemButtonHoverColor`/`SystemButtonCloseHoverColor`（浅色栏深色墨）、`MaximizeToggle`/`IsMaximizedProvider`（宿主接管最大化，无边框主窗体用）。**V1.10.0 双击修复**：按下只记 `_dragPending` + 起点，移动超过 `SystemInformation.DragSize` 才进系统拖拽循环——旧写法按下即 `WM_NCLBUTTONDOWN` 会吞掉 `DoubleClick`（**别改回去**）。主界面 `_appTitleBar` 即它（Dock=Top、BarHeight=44（V2.18.65））。 |
@@ -1096,7 +1106,7 @@ powershell -ExecutionPolicy Bypass -File ".opencode\skills\irisvision-test\scrip
   （`--only=` 一个都没命中 → 退出码 2），**绝不产出"0 条用例 + 全绿"的假象**；
   ④ **新增测试方法必须写 `if (Want("名字")) ...` 那一行**（否则按需模式永远选不到），
   并按模块加进 `$Modules`；`-List` 与模块校验都靠这个格式，**别改写成 foreach/数组遍历**。
-- **三层验证一条命令跑完**：① 构建（MSBuild Debug 零 error）→ ② 回归用例集（**1320 条**，
+- **三层验证一条命令跑完**：① 构建（MSBuild Debug 零 error）→ ② 回归用例集（**1330 条**，
   `TestRunner.cs` 经 Roslyn csc 编译到 `bin\Debug` 运行，覆盖 SN/型号 ASCII 打包、PLC 从站读写往返、
   配置默认值与旧 json 兼容、扫码错误文本过滤、窗口布局统一模型、点位→程序号映射、密码哈希/DPAPI、
   **S7-300 中转（配置/偏移/Boolean 写法/条码截断/新件清零状态机）**、**本地数据报表（建库/件级汇总/
@@ -1108,10 +1118,11 @@ powershell -ExecutionPolicy Bypass -File ".opencode\skills\irisvision-test\scrip
   点位表窗体真实构造 + 列契约 + 源码白名单防回退，V2.18.71）**、**日期时间选择复用库控件
   （V3.0.1：三个自研类已不在程序集 / `KxDateTimePicker` 契约与外观五项 / 弹层布局常量自洽 /
   `KxClockDialCore` 表盘纯函数 / `KxThemeTokens` 主题桥接行为 / 源码与 csproj 防回退）**、
-  **齿轮几何单源与设置按钮预设（V3.0.2：`KxIconGeometry` 五项常量 / path = 10 个子路径 /
-  只含 ASCII / 无全角标点〔必须 `InvariantCulture`〕/ 预设常量 34·0.6·20.4 / `KxSettingsButton`
-  壳·图标·动效·占比·无障碍名五项契约）**；
-  离线可跑不需要现场设备）→ ③ UI 交互回归（**784 条**，真实窗体探针；V2.18.36 起含
+  **齿轮几何单源与设置按钮预设（V3.0.3：`KxIconGeometry` 九项常量〔齿尖 10.2/齿根 7.5/轴孔 2.8/
+  8 齿/两半角/相位〕/ path = 2 个子路径〔轴孔整圆 + 闭式轮廓〕/
+  只含 ASCII / 无全角标点〔必须 `InvariantCulture`〕/ 预设常量 32·0.6·E713·`Segoe MDL2 Assets`·16px /
+  `KxSettingsButton` 壳·字体字形·动效·悬停 45°·占比·无障碍名契约）**；
+  离线可跑不需要现场设备）→ ③ UI 交互回归（**788 条**，真实窗体探针；V2.18.36 起含
   "新型号从零建点位"一组、**V2.18.37 起含"光环转盘弹窗"一组（双环候选/手输边界/布局/绘制）**、
   **V2.18.41 起该组反射锚点改库基类 `KxFrostForm`、并含最小化跟随 7 条断言**、
   **V2.18.42 起含"屏幕适配"一组（9 弹窗 × 4 档工作区 × 3 断言）**、
@@ -1127,8 +1138,8 @@ powershell -ExecutionPolicy Bypass -File ".opencode\skills\irisvision-test\scrip
   **V2.18.51 起另含 ⑮ 组 5 条圆角路径包围盒断言（锁库 V1.8.4 合并后"宿主+库"双重平移复发）**、
   **V2.18.64 起另含 ⑯ 组 21 条自绘标题栏/图标按钮断言（图标路径、按钮默认值/离屏墨迹/四种动效、
   标题栏 HostArea 右对齐/系统钮墨色/最大化委托优先）；V2.18.65 起该组再加 10 条（GlyphRatio 默认/
-  夹紧/0.6、AddHostItem 覆盖宿主预设 Margin、宿主 10px 间距生效〔HostArea 宽=34+10+34〕、
-  44px 栏内容纳 34px 按钮、按钮上下不出宿主区、0.6 墨迹多于 0.5）；**V2.18.66 起该组再加 15 条
+  夹紧/0.6、AddHostItem 覆盖宿主预设 Margin、宿主 10px 间距生效〔HostArea 宽=32+10+32（V3.0.3）〕、
+  44px 栏内容纳 32px 按钮、按钮上下不出宿主区、0.6 墨迹多于 0.5）；**V2.18.66 起该组再加 15 条
   （角色文字 10 条：默认关闭/默认 Muted/未开启测量正方形/Warn≠Muted 色/开关+文字进入角色模式/
   宽度=图标+间距+文字且高=边长/离屏按角色取色墨迹>8px/**圆标内图标同步角色色**/
   **显式 `RoleGlyphColor` 覆盖后圆标变蓝且红墨迹消失**/关闭后恢复正方形；标题栏双击 5 条：
@@ -1146,8 +1157,9 @@ powershell -ExecutionPolicy Bypass -File ".opencode\skills\irisvision-test\scrip
   显示格式 / 初值 / 强调色=品牌蓝 / 中英占位；调 `TogglePopup` 按 `ClientSize ==
   CardWidth × CardHeight` 认卡片窗口（内嵌弹层是库内 private 嵌套类）并断言内部控件两两不重叠、
   都在卡片内，`ClosePopup` 收起；深/浅主题切换后 `KxThemeTokens.IsDark` 跟随〔`finally` 恢复原主题〕**、
-  **V3.0.2 起 ⑯ 组再加 9 条：库预设 `KxSettingsButton` 真实控件（34×34 / Gear / Spin / 占比 0.6 /
-  `AccessibleName="设置"` / 离屏墨迹 / Spin 不抛异常）+ 宿主源码防回退（`MainForm.Designer.cs` 里
+  **V3.0.3 起 ⑯ 组再加 10 条：库预设 `KxSettingsButton` 真实控件（32×32 / 字体字形 E713〔`Glyph` 留空〕/
+  `GlyphFontFamily`=Segoe MDL2 Assets / 字号 16 / Spin / 悬停预转 45° / 占比 0.6 /
+  `AccessibleName="设置"` / 离屏字体墨迹 / Spin 不抛异常）+ 宿主源码防回退（`MainForm.Designer.cs` 里
   类型已是 `KxSettingsButton`、不再手设 `Glyph`/`ClickMotion`；`MainForm.cs` 不再手设 `GlyphRatio`）**）
   → ④ 进程冒烟
   （启动真实 exe 两轮：存活 + 建站/上电初始化日志关键字；**V2.18.35 起每轮启动前自动等

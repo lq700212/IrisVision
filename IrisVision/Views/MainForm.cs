@@ -370,12 +370,14 @@ namespace IrisVision.Views
             _appTitleBar.MaximizeToggle = ToggleMaximizeForTitleBar;
             _appTitleBar.IsMaximizedProvider = () => _isMaximized;
 
-            // ③ 右侧宿主图标按钮：登录（人像+Nod）/ 设置（齿轮+Spin）。
+            // ③ 右侧宿主图标按钮：登录（人像+Nod）/ 设置（字体齿轮 E713 + Spin）。
             //    尺寸按 DPI 在 LayoutAppTitleBarHostItems 里算；这里先塞进容器。
             //    V2.18.65：图标占比从库默认 0.5 提到 0.6——用户反馈"太小、不醒目"，
             //    0.5 时 34px 壳里图标只有 17px，线条视觉重量明显不足（现场截图坐实）。
-            //    V3.0.2：设置按钮改用库内 KxSettingsButton 预设（齿轮 + Spin + 34px 壳 +
-            //    占比 0.6 全部由控件构造固定），这里不再重复赋值；登录按钮仍按本类常量设。
+            //    V3.0.2：设置按钮改用库内 KxSettingsButton 预设，这里不再重复赋值。
+            //    V3.0.3：库 V1.14.1 把预设改为"Segoe MDL2 Assets E713 字体齿轮 + 32px 壳"
+            //    （悬停预转 45°，与 8 齿对称轴吻合），宿主尺寸常量同步库值——
+            //    两按钮仍同高，登录按钮宽度由等级文字测量决定。
             //    GlyphRatio 是幂等属性（同值直接返回），OnShown 复调也无副作用。
             btnLogin.GlyphRatio = TitleIconButtonGlyphRatio;
             _appTitleBar.AddHostItem(btnLogin);
@@ -400,11 +402,12 @@ namespace IrisVision.Views
 
         /// <summary>标题栏图标按钮的逻辑边长（像素，运行时按 DeviceDpi 再缩放）。</summary>
         /// <remarks>
-        /// V3.0.2 起与库内 <c>KxIconButtonCore.SettingsButtonSide</c> 同值（34）：设置按钮
+        /// V3.0.2 起与库内 <c>KxIconButtonCore.SettingsButtonSide</c> 同值：设置按钮
         /// 用的是库预设 <c>KxSettingsButton</c>，本常量继续给登录按钮与 DPI 缩放使用。
+        /// V3.0.3 随库 V1.14.1 从 34 改为 32（预设改字体字形后定稿的标题栏档）。
         /// 两者一旦不一致，标题栏里两个圆钮高度就会差一截——改尺寸请两处一起改。
         /// </remarks>
-        private const int TitleIconButtonSide = 34;
+        private const int TitleIconButtonSide = 32;
 
         /// <summary>图标边长占按钮短边的比例（库默认 0.5 偏小，见上方注释）。</summary>
         /// <remarks>
@@ -414,12 +417,13 @@ namespace IrisVision.Views
         private const float TitleIconButtonGlyphRatio = 0.6f;
 
         /// <summary>
-        /// 标题栏右侧两个图标按钮的尺寸（V2.18.64 引入；V2.18.65 调大到 34）。
+        /// 标题栏右侧两个图标按钮的尺寸（V2.18.64 引入；V2.18.65 调大到 34；
+        /// V3.0.3 随库 V1.14.1 定稿的 32px 标题栏档回调）。
         /// <para>为什么不用设计器尺寸：这两个按钮是运行时加进 <c>KxTitleBar.HostArea</c> 的，
         /// 不参与设计器的 AutoScaleMode.Font 缩放，必须自己按 DeviceDpi 算；
         /// OnShown 与换肤时各调一次（此时窗口句柄已建，DeviceDpi 才是真实值）。</para>
         /// <para>间距也在这里统一设：<c>AddHostItem</c> 默认给每个按钮 4px 左边距，
-        /// 34px 的圆挨在一起会显得挤（两个圆几乎相切），改成 10px 的呼吸间距。</para>
+        /// 32px 的圆挨在一起会显得挤（两个圆几乎相切），改成 10px 的呼吸间距。</para>
         /// </summary>
         private void LayoutAppTitleBarHostItems()
         {

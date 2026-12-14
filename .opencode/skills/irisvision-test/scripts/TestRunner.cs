@@ -4466,14 +4466,19 @@ internal static class TestRunner
             }
         }
 
-        // ①-b V1.14.0：齿轮几何改由 Shared/KxIconGeometry.cs 统一供数（WinForms 的
+        // ①-b V1.14.1：齿轮几何改由 Shared/KxIconGeometry.cs 统一供数（WinForms 的
         //     KxIconGlyph.Gear 与 WPF 的 Geometry.Parse 读同一份数值）。这里锁"表"本身与
         //     path 文本形态——两栈形状一旦各写一套，这组断言会先红。
-        Eq("齿轮外圈半径 8.4（24 网格，左右各留 3.6）", 8.4f, KxIconGeometry.GearOuterRadius);
-        Eq("齿轮轴孔半径 3", 3f, KxIconGeometry.GearHubRadius);
+        //     V1.14.1 轮廓重制：齿从盘面连体长出（闭式轮廓），不再"外圈圆 + 8 枚放射短齿"。
+        Eq("图标网格 24×24", 24f, KxIconGeometry.GridSize);
+        Eq("图标网格中心 12", 12f, KxIconGeometry.Center);
+        Eq("齿轮齿尖半径 10.2（网格边缘留 1.8 防圆头描边被裁）", 10.2f, KxIconGeometry.GearTipRadius);
+        Eq("齿轮齿根半径 7.5（齿间盘面外沿）", 7.5f, KxIconGeometry.GearRootRadius);
+        Eq("齿轮轴孔半径 2.8", 2.8f, KxIconGeometry.GearHubRadius);
         Eq("齿轮齿数 8（每 45° 一枚）", 8, KxIconGeometry.GearToothCount);
-        Eq("齿根 8.6（从外圈外侧长出）", 8.6f, KxIconGeometry.GearToothInnerRadius);
-        Eq("齿尖 10.9（网格边缘留 1.1 防圆头描边被裁）", 10.9f, KxIconGeometry.GearToothOuterRadius);
+        Eq("齿顶半角 7°（齿顶弧每齿占 14°）", 7f, KxIconGeometry.GearTipHalfAngle);
+        Eq("齿侧半角 13°（齿根弧每齿占 45°）", 13f, KxIconGeometry.GearFlankHalfAngle);
+        Eq("齿轮相位 -90°（一枚齿正对正上方）", -90f, KxIconGeometry.GearPhaseDegrees);
         string gearPath = KxIconGeometry.BuildGearPath();
         // 一次遍历同时数子路径（M 命令）与查非 ASCII 字符，避免引入额外辅助函数。
         int gearSubpaths = 0;
@@ -4483,23 +4488,30 @@ internal static class TestRunner
             if (ch == 'M') gearSubpaths++;
             if (ch < 0x20 || ch > 0x7E) gearAsciiOnly = false;
         }
-        Eq("齿轮 path = 2 个整圆 + 8 段齿 = 10 个子路径（数 M 命令）", 10, gearSubpaths);
+        Eq("齿轮 path = 轴孔整圆 + 齿轮闭式轮廓 = 2 个子路径（数 M 命令）", 2, gearSubpaths);
         Check("齿轮 path 只含 ASCII 可见字符（矢量文本跨区域安全）", gearAsciiOnly);
         Check("齿轮 path 不含全角逗号/句号（必须 InvariantCulture 格式化）",
             gearPath.IndexOf('，') < 0 && gearPath.IndexOf('。') < 0
             && gearPath.IndexOf('٫') < 0);
 
-        // ①-c V1.14.0：设置按钮预设 KxSettingsButton（宿主主界面【设置】的原样沉淀）。
-        //     参数两栈同源：壳 34 × 占比 0.6 = 图标 20.4；动效 Spin（点击齿轮转一圈）。
-        Eq("设置按钮预设壳边长 34（标题栏档）", 34f, KxIconButtonCore.SettingsButtonSide);
+        // ①-c V1.14.1：设置按钮预设 KxSettingsButton（宿主主界面【设置】的原样沉淀）。
+        //     参数两栈同源：壳 32；字形 = Segoe MDL2 Assets E713、16px；占比 0.6 只用于
+        //     字体绘制框留呼吸空间；动效 Spin（点击齿轮转一圈）+ 悬停预转 45°（一齿距）。
+        Eq("设置按钮预设壳边长 32（标题栏档）", 32f, KxIconButtonCore.SettingsButtonSide);
         Eq("设置按钮预设图标占比 0.6", 0.6f, KxIconButtonCore.SettingsButtonGlyphRatio);
-        Check("设置按钮预设图标边长 = 34 × 0.6 = 20.4（WPF IconSize 同值）",
-            Math.Abs(KxIconButtonCore.SettingsButtonIconSize - 20.4f) < 1e-4f);
+        Eq("设置按钮预设字形 = MDL2 E713（Windows 设置同款齿轮）", "\uE713", KxIconButtonCore.SettingsGlyphChar);
+        Eq("设置按钮预设字体 = Segoe MDL2 Assets（E713 在私有区，必须显式指定）",
+            "Segoe MDL2 Assets", KxIconButtonCore.SettingsGlyphFontFamily);
+        Eq("设置按钮预设字号 16px", 16f, KxIconButtonCore.SettingsGlyphFontSize);
         using (var settings = new KxSettingsButton())
         {
-            Eq("KxSettingsButton 默认壳 34×34", new Size(34, 34), settings.Size);
-            Eq("KxSettingsButton 图标 = 齿轮", KxIconGlyph.Gear, settings.Glyph);
+            Eq("KxSettingsButton 默认壳 32×32", new Size(32, 32), settings.Size);
+            Eq("KxSettingsButton 走字体字形（矢量图标 Glyph 留空）", KxIconGlyph.None, settings.Glyph);
+            Eq("KxSettingsButton 字形 = E713", "\uE713", settings.GlyphText);
+            Eq("KxSettingsButton 字体 = Segoe MDL2 Assets", "Segoe MDL2 Assets", settings.GlyphFontFamily);
+            Eq("KxSettingsButton 字号 16px", 16f, settings.GlyphFontSize);
             Eq("KxSettingsButton 点击动效 = Spin", KxIconMotion.Spin, settings.ClickMotion);
+            Eq("KxSettingsButton 悬停预转 45°（8 齿的一齿距）", 45f, settings.HoverSpinDegrees);
             Eq("KxSettingsButton 图标占比转发预设 0.6",
                 KxIconButtonCore.SettingsButtonGlyphRatio, settings.GlyphRatio);
             Eq("KxSettingsButton 无障碍名默认\"设置\"", "设置", settings.AccessibleName);

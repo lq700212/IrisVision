@@ -183,12 +183,13 @@ namespace IrisVision.Views
             // 
             // btnAbout
             // 设置图标按钮（V3.0.2 起改用库内 KxSettingsButton 预设）：
-            // 齿轮图标 + Spin 动效 + 34px 壳 + 图标占比 0.6 全部由库控件构造固定
+            // V3.0.3 随库 V1.14.1 定稿：Segoe MDL2 Assets E713 字体齿轮 + Spin 动效
+            // + 32px 壳 + 图标占比 0.6 + 悬停预转 45° 全部由库控件构造固定
             // （与 WPF 版同源），设计器这里只保留位置/命名/无障碍文案。
             this.btnAbout.BackColor = System.Drawing.Color.Transparent;
             this.btnAbout.Location = new System.Drawing.Point(0, 0);
             this.btnAbout.Name = "btnAbout";
-            this.btnAbout.Size = new System.Drawing.Size(34, 34);
+            this.btnAbout.Size = new System.Drawing.Size(32, 32);
             this.btnAbout.TabIndex = 10;
             this.btnAbout.Text = "设置";
             // 
@@ -407,8 +408,8 @@ namespace IrisVision.Views
             this.BackColor = System.Drawing.Color.FromArgb(((int)(((byte)(240)))), ((int)(((byte)(245)))), ((int)(((byte)(250)))));
             // 客户区高度 = 业务区 820 + 顶部自绘标题栏高度（无边框窗客户区 = 整个窗口）：
             // V2.18.64 标题栏 40 → ClientSize 860；V2.18.65 标题栏 40 → 44（库默认值），
-            // 给放大到 34px 的【登录】【设置】图标按钮留出上下各 5px 呼吸空间
-            // （40 高时只剩 3px，圆几乎顶满整条）→ ClientSize 864，业务区仍是 820px。
+            // 给【登录】【设置】图标按钮留呼吸空间（V3.0.3 起按钮 32px，44 栏高上下各 6px；
+            // 40 高时只剩 4px，圆几乎顶满整条）→ ClientSize 864，业务区仍是 820px。
             this.ClientSize = new System.Drawing.Size(1400, 864);
             this.Controls.Add(this._appTitleBar);
             this.Controls.Add(this.pnlWindowScroll);
@@ -439,7 +440,7 @@ namespace IrisVision.Views
             // 宿主两个图标按钮、最大化策略全部由 MainForm.InitAppTitleBar() 运行时装配
             // （那里能拿到 AppTheme / I18n / AppIcon 与窗体自己的状态字段）。
             this._appTitleBar.AutoHeight = true;
-            this._appTitleBar.BarHeight = 44;   // V2.18.65：库默认值，容纳 34px 图标按钮
+            this._appTitleBar.BarHeight = 44;   // V2.18.65：库默认值，容纳 32px 图标按钮（V3.0.3）
             this._appTitleBar.Dock = System.Windows.Forms.DockStyle.Top;
             this._appTitleBar.Name = "appTitleBar";
             this._appTitleBar.ShowSystemButtons = true;
@@ -481,7 +482,7 @@ namespace IrisVision.Views
         private Label lblNg;
         private Label lblSep2;
         private Kaleidoscope.UI.WinForms.KxIconButton btnLogin;   // 登录/账号图标按钮（V2.18.64：88×30 文字胶囊 → 28×28 圆形图标）；未登录=人像，已登录=人像与等级文字同色（V2.18.67 起无右下绿点）
-        private Kaleidoscope.UI.WinForms.KxSettingsButton btnAbout;   // 设置图标按钮（V3.0.2 起用库内 KxSettingsButton 预设：齿轮 + Spin + 34px 壳 + 占比 0.6 由控件固定）；点击弹下拉
+        private Kaleidoscope.UI.WinForms.KxSettingsButton btnAbout;   // 设置图标按钮（V3.0.2 起用库内 KxSettingsButton 预设；V3.0.3 随库 V1.14.1 = MDL2 E713 字体齿轮 + Spin + 32px 壳 + 占比 0.6 由控件固定）；点击弹下拉
         private Kaleidoscope.UI.WinForms.KxTitleBar _appTitleBar;  // 顶部自绘标题栏（V2.18.64）：图标+软件名+两个图标按钮+系统三钮
         private Kaleidoscope.UI.WinForms.KxPillButton btnSettlePiece;   // 结算本件按钮（V2.18.12）：从选项下拉移出常驻，高频测试用
         private Label lblPlcStatus;

@@ -1,5 +1,67 @@
 # 版本改动记录
 
+## V3.0.3（2026-12-14）【设置】按钮观感对齐 Windows 系统设置（库 V1.14.1 字体齿轮 + 宿主 32px）
+
+> **来源**：用户给了 Windows 系统"设置"齿轮的截图（红框标注），要求标题栏那个"点了会转的齿轮"
+> 就是这个样式。上一版（V3.0.2）复用的是库 V1.14.0 的手绘矢量齿轮——放大看仍能看出齿形偏细、
+> 与系统图标不是同一张"脸"。本轮先升级子模块到库 V1.14.1 定稿的字体字形，再把宿主尺寸同步 32px。
+
+### 改动范围
+
+1. **库侧（子模块 V1.14.0 → V1.14.1，WinForms 程序集 1.13.0 → 1.13.1、WPF 2.10.0 → 2.10.1）**
+   - 设置按钮字形定稿为 **`Segoe MDL2 Assets` U+E713 字体字形**（Windows 设置同款：
+     粗环 + 8 枚宽方齿 + 中心轴孔），字号 16；`SettingsGlyphChar` / `SettingsGlyphFontFamily` /
+     `SettingsGlyphFontSize` 三份常量进 `Shared/KxIconButtonCore.cs`，两栈同源。
+   - `Shared/KxIconButtonCore.cs`：`SettingsButtonSide` 34 → 32、`SettingsButtonGlyphRatio=0.6`
+     （只作字体绘制框占比）、新增 `HoverSpinDurationMs=220`；删除只为矢量 `IconSize`
+     换算存在的 `SettingsButtonIconSize`。
+   - WinForms `KxIconButton` 新增 `GlyphText` / `GlyphFontFamily` / `GlyphFontSize` 字体字形通道
+     （`GraphicsPath.AddString` + `FillPath`，与矢量路径共用 `_iconAngle` 旋转通道；
+     **不用 `DrawString`**——GDI+ 文本输出在非恒等世界变换下不绘制，旋转时图标会整枚消失）；
+     新增 `HoverSpinDegrees` 悬停预转（默认 0 = 关闭）；点击 Spin 从当前实时角起转、
+     落点齿位，悬停与点击两条动效交接不跳。
+   - 两栈 `KxSettingsButton` 重写为字体字形：32px 壳 + E713/16px + `Spin` + 悬停 45°
+     （8 齿一齿距）+ 无障碍名"设置"。
+   - `Shared/KxIconGeometry.cs` 恢复为只有描边齿轮 `Gear` 一套口径（齿尖 10.2 / 齿根 7.5 /
+     轴孔 2.8 / 8 齿 / 齿顶半角 7° / 齿侧半角 13° / 相位 -90°），只服务线性图标族；
+     本轮中途试过的实心齿轮参数与 `BuildSolidGearPath()` 已全部撤除。
+
+2. **宿主侧（本工程）**
+   - `MainForm.cs`：`TitleIconButtonSide` 34 → 32（登录/设置两钮继续同高；DPI 缩放、
+     品牌蓝配色、ToolTip/无障碍文案原样），相关注释改为 V1.14.1 字体齿轮口径。
+   - `MainForm.Designer.cs`：`btnAbout.Size` 34×34 → 32×32，标题栏 44px 的注释同步
+     （32px 圆上下各 6px）。
+   - `btnAbout` 仍是 `KxSettingsButton` 预设，宿主**没有**手设
+     `GlyphText`/`GlyphFontFamily`/`GlyphFontSize`/`HoverSpinDegrees`/`GlyphRatio`。
+
+3. **测试**
+   - `TestRunner` ㉚ 组：齿轮几何断言改 V1.14.1 常量表（path = 2 个子路径：
+     轴孔整圆 + 闭式轮廓）＋只含 ASCII/无全角标点；设置预设契约改
+     32 / 0.6 / E713 / `Segoe MDL2 Assets` / 16px / Spin / 悬停 45° / 无障碍名，
+     删除 20.4 与 `Glyph==Gear`。
+   - `UiProbe` ⑯ 组：②-补2 锁字体字形五项＋离屏墨迹；③-补 HostArea 宽 = 32+10+32、
+     44px 栏内容纳 32px 按钮、按钮上下不出宿主区。
+   - 全量 `run-all.ps1` 四层全绿：**1330 用例 + 788 探针 + 两轮冒烟，零失败**。
+
+### 为什么 / 优化点
+
+- **字形与系统一致**：E713 是 Windows 设置图标的字体轮廓，粗环/方齿/轴孔在小尺寸下比手绘
+  矢量更"实"；私有区字形必须显式指定 `Segoe MDL2 Assets`，不能靠字体回退（回退不到就是方框）。
+- **尺寸回到 32px**：与库预设、宿主旧版图标按钮同档；44px 栏里上下各留 6px，比 34px 更透气，
+  也不与右侧最小化/全屏/关闭三钮抢视线。
+- **动效连续**：悬停预转 45° = 一枚齿的距离（视觉"齿位不变、只转了一格"）；点击转整圈从当前
+  角度起转，不会先跳回 0° 再转；点击期间悬停预转不插队，避免两条动画抢同一个旋转角。
+- **一处维护两栈受益**：字形/字号/占比/尺寸全在库内核常量里，其它项目直接用
+  `KxSettingsButton` 就是同款；宿主只保留位置、配色与无障碍文案。
+
+### 验证
+
+- 宿主 `IrisVision.csproj` Debug 构建零 error。
+- 按需模块：`-Module lib-ui` 214 条、`-Module titlebar` 183 条全 PASS。
+- 全量：构建 + **1330 用例 + 788 探针 + 两轮冒烟**全 PASS（约 57.5s）。
+- 真实程序启动截图目检：齿轮为粗环 + 8 枚宽方齿 + 中心轴孔、品牌蓝，与 Windows 设置同款；
+  与右侧系统钮比例协调（验证用进程已关闭）。
+
 ## V3.0.2（2026-12-14）【设置】齿轮按钮沉淀到库（`KxSettingsButton` 双栈 + 齿轮几何单源）
 
 > **来源**：用户："把主界面那个点了齿轮会转的设置按钮放到库里，以后别的项目也能直接用，

@@ -4514,35 +4514,40 @@ internal static class UiProbe
                 Check("IsNudging 开关不抛异常", true);
             }
 
-            // —— ②-补2 V3.0.2：库内设置按钮预设 KxSettingsButton ——
-            // 锁的是"宿主主界面【设置】按钮的原样沉淀"：齿轮 + Spin + 34px 壳 + 图标占比 0.6
-            // 四项由控件构造固定，宿主放进标题栏后不必再逐个赋值（抄漏任一项就退化：
-            // 漏动效=点了没反应、漏占比=齿轮贴圆边）。
+            // —— ②-补2 V3.0.3：库内设置按钮预设 KxSettingsButton（V1.14.1 字体字形口径）——
+            // 锁的是"宿主主界面【设置】按钮的原样沉淀"：MDL2 E713 字体齿轮 + Spin + 32px 壳 +
+            // 图标占比 0.6 + 悬停预转 45°，参数由控件构造固定，宿主放进标题栏后不必再逐个赋值
+            // （抄漏任一项就退化：漏动效=点了没反应、漏字形=画成空壳）。
             using (var settingsBtn = new KxSettingsButton())
             {
-                Eq("V3.0.2 KxSettingsButton 壳 34×34", new Size(34, 34), settingsBtn.Size);
-                Eq("V3.0.2 KxSettingsButton 图标 = 齿轮", KxIconGlyph.Gear, settingsBtn.Glyph);
-                Eq("V3.0.2 KxSettingsButton 动效 = Spin（点击转一圈）", KxIconMotion.Spin, settingsBtn.ClickMotion);
-                Eq("V3.0.2 KxSettingsButton 图标占比 0.6", 0.6f, settingsBtn.GlyphRatio);
-                Eq("V3.0.2 KxSettingsButton 无障碍名 = 设置", "设置", settingsBtn.AccessibleName);
+                Eq("V3.0.3 KxSettingsButton 壳 32×32", new Size(32, 32), settingsBtn.Size);
+                Eq("V3.0.3 KxSettingsButton 走字体字形（Glyph 留空）", KxIconGlyph.None, settingsBtn.Glyph);
+                Eq("V3.0.3 KxSettingsButton 字形 = MDL2 E713", "\uE713", settingsBtn.GlyphText);
+                Eq("V3.0.3 KxSettingsButton 字体 = Segoe MDL2 Assets",
+                    "Segoe MDL2 Assets", settingsBtn.GlyphFontFamily);
+                Eq("V3.0.3 KxSettingsButton 字号 16px", 16f, settingsBtn.GlyphFontSize);
+                Eq("V3.0.3 KxSettingsButton 动效 = Spin（点击转一圈）", KxIconMotion.Spin, settingsBtn.ClickMotion);
+                Eq("V3.0.3 KxSettingsButton 悬停预转 45°", 45f, settingsBtn.HoverSpinDegrees);
+                Eq("V3.0.3 KxSettingsButton 图标占比 0.6", 0.6f, settingsBtn.GlyphRatio);
+                Eq("V3.0.3 KxSettingsButton 无障碍名 = 设置", "设置", settingsBtn.AccessibleName);
 
-                // 离屏绘制：34px 壳里必须真的画得出齿轮墨迹（几何/缩放链路完整）。
-                using (var bmp = new Bitmap(34, 34))
+                // 离屏绘制：32px 壳里必须真的画得出齿轮墨迹（字体加载/缩放链路完整）。
+                using (var bmp = new Bitmap(32, 32))
                 {
-                    settingsBtn.DrawToBitmap(bmp, new Rectangle(0, 0, 34, 34));
+                    settingsBtn.DrawToBitmap(bmp, new Rectangle(0, 0, 32, 32));
                     int ink = 0;
-                    for (int y = 0; y < 34; y++)
-                        for (int x = 0; x < 34; x++)
+                    for (int y = 0; y < 32; y++)
+                        for (int x = 0; x < 32; x++)
                         {
                             var c = bmp.GetPixel(x, y);
                             if (c.R < 200 || c.G < 200 || c.B < 200) ink++;
                         }
-                    Check("V3.0.2 预设按钮壳内画得出齿轮墨迹（实测 " + ink + " px）", ink > 80);
+                    Check("V3.0.3 预设按钮壳内画得出字体齿轮墨迹（实测 " + ink + " px）", ink > 80);
                 }
 
                 bool presetSpinOk = true;
                 try { settingsBtn.PerformClick(); } catch { presetSpinOk = false; }
-                Check("V3.0.2 预设按钮 Spin 动效执行不抛异常", presetSpinOk);
+                Check("V3.0.3 预设按钮 Spin 动效执行不抛异常", presetSpinOk);
             }
 
             // —— ②-补 V2.18.66：角色等级文字（库 V1.10.0）——
@@ -4733,10 +4738,12 @@ internal static class UiProbe
                 }
             }
 
-            // —— ③-补 V2.18.65：宿主实际口径（34px 按钮 + 0.6 + 44 高标题栏）——
-            // 用户实测反馈"28px + 0.5 太小、不醒目"，宿主改为 34px / 0.6 / BarHeight=44。
+            // —— ③-补 V3.0.3：宿主实际口径（32px 按钮 + 0.6 + 44 高标题栏）——
+            // V2.18.65 用户实测反馈"28px + 0.5 太小、不醒目"曾把宿主调到 34px / 0.6；
+            // V3.0.3 随库 V1.14.1 设置按钮预设定稿（字体齿轮 + 32px 壳）同步回调到 32px，
+            // 与 ButtonSide 常量一致（两按钮仍同高）。
             // 这里按同一组参数复刻一次，锁住两条几何不变式：
-            //   ① 44 栏高能完整容纳 34px 按钮（HostArea 撑开后仍不超出栏高）；
+            //   ① 44 栏高能完整容纳 32px 按钮（HostArea 撑开后仍不超出栏高）；
             //   ② 0.6 的墨迹面积明显大于 0.5（比例真的作用到绘制，不只是存在属性）。
             using (var form = new Form())
             using (var bar = new KxTitleBar())
@@ -4754,7 +4761,7 @@ internal static class UiProbe
                 form.Controls.Add(bar);
 
                 float scale = bar.DpiScale <= 0 ? 1f : bar.DpiScale;
-                int side = (int)Math.Round(34 * scale);
+                int side = (int)Math.Round(32 * scale);
                 user.Size = new Size(side, side);
                 gear.Size = new Size(side, side);
                 // 故意在 AddHostItem 之前设 Margin —— 库会覆盖它（下面的断言锁这个行为）。
@@ -4776,18 +4783,18 @@ internal static class UiProbe
                 // 复刻宿主真实调用链（MainForm.OnShown → LayoutAppTitleBarHostItems）：
                 // ① 改 Margin；② PerformLayout() 重算宿主区。
                 // ⚠️ form.Show() 本身不会触发 KxTitleBar.OnLayout —— 第一轮 AddHostItem
-                //    计算时按钮还不可见（maxChildH=0），HostArea 会停在 32 高；
-                //    必须像宿主那样显式 PerformLayout 才会撑到 34。删掉这句断言必挂。
+                //    计算时按钮还不可见（maxChildH=0），HostArea 会停在"栏高−12 = 32"高；
+                //    必须像宿主那样显式 PerformLayout 才会撑到按钮高（32）。删掉这句断言必挂。
                 int hostGap = (int)Math.Round(10 * scale);
                 user.Margin = Padding.Empty;
                 gear.Margin = new Padding(hostGap, 0, 0, 0);
                 bar.PerformLayout();
                 Application.DoEvents();
 
-                Eq("V2.18.65 宿主间距 10px 生效（HostArea 宽 = 34+10+34）",
+                Eq("V3.0.3 宿主间距 10px 生效（HostArea 宽 = 32+10+32）",
                     side * 2 + hostGap, bar.HostArea.Width);
                 Eq("V2.18.65 标题栏高度 = 44 × DPI", bar.ScaledBarHeight, bar.Height);
-                Check("V2.18.65 34px 按钮完整放进 44px 标题栏（HostArea 高 " + bar.HostArea.Height
+                Check("V3.0.3 32px 按钮完整放进 44px 标题栏（HostArea 高 " + bar.HostArea.Height
                       + "，按钮 " + side + "）",
                     bar.HostArea.Height <= bar.Height && bar.HostArea.Height >= side);
                 Check("V2.18.65 按钮上下都不出宿主区（Top " + user.Top + "，Bottom " + user.Bottom
@@ -4841,8 +4848,9 @@ internal static class UiProbe
                         mainSrc.Contains("btnLogin.ShowRoleText = signed;"));
                 }
 
-                // V3.0.2：宿主【设置】按钮改用库预设 KxSettingsButton（齿轮 + Spin + 34px 壳 +
-                // 图标占比 0.6 全由控件构造固定）。防回退点 = 宿主不得再逐项赋值——
+                // V3.0.2：宿主【设置】按钮改用库预设 KxSettingsButton（V3.0.3 起 = MDL2 E713
+                // 字体齿轮 + Spin + 32px 壳 + 图标占比 0.6 全由控件构造固定）。
+                // 防回退点 = 宿主不得再逐项赋值——
                 // 那等于绕过预设，将来库调参宿主也不会跟随（正是这次沉淀要消灭的重复）。
                 string mainDesignerCs = Path.Combine(AppDomain.CurrentDomain.BaseDirectory,
                     @"..\..\..\IrisVision\Views\MainForm.Designer.cs");

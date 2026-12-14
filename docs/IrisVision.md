@@ -2101,6 +2101,23 @@ SubDirs 为空时用模型默认含 `{相机}` 的四层 `{年月日}/{SN}/{相�
 
 > 本部分保留原 `通讯接入.md` 的版本演进记录，最新在前。
 
+- V3.0.3（2026-12-14，【设置】按钮观感对齐 Windows 系统设置：库 V1.14.1 字体齿轮 + 宿主 32px）：
+  ① **子模块 V1.14.0 → V1.14.1**（WinForms 程序集 1.13.1 / WPF 2.10.1）：设置按钮字形定稿为
+  **`Segoe MDL2 Assets` U+E713 字体字形**（粗环 + 8 枚宽方齿 + 中心轴孔，16px，Windows 设置同款），
+  `SettingsButtonSide` 34 → 32、新增 `HoverSpinDurationMs=220`、删除只为矢量 IconSize 换算存在的
+  `SettingsButtonIconSize`；WinForms `KxIconButton` 新增 `GlyphText`/`GlyphFontFamily`/`GlyphFontSize`
+  字体字形通道（`AddString` + `FillPath`，与矢量路径共用 `_iconAngle` 旋转通道；不用 `DrawString`
+  ——GDI+ 文本在非恒等变换下不绘制）与 `HoverSpinDegrees` 悬停预转；点击 Spin 从当前实时角起转、
+  落点齿位，两条动效交接不跳；两栈 `KxSettingsButton` 同参（32px + E713/16px + Spin + 45° +
+  无障碍名"设置"）；`KxIconGeometry` 恢复为只服务描边齿轮 `KxIconGlyph.Gear` 的一套口径
+  （齿尖 10.2 / 齿根 7.5 / 轴孔 2.8 / 8 齿 / 齿顶半角 7° / 齿侧半角 13° / 相位 -90°）。
+  ② **宿主同步**：`TitleIconButtonSide` 34 → 32（【登录】【设置】两钮继续同高）、
+  `btnAbout.Size` 32×32、标题栏 44px 注释同步（上下各留 6px）；`btnAbout` 仍是库预设，
+  宿主不手设 `GlyphText`/`GlyphFontFamily`/`GlyphFontSize`/`HoverSpinDegrees`/`GlyphRatio`。
+  ③ **回归锁**：TestRunner ㉚ 组锁新几何常量表（path = 2 个子路径）与预设契约
+  （32 / 0.6 / E713 / `Segoe MDL2 Assets` / 16px / Spin / 45° / 无障碍名）；UiProbe ⑯ 组锁
+  字体字形五项 + 离屏墨迹 + HostArea 宽 32+10+32、44px 栏内容纳 32px 按钮；
+  全量 1330 + 788 + 两轮冒烟全绿。
 - V3.0.2（2026-12-14，【设置】齿轮按钮沉淀到库 `KxSettingsButton` 双栈）：
   ① **子模块由 V1.13.0 升到 V1.14.0**（WinForms 程序集 1.13.0 / WPF 程序集 2.10.0）：
   新增 `Shared/KxIconGeometry.cs`——24×24 网格图标几何唯一事实来源（齿轮外圈 8.4 / 轴孔 3 /
@@ -2263,7 +2280,8 @@ SubDirs 为空时用模型默认含 `{相机}` 的四层 `{年月日}/{SN}/{相�
   左侧人像圆标 + 右侧"开发者/管理员/操作员"，颜色分别为橙（`StatusWarnStrong`）/蓝（`Accent`）/
   灰（`Muted`）；**图标本体与文字同色**（`RoleGlyphColor` 默认跟随 `RoleTextColor`），
   未登录时图标回到品牌蓝 `GlyphColor`。宽度由
-  `MeasureRoleLayout(34×DPI)` 现算，未登录仍是 34×34 正方形；文案随中英文切换。
+  `MeasureRoleLayout(34×DPI)` 现算，未登录仍是 34×34 正方形；文案随中英文切换
+  （V2.18.65/66 当时口径；V3.0.3 起两钮随库预设回调 32px，见该版本记录）。
   ② **自绘标题栏双击修复**：根因是 `OnMouseDown` 按下即进系统非客户区拖拽循环
   （`WM_NCLBUTTONDOWN`），第一下就被系统接管、WinForms 收不到 `DoubleClick`；
   改为"按下只记起点、移动超过 `SystemInformation.DragSize` 才真正拖窗"，
@@ -2272,7 +2290,7 @@ SubDirs 为空时用模型默认含 `{相机}` 的四层 `{年月日}/{SN}/{相�
   默认跟随/显式覆盖两条）、`UiProbe` ⑯ 组新增 15 条
   （角色文字 10 + 双击 5），全量 TestRunner 1161 + UiProbe 699 + 两轮冒烟全绿。
 
-- V2.18.65（2026-12-12，标题栏【登录】【设置】图标按钮调大、提高可辨识度）：
+- V2.18.65（2026-12-12，标题栏【登录】【设置】图标按钮调大、提高可辨识度；V3.0.3 起已回调 32px 字体齿轮，见顶部记录）：
   ① **按钮 28px → 34px、`GlyphRatio` 0.5 → 0.6**（图标本体 ≈20px、描边 ≈1.7px，
   两钮间距 4px → 10px），仍是按 `DeviceDpi` 运行时现算；
   ② **常态图标改品牌蓝**（52,152,219），悬停浅色主题加深 / 深色主题提亮——原深灰
@@ -2280,7 +2298,7 @@ SubDirs 为空时用模型默认含 `{相机}` 的四层 `{年月日}/{SN}/{相�
   ③ **标题栏 40px → 44px（库默认值）、客户区高度 860 → 864**：给 34px 圆留出上下
   各 5px，业务区仍保持 820px；`smoke.ps1` 找标题栏句柄的判据同步 40 → 44；
   ④ **回归**：`UiProbe` ⑯ 组新增 10 条（GlyphRatio 默认/夹紧/0.6、AddHostItem 会覆盖宿主
-  预设 Margin、宿主 10px 间距生效〔HostArea 宽=34+10+34〕、44px 栏内容纳 34px 按钮、
+  预设 Margin、宿主 10px 间距生效〔HostArea 宽=34+10+34；V3.0.3 起 32+10+32〕、44px 栏内容纳 34px 按钮、
   按钮上下不出宿主区、0.6 墨迹多于 0.5），全量 TestRunner 1150 + UiProbe 684 + 两轮冒烟全绿。
 
 - V2.18.64（2026-12-12，主界面改无边框自绘标题栏 + 【登录】【设置】改图标按钮）：
