@@ -2101,6 +2101,28 @@ SubDirs 为空时用模型默认含 `{相机}` 的四层 `{年月日}/{SN}/{相�
 
 > 本部分保留原 `通讯接入.md` 的版本演进记录，最新在前。
 
+- V3.0.2（2026-12-14，【设置】齿轮按钮沉淀到库 `KxSettingsButton` 双栈）：
+  ① **子模块由 V1.13.0 升到 V1.14.0**（WinForms 程序集 1.13.0 / WPF 程序集 2.10.0）：
+  新增 `Shared/KxIconGeometry.cs`——24×24 网格图标几何唯一事实来源（齿轮外圈 8.4 / 轴孔 3 /
+  8 齿 8.6→10.9，`BuildGearPath()` 生成矢量文本，必须 `InvariantCulture` 格式化）；
+  `Shared/KxIconButtonCore.cs` 增预设常量（壳 34 / 占比 0.6 / 图标 20.4）；
+  两栈各新增 `KxSettingsButton`（齿轮 + Spin 由构造固定），WPF 配 `Generic.xaml` 隐式样式；
+  WinForms `KxIconGlyph.Gear` 改读共享几何（形状逐点零变化）。
+  ② **宿主改用库预设**：主界面标题栏 `btnAbout` 类型改 `KxSettingsButton`，设计器删
+  手设的 `Glyph`/`ClickMotion`、`Size` 由 28×28 改 34×34，`MainForm.cs` 删 `GlyphRatio` 赋值
+  ——四项参数（齿轮 / Spin / 34px / 0.6）此后只在库内维护，宿主零观感变化。
+  `btnLogin`（人像 + Nod）仍按本类常量设 0.6，DPI 缩放与配色逻辑原样保留。
+  ③ **回归锁**：TestRunner ㉚ 组锁齿轮几何表与 path 形态 + 预设常量与控件五项契约；
+  UiProbe ⑯ 组锁预设按钮真实控件（尺寸/图标/动效/占比/无障碍名/离屏墨迹/Spin 不抛异常）
+  + 宿主源码防回退（类型已是库预设、不再手设 Glyph/ClickMotion/GlyphRatio）。
+  ④ **测试可分层/分模块跑**（用户诉求"小改动别每次全量"）：`run-all.ps1` 新增
+  `-Module <别名>`（12 个别名：lib-ui/titlebar/frost-dialog/point-config/settings/report/plc/
+  scan/camera/auth/config/theme-i18n，映射表在脚本顶部 `$Modules`）/ `-Only <方法名,...>`
+  （自动按源码分流到用例层与探针层）/ `-Layers build,tests,...` / `-List`（从源码正则抓
+  `Want("...")` 现列清单）；`TestRunner`/`UiProbe` 收 `--only=` 并有第二道防呆
+  （名字一个都没命中 → 退出码 2，杜绝"0 条用例全绿"）；**按需模式默认不跑冒烟**，
+  交付前/大改动/通讯与混淆相关改动仍须全量。同轮修掉 UiProbe ⑪ 组一处脆弱断言
+  （原来断言时才读 `Cursor.Position`，测试期间光标可能跨屏 → 改为构造前记录屏幕快照）。
 - V3.0.1（2026-12-14，日期时间选择复用库 `KxDateTimePicker`）：
   ① **子模块 `ThirdParty/kaleidoscope` 由 V1.10.5 快进到 V1.13.0**（中间 V1.11.1 Reporting /
   V1.11.2 `KxIconButton` GlyphRatio 默认 0.5→0.75 / V1.12.0 新增 `KxDateTimePicker` /

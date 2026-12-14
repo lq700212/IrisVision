@@ -68,7 +68,7 @@ namespace IrisVision.Views
             this.lblScannerStatus = new System.Windows.Forms.Label();
             this.lblCamPlaceholder = new System.Windows.Forms.Label();
             this.btnLogin = new Kaleidoscope.UI.WinForms.KxIconButton();
-            this.btnAbout = new Kaleidoscope.UI.WinForms.KxIconButton();
+            this.btnAbout = new Kaleidoscope.UI.WinForms.KxSettingsButton();
             this._appTitleBar = new Kaleidoscope.UI.WinForms.KxTitleBar();
             this.btnSettlePiece = new Kaleidoscope.UI.WinForms.KxPillButton();
             this.btnManualSerial = new Kaleidoscope.UI.WinForms.KxPillButton();
@@ -182,16 +182,13 @@ namespace IrisVision.Views
             this.btnLogin.Text = "登录";
             // 
             // btnAbout
-            // 设置图标按钮（V2.18.64 由 88×30 文字胶囊改为 28×28 圆形图标按钮）：
-            // 图标=齿轮（KxIconGlyph.Gear），点击动效=Spin（转一圈 = "打开设置面板"，
-            // 与 WPF 版 KxIconButton 同语义）。点击弹 Controls\DropdownMenu 圆角卡片：
-            // 系统配置 / 软件调试（仅开发者）/ 语言 / 主题 / 数据报表 / 软件授权。
+            // 设置图标按钮（V3.0.2 起改用库内 KxSettingsButton 预设）：
+            // 齿轮图标 + Spin 动效 + 34px 壳 + 图标占比 0.6 全部由库控件构造固定
+            // （与 WPF 版同源），设计器这里只保留位置/命名/无障碍文案。
             this.btnAbout.BackColor = System.Drawing.Color.Transparent;
-            this.btnAbout.Glyph = Kaleidoscope.UI.WinForms.KxIconGlyph.Gear;
-            this.btnAbout.ClickMotion = Kaleidoscope.UI.WinForms.KxIconMotion.Spin;
             this.btnAbout.Location = new System.Drawing.Point(0, 0);
             this.btnAbout.Name = "btnAbout";
-            this.btnAbout.Size = new System.Drawing.Size(28, 28);
+            this.btnAbout.Size = new System.Drawing.Size(34, 34);
             this.btnAbout.TabIndex = 10;
             this.btnAbout.Text = "设置";
             // 
@@ -484,7 +481,7 @@ namespace IrisVision.Views
         private Label lblNg;
         private Label lblSep2;
         private Kaleidoscope.UI.WinForms.KxIconButton btnLogin;   // 登录/账号图标按钮（V2.18.64：88×30 文字胶囊 → 28×28 圆形图标）；未登录=人像，已登录=人像与等级文字同色（V2.18.67 起无右下绿点）
-        private Kaleidoscope.UI.WinForms.KxIconButton btnAbout;   // 设置图标按钮（V2.18.64：88×30 文字胶囊 → 28×28 圆形图标）；齿轮 + Spin 动效，点击弹下拉
+        private Kaleidoscope.UI.WinForms.KxSettingsButton btnAbout;   // 设置图标按钮（V3.0.2 起用库内 KxSettingsButton 预设：齿轮 + Spin + 34px 壳 + 占比 0.6 由控件固定）；点击弹下拉
         private Kaleidoscope.UI.WinForms.KxTitleBar _appTitleBar;  // 顶部自绘标题栏（V2.18.64）：图标+软件名+两个图标按钮+系统三钮
         private Kaleidoscope.UI.WinForms.KxPillButton btnSettlePiece;   // 结算本件按钮（V2.18.12）：从选项下拉移出常驻，高频测试用
         private Label lblPlcStatus;

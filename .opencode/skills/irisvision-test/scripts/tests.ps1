@@ -2,6 +2,13 @@
 # 流程：Roslyn csc 把 TestRunner.cs 编译进 bin\Debug（依赖 dll/Logs 目录天然正确）
 #       → 运行 → 汇总 PASS/FAIL → 删除 runner 临时产物。
 # 退出码：0=全部通过，1=存在失败或编译失败。
+#
+# 【按需模式（V3.0.2）】param -Only：逗号分隔的测试方法名（如 TestIconGlyphPaths,TestRoundUi）。
+#   不传 = 跑全量；传了 = 只跑这些组（TestRunner 侧 --only 解析，名字拼错会失败退出码 2）。
+#   一般不用直接调本脚本，走 run-all.ps1 -Module <别名> / -Only <方法名> 更方便（会自动分层）。
+param(
+    [string]$Only = ""
+)
 $ErrorActionPreference = "Stop"
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 
@@ -38,7 +45,13 @@ if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $runner)) {
 }
 
 # ── 运行（工作目录 bin\Debug；502 被主程序占用时用例自动降级为注入 DataStore 兜底）──
-$output = & $runner 2>&1
+# 按需模式（V3.0.2）：-Only 透传给 runner 的 --only=（TestRunner 侧做过滤与防呆校验）
+$runnerArgs = @()
+if (-not [string]::IsNullOrWhiteSpace($Only)) {
+    Write-Host "[TESTS-ONLY] 只跑指定测试组：$Only"
+    $runnerArgs += "--only=$Only"
+}
+$output = & $runner @runnerArgs 2>&1
 $code   = $LASTEXITCODE
 $output | ForEach-Object { $_ }    # 透传用例输出
 

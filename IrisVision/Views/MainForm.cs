@@ -374,9 +374,10 @@ namespace IrisVision.Views
             //    尺寸按 DPI 在 LayoutAppTitleBarHostItems 里算；这里先塞进容器。
             //    V2.18.65：图标占比从库默认 0.5 提到 0.6——用户反馈"太小、不醒目"，
             //    0.5 时 34px 壳里图标只有 17px，线条视觉重量明显不足（现场截图坐实）。
+            //    V3.0.2：设置按钮改用库内 KxSettingsButton 预设（齿轮 + Spin + 34px 壳 +
+            //    占比 0.6 全部由控件构造固定），这里不再重复赋值；登录按钮仍按本类常量设。
             //    GlyphRatio 是幂等属性（同值直接返回），OnShown 复调也无副作用。
             btnLogin.GlyphRatio = TitleIconButtonGlyphRatio;
-            btnAbout.GlyphRatio = TitleIconButtonGlyphRatio;
             _appTitleBar.AddHostItem(btnLogin);
             _appTitleBar.AddHostItem(btnAbout);
             LayoutAppTitleBarHostItems();
@@ -398,9 +399,18 @@ namespace IrisVision.Views
         // ============================================================
 
         /// <summary>标题栏图标按钮的逻辑边长（像素，运行时按 DeviceDpi 再缩放）。</summary>
+        /// <remarks>
+        /// V3.0.2 起与库内 <c>KxIconButtonCore.SettingsButtonSide</c> 同值（34）：设置按钮
+        /// 用的是库预设 <c>KxSettingsButton</c>，本常量继续给登录按钮与 DPI 缩放使用。
+        /// 两者一旦不一致，标题栏里两个圆钮高度就会差一截——改尺寸请两处一起改。
+        /// </remarks>
         private const int TitleIconButtonSide = 34;
 
         /// <summary>图标边长占按钮短边的比例（库默认 0.5 偏小，见上方注释）。</summary>
+        /// <remarks>
+        /// V3.0.2 起仅登录按钮用它（设置按钮的占比由库预设固定为 0.6，
+        /// 与 <c>KxIconButtonCore.SettingsButtonGlyphRatio</c> 同值）；两处要一起改。
+        /// </remarks>
         private const float TitleIconButtonGlyphRatio = 0.6f;
 
         /// <summary>

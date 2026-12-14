@@ -65,43 +65,101 @@ internal static class UiProbe
                 .Any(m => m.Name == name);
     }
 
+    // ═══ 分模块按需跑（V3.0.2，与 TestRunner 同一套参数约定）═══════════════
+    // 【用法】uitests.ps1 -Only TestAppTitleBarAndIconButton,TestScreenFit
+    //         → csc 编译后以 --only=... 传入；run-all.ps1 -Module <别名> 会翻译成方法名。
+    // 【语义】只跑列出的探针方法；不传 --only = 全量（19 组）。
+    // 【防呆】名字拼错/改名导致一个都没命中 → 直接失败退出码 2，不允许"0 条全绿"。
+    private static HashSet<string> _only;
+    private static readonly HashSet<string> _matched =
+        new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+    private static bool Want(string name)
+    {
+        if (_only == null) return true;
+        if (!_only.Contains(name)) return false;
+        _matched.Add(name);
+        return true;
+    }
+
+    private static void ParseOnlyArg(string[] args)
+    {
+        foreach (var a in args ?? new string[0])
+        {
+            const string prefix = "--only=";
+            if (!a.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) continue;
+            var names = a.Substring(prefix.Length)
+                .Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries)
+                .Select(n => n.Trim())
+                .Where(n => n.Length > 0);
+            var set = new HashSet<string>(names, StringComparer.OrdinalIgnoreCase);
+            if (set.Count > 0) _only = set;
+        }
+        if (_only != null)
+        {
+            Console.WriteLine("[ONLY] 按需模式：只跑 " + _only.Count + " 个探针组 → "
+                + string.Join(",", _only));
+        }
+    }
+
     [STAThread]
-    private static int Main()
+    private static int Main(string[] args)
     {
         Console.OutputEncoding = Encoding.UTF8;
+        ParseOnlyArg(args);
+        var sw = System.Diagnostics.Stopwatch.StartNew();
         try { RunAll(); }
         catch (Exception ex)
         {
             Console.WriteLine("[FATAL] UI 探针异常：" + ex);
             return 1;
         }
+        sw.Stop();
         Console.WriteLine();
-        Console.WriteLine("════════ 汇总：通过 " + _pass + " / 失败 " + _fail + " ════════");
+        if (_only != null)
+        {
+            var missing = _only.Where(n => !_matched.Contains(n)).ToList();
+            if (missing.Count > 0)
+            {
+                Console.WriteLine("[FATAL] --only 里这些探针组不存在（拼错或已改名）："
+                    + string.Join(",", missing));
+                Console.WriteLine("        可用名字见：run-all.ps1 -List");
+                return 2;
+            }
+            Console.WriteLine("════════ 按需模式通过 " + _pass + " / 失败 " + _fail
+                + "（" + _only.Count + " 组，耗时 " + sw.Elapsed.TotalSeconds.ToString("n1") + "s）════════");
+        }
+        else
+        {
+            Console.WriteLine("════════ 汇总：通过 " + _pass + " / 失败 " + _fail
+                + "（耗时 " + sw.Elapsed.TotalSeconds.ToString("n1") + "s）════════");
+        }
         foreach (var f in Failures) Console.WriteLine("  FAIL: " + f);
         return _fail == 0 ? 0 : 1;
     }
 
+    // 【维护约定】新增探针方法必须在这里加一行 Want(...)；run-all.ps1 -List 靠抓本段名字。
     private static void RunAll()
     {
-        TestWindowPointGrid();
-        TestWindowEditing();
-        TestPointWheelForm();
-        TestModelIndexForm();
-        TestSerialDialogs();
-        TestActivationForm();
-        TestSettingsS7Page();
-        TestReportForm();
-        TestDirTreeEditForm();
-        TestPillButtonFontOwnership();
-        TestDropdownMenu();
-        TestScreenFit();
-        TestLoginFormLayout();
-        TestNumericUpDownShellAndDevModeGrid();
-        TestRoundPathDoubleShift();
-        TestMainFormWindowCorners();
-        TestPillEdgeAndShellHeight();
-        TestAppTitleBarAndIconButton();
-        TestWindowEnabledByModel();
+        if (Want("TestWindowPointGrid")) TestWindowPointGrid();
+        if (Want("TestWindowEditing")) TestWindowEditing();
+        if (Want("TestPointWheelForm")) TestPointWheelForm();
+        if (Want("TestModelIndexForm")) TestModelIndexForm();
+        if (Want("TestSerialDialogs")) TestSerialDialogs();
+        if (Want("TestActivationForm")) TestActivationForm();
+        if (Want("TestSettingsS7Page")) TestSettingsS7Page();
+        if (Want("TestReportForm")) TestReportForm();
+        if (Want("TestDirTreeEditForm")) TestDirTreeEditForm();
+        if (Want("TestPillButtonFontOwnership")) TestPillButtonFontOwnership();
+        if (Want("TestDropdownMenu")) TestDropdownMenu();
+        if (Want("TestScreenFit")) TestScreenFit();
+        if (Want("TestLoginFormLayout")) TestLoginFormLayout();
+        if (Want("TestNumericUpDownShellAndDevModeGrid")) TestNumericUpDownShellAndDevModeGrid();
+        if (Want("TestRoundPathDoubleShift")) TestRoundPathDoubleShift();
+        if (Want("TestMainFormWindowCorners")) TestMainFormWindowCorners();
+        if (Want("TestPillEdgeAndShellHeight")) TestPillEdgeAndShellHeight();
+        if (Want("TestAppTitleBarAndIconButton")) TestAppTitleBarAndIconButton();
+        if (Want("TestWindowEnabledByModel")) TestWindowEnabledByModel();
     }
 
     // ─────────── ⑪ 屏幕适配：真实弹窗 × 四档工作区（V2.18.42）───────────
@@ -2386,6 +2444,13 @@ internal static class UiProbe
             }
         };
 
+        // 【V3.0.2 修脆弱断言】遮罩的"全屏"= 构造那一刻鼠标所在屏（KxFrostForm 构造里读
+        // Cursor.Position）。旧写法在**断言那一刻**再读一次 Screen.FromPoint(Cursor.Position)，
+        // 而本探针文件第 4640 行附近会临时移动光标再恢复、再加上人工操作鼠标，两时刻光标可能
+        // 已在不同屏 → 断言凭空失败（本机双屏实测坐实，与产品代码无关）。
+        // 正解：构造前记录一次，断言只跟这份快照比 —— 语义仍是"窗体盖住构造时鼠标所在屏"。
+        var screenAtCreate = Screen.FromPoint(Cursor.Position).Bounds;
+
         var form = new PointWheelForm(12, "U171-A", cams, 2, 10,
             (camId, st) => st % 5,
             (camId, st) => st == 3
@@ -2787,8 +2852,9 @@ internal static class UiProbe
             // ── ⑩ 固定像素布局锚点（V2.18.40 全屏毛玻璃遮罩：内容区 560×560 屏幕居中） ──
             // 窗体本身覆盖鼠标所在屏幕（无边框全屏遮罩），表盘/按钮固定在屏幕中央的
             // 560×560 内容区里——控件坐标 = 内容区坐标 + 居中偏移(_ox/_oy)。
-            var screen = Screen.FromPoint(Cursor.Position);
-            Eq("窗体是全屏遮罩（Bounds=鼠标所在屏幕）", screen.Bounds, form.Bounds);
+            // ⚠️ 必须与"构造前"的快照比（见上方 screenAtCreate 注释）：
+            //    断言时再读 Cursor.Position 会受测试期间光标漂移影响，双屏机器上必现假失败。
+            Eq("窗体是全屏遮罩（Bounds=构造时鼠标所在屏幕）", screenAtCreate, form.Bounds);
             Check("全屏窗口 TopMost（盖住任务栏）+ 无边框 + 手动定位",
                 form.TopMost && form.FormBorderStyle == FormBorderStyle.None
                 && form.StartPosition == FormStartPosition.Manual);
@@ -4448,6 +4514,37 @@ internal static class UiProbe
                 Check("IsNudging 开关不抛异常", true);
             }
 
+            // —— ②-补2 V3.0.2：库内设置按钮预设 KxSettingsButton ——
+            // 锁的是"宿主主界面【设置】按钮的原样沉淀"：齿轮 + Spin + 34px 壳 + 图标占比 0.6
+            // 四项由控件构造固定，宿主放进标题栏后不必再逐个赋值（抄漏任一项就退化：
+            // 漏动效=点了没反应、漏占比=齿轮贴圆边）。
+            using (var settingsBtn = new KxSettingsButton())
+            {
+                Eq("V3.0.2 KxSettingsButton 壳 34×34", new Size(34, 34), settingsBtn.Size);
+                Eq("V3.0.2 KxSettingsButton 图标 = 齿轮", KxIconGlyph.Gear, settingsBtn.Glyph);
+                Eq("V3.0.2 KxSettingsButton 动效 = Spin（点击转一圈）", KxIconMotion.Spin, settingsBtn.ClickMotion);
+                Eq("V3.0.2 KxSettingsButton 图标占比 0.6", 0.6f, settingsBtn.GlyphRatio);
+                Eq("V3.0.2 KxSettingsButton 无障碍名 = 设置", "设置", settingsBtn.AccessibleName);
+
+                // 离屏绘制：34px 壳里必须真的画得出齿轮墨迹（几何/缩放链路完整）。
+                using (var bmp = new Bitmap(34, 34))
+                {
+                    settingsBtn.DrawToBitmap(bmp, new Rectangle(0, 0, 34, 34));
+                    int ink = 0;
+                    for (int y = 0; y < 34; y++)
+                        for (int x = 0; x < 34; x++)
+                        {
+                            var c = bmp.GetPixel(x, y);
+                            if (c.R < 200 || c.G < 200 || c.B < 200) ink++;
+                        }
+                    Check("V3.0.2 预设按钮壳内画得出齿轮墨迹（实测 " + ink + " px）", ink > 80);
+                }
+
+                bool presetSpinOk = true;
+                try { settingsBtn.PerformClick(); } catch { presetSpinOk = false; }
+                Check("V3.0.2 预设按钮 Spin 动效执行不抛异常", presetSpinOk);
+            }
+
             // —— ②-补 V2.18.66：角色等级文字（库 V1.10.0）——
             // 三条不变式：
             //   ① 默认关闭 → 测量/绘制都保持纯正方形（老宿主零影响，不能悄悄变宽）；
@@ -4742,6 +4839,32 @@ internal static class UiProbe
                             mainSrc, @"btnLogin\s*\.\s*BadgeVisible\s*="));
                     Check("V2.18.67 登录状态仍由等级文字表达（ShowRoleText 赋值保留）",
                         mainSrc.Contains("btnLogin.ShowRoleText = signed;"));
+                }
+
+                // V3.0.2：宿主【设置】按钮改用库预设 KxSettingsButton（齿轮 + Spin + 34px 壳 +
+                // 图标占比 0.6 全由控件构造固定）。防回退点 = 宿主不得再逐项赋值——
+                // 那等于绕过预设，将来库调参宿主也不会跟随（正是这次沉淀要消灭的重复）。
+                string mainDesignerCs = Path.Combine(AppDomain.CurrentDomain.BaseDirectory,
+                    @"..\..\..\IrisVision\Views\MainForm.Designer.cs");
+                if (!File.Exists(mainDesignerCs))
+                {
+                    Check("V3.0.2 定位 MainForm.Designer.cs 源码（探针运行目录异常时会失败）", false);
+                }
+                else
+                {
+                    string designSrc = File.ReadAllText(mainDesignerCs);
+                    Check("V3.0.2 宿主【设置】按钮类型 = 库预设 KxSettingsButton",
+                        System.Text.RegularExpressions.Regex.IsMatch(
+                            designSrc, @"btnAbout\s*=\s*new\s+Kaleidoscope\.UI\.WinForms\.KxSettingsButton\s*\(\s*\)"));
+                    Check("V3.0.2 宿主不再给【设置】按钮手设 Glyph（预设已含齿轮）",
+                        !System.Text.RegularExpressions.Regex.IsMatch(
+                            designSrc, @"btnAbout\s*\.\s*Glyph\s*="));
+                    Check("V3.0.2 宿主不再给【设置】按钮手设 ClickMotion（预设已含 Spin）",
+                        !System.Text.RegularExpressions.Regex.IsMatch(
+                            designSrc, @"btnAbout\s*\.\s*ClickMotion\s*="));
+                    Check("V3.0.2 宿主不再给【设置】按钮手设 GlyphRatio（预设已含 0.6）",
+                        !System.Text.RegularExpressions.Regex.IsMatch(
+                            File.ReadAllText(mainFormCs), @"btnAbout\s*\.\s*GlyphRatio\s*="));
                 }
 
                 form.Close();

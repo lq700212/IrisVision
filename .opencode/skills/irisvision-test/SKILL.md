@@ -7,6 +7,9 @@ IrisVision（WinForms/.NET Framework 4.7.2）项目专属的**构建验证 + 回
 
 - 用户要求"冒烟测试""跑一下测试""验证一下改动没破坏功能"时；
 - 每次完成代码改动、构建通过之后，作为交付前的标准验证步骤；
+- **小改动（改一个按钮/一个纯函数/一份文档）**：用 `-Module <别名>` 或 `-Only <方法名>` 只跑相关组
+  （几秒~几十秒），别每次全量（见下方"按需分模块跑"）;
+- **交付前 / 大改动 / 动了通讯协议、混淆相关代码**：必须全量 `run-all.ps1`；
 - 排查"这次改动是否引入回归"时；
 - **出混淆发布包时**：`build-obfuscated.ps1` 之后必须补跑 `run-e2e-obf.ps1`
   （验证混淆没有破坏 PLC/扫码枪/相机/S7 四条通讯链路）。
@@ -32,15 +35,73 @@ powershell -File ".opencode\skills\irisvision-test\scripts\uitests.ps1"
 powershell -File ".opencode\skills\irisvision-test\scripts\smoke.ps1"
 ```
 
-总入口支持跳层：`run-all.ps1 -SkipBuild` / `-SkipUi` / `-SkipSmoke`（改文档后只想快验一次时用）。
+总入口支持跳层：`run-all.ps1 -SkipBuild` / `-SkipUi` / `-SkipSmoke`（改文档后只想快验一次时用）；
+想精确到"跑哪几层"用 `-Layers build,tests`（**显式给 `-Layers` 时 `-Skip*` 不再叠加生效**）。
+
+### 按需分模块跑（V3.0.2，小改动不必全量）
+
+全量一轮要几分钟（1320 条用例 + 784 条探针 + 两轮真实 exe 冒烟）。改一个按钮、一个纯函数时，
+只跑相关组通常 **5~20 秒**出结果：
+
+```powershell
+# ① 按模块别名（推荐，不用记方法名；别名 → 组名的映射表就在 run-all.ps1 顶部 $Modules）
+powershell -ExecutionPolicy Bypass -File ".opencode\skills\irisvision-test\scripts\run-all.ps1" -Module lib-ui
+
+# ② 按测试方法名（可精确指定；用例组与探针组会自动分流到对应层）
+powershell -ExecutionPolicy Bypass -File "...\run-all.ps1" -Only TestIconGlyphPaths,TestAppTitleBarAndIconButton
+
+# ③ 查所有可用名字（模块别名 + 34 个用例组 + 19 个探针组）
+powershell -ExecutionPolicy Bypass -File "...\run-all.ps1" -List
+
+# ④ 只跑某几层（改文档/只改纯逻辑时省掉 UI 与冒烟）
+powershell -ExecutionPolicy Bypass -File "...\run-all.ps1" -Layers build,tests
+```
+
+| 模块别名 | 改这些文件时用 |
+| --- | --- |
+| `lib-ui` | 库 UI 控件族：圆角/胶囊/图标按钮/标题栏/下拉菜单/主题桥接 |
+| `titlebar` | 主窗体自绘标题栏 / 图标按钮 / 屏幕适配 |
+| `frost-dialog` | 毛玻璃与弹窗（`KxFrostForm`/`KxFrostDialog`/弹窗窗口策略） |
+| `point-config` | 窗口点位/型号/拖拽换位/光环转盘/点位表 |
+| `settings` | 设置窗体：配置模型/菜单权限/S7 配置页/数字框套壳 |
+| `report` | 数据报表 / Excel 导出 / 日期时间选择 |
+| `plc` | PLC 协议：ASCII 打包 / 从站往返 / 协调器 / S7 中转 |
+| `scan` | 扫码枪：错误文本过滤 / 串口与 TCP / 补录弹窗 |
+| `camera` | 相机指令与判定 / 存图归档与清理 |
+| `auth` | 软件授权 / 账号密码 / 登录框 |
+| `config` | 配置模型与迁移（`ConfigStore`/`AppConfig`/布局） |
+| `theme-i18n` | 深浅色主题 / 中英切换 / 杂项默认值 |
+
+**四条设计口径（改这个 skill 时别破坏）**：
+
+1. **防呆优先于方便**：`-Only`/`-Module` 里出现不存在的名字 → `run-all.ps1` 立即失败退出码 1；
+   绕过它直接调 `tests.ps1 -Only` / `uitests.ps1 -Only` 时，`TestRunner`/`UiProbe` 侧还有第二道防线
+   （传了 `--only=` 却一个都没命中 → 退出码 2）。**绝不允许"0 条用例 + 全绿"**——那比没跑更危险。
+2. **名字来源单一**：`run-all.ps1 -List` 是从 `TestRunner.cs`/`UiProbe.cs` 源码里抓 `Want("方法名")`，
+   `$Modules` 里的名字也会逐个校验存在性。所以**新增测试方法必须写 `Want(...)` 那一行**，
+   方法改名后模块表腐烂会立刻报错，而不是静默少跑一组。
+3. **按需模式默认不含冒烟**：冒烟要启动真实 exe 两轮（约 20 秒），只有显式 `-Layers ...,smoke` 才跑。
+   **交付前/大改动/动了通讯协议或混淆相关代码 ⇒ 仍必须全量 `run-all.ps1`**（无参数）。
+4. **改了模块表要重跑一遍验证**：`-Module <新别名>` 至少跑一次确认组名都能命中。
+
+**选哪层 / 哪组的判定表**（改完代码自查）：
+
+| 改动位置 | 建议命令 |
+| --- | --- |
+| 只改 Markdown/注释/文档 | `-Layers build`（或干脆不跑） |
+| 库内纯函数（几何/动效数值/布局计算） | `-Module lib-ui` 或 `-Only <对应组>` |
+| 宿主某个弹窗的布局/控件 | `-Module <对应别名>`，如 `report`/`settings`/`frost-dialog` |
+| PLC/相机/扫码枪协议与状态机 | `-Module plc` / `-Module camera` / `-Module scan`（**交付前再全量**） |
+| 配置模型字段/迁移 | `-Module config`（**交付前再全量**） |
+| 混淆相关（`obfuscar.xml`/发布脚本/下拉绑定） | **全量 + `run-e2e-obf.ps1`**，不含糊 |
 
 ## 四层测试设计 + 发布前专项（V2.15.x 起 UI 交互独立成层）
 
 | 层 | 脚本 | 验什么 | 依赖 |
 | --- | --- | --- | --- |
 | 构建 | build.ps1 + check-branding.ps1 | MSBuild Debug 编译零 error，产出 bin/Debug/IrisVision.exe；check-branding 品牌检查（V2.16.5：app.ico 七层齐全 + csproj ApplicationIcon 接线 + exe 产品名 IrisVision/中文说明 + 内嵌图标可提取） | MSBuild |
-| 用例集 | tests.ps1 + TestRunner.cs | 纯逻辑回归（**1269 条**）：SN/型号 ASCII 打包、PLC 从站读写往返、配置默认值与新旧 json 兼容、扫码错误文本过滤、窗口布局统一模型、点位→程序号映射、密码哈希与 DPAPI、**S7-300 中转（偏移/按位写/条码 String/新件清零）**、**本地报表与 XLSX 导出**、**软件授权 ECDsa**、**用户系统**、I18n、**屏幕适配 UiLayout**、**KxIconButton 角色文字与动效内核**、**登录框下拉箭头几何 `InputDropdownArrow.ComputeBounds`**、**弹窗窗口策略 `KxDialogWindowPolicy`（任务栏/owner/覆盖矩形/离场哨兵，两栈共享）**、**混淆安全（V2.18.71：点位表窗体真实构造 + 下拉 DataTable 契约 + 源码白名单防回退）** 等 | 无设备（离线可跑；反射调用 private 成员，走真实代码路径；文件链路用临时目录 harness 自删） |
-| UI 交互 | uitests.ps1 + UiProbe.cs | 真实窗体行为（**737 条**）：点位矩阵/光环转盘/毛玻璃遮罩（含 V2.18.69 应用区域收窄 `CoverOwner`/`CoverBounds`/`ResolveCoverBounds`、V2.18.70 弹窗不进任务栏与 owner 挂载源码防回退）/圆角控件族/自绘标题栏与图标按钮/屏幕适配 9 弹窗×4 档/报表窗布局/数字框不套壳/表格 Fill 列宽/圆角路径包围盒/登录框历史账号箭头与菜单锚点 等 | 无设备（窗体放屏幕外，不打断用户） |
+| 用例集 | tests.ps1 + TestRunner.cs | 纯逻辑回归（**1320 条**）：SN/型号 ASCII 打包、PLC 从站读写往返、配置默认值与新旧 json 兼容、扫码错误文本过滤、窗口布局统一模型、点位→程序号映射、密码哈希与 DPAPI、**S7-300 中转（偏移/按位写/条码 String/新件清零）**、**本地报表与 XLSX 导出**、**软件授权 ECDsa**、**用户系统**、I18n、**屏幕适配 UiLayout**、**KxIconButton 角色文字与动效内核**、**登录框下拉箭头几何 `InputDropdownArrow.ComputeBounds`**、**弹窗窗口策略 `KxDialogWindowPolicy`（任务栏/owner/覆盖矩形/离场哨兵，两栈共享）**、**混淆安全（V2.18.71：点位表窗体真实构造 + 下拉 DataTable 契约 + 源码白名单防回退）**、**齿轮几何单源与 `KxSettingsButton` 五项契约（V3.0.2）** 等 | 无设备（离线可跑；反射调用 private 成员，走真实代码路径；文件链路用临时目录 harness 自删） |
+| UI 交互 | uitests.ps1 + UiProbe.cs | 真实窗体行为（**784 条**）：点位矩阵/光环转盘/毛玻璃遮罩（含 V2.18.69 应用区域收窄 `CoverOwner`/`CoverBounds`/`ResolveCoverBounds`、V2.18.70 弹窗不进任务栏与 owner 挂载源码防回退）/圆角控件族/自绘标题栏与图标按钮/屏幕适配 9 弹窗×4 档/报表窗布局/数字框不套壳/表格 Fill 列宽/圆角路径包围盒/登录框历史账号箭头与菜单锚点/库预设 `KxSettingsButton` 与宿主源码防回退（V3.0.2） 等 | 无设备（窗体放屏幕外，不打断用户） |
 | 冒烟 | smoke.ps1 | 启动真实 exe → 进程存活 ≥8s → 当日日志含"PLC 从站建站/上电初始化"关键字 → **主窗体自绘标题栏 4 组检查（无 WS_CAPTION/铺满工作区/最大化↔窗口化双向）** → 强制关闭再启动一轮防"二次启动崩" | 无设备（相机/扫码枪连不上只出 WARN，不影响判定） |
 
 ### 发布前专项：混淆产物端到端通讯（不进 run-all）
@@ -92,6 +153,10 @@ Python 3.13 的 `threading.Thread.__init__` 里有 `self._handle = _ThreadHandle
 
 ## 测试用例维护约定
 
+- **新增测试方法必须同时做两件事**（V3.0.2 起，否则按需模式永远选不到它）：
+  ① 在 `TestRunner.RunAll()`（或 `UiProbe.RunAll()`）里写一行 `if (Want("TestMethodName")) TestMethodName();`；
+  ② 若它属于某个功能模块，把名字加进 `run-all.ps1` 的 `$Modules` 对应别名（`Runner`/`Ui` 数组）。
+  **格式别改**——`-List` 与本脚本的模块校验都靠正则抓 `Want("名字")`。
 - 新增**纯逻辑**功能（协议打包/配置兜底/过滤规则/布局计算等）→ 在 `scripts/TestRunner.cs` 对应分组里补用例；
 - 新增**通讯协议行为**（PLC 寄存器/相机指令/扫码枪时序/S7 位）→ 在 `scripts/e2e-mock.py` 里补对应
   mock 组件与断言（发布前专项就是"协议级回归"）；只改 UI 断言优先级的话不必动它；

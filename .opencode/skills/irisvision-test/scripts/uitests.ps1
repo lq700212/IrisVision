@@ -4,6 +4,13 @@
 # 流程：Roslyn csc 把 UiProbe.cs 编译进 bin\Debug（/r:IrisVision.exe，同一份实现）
 #       → 运行（[STAThread]，WinForms 要求单线程套间）→ 汇总 PASS/FAIL → 删除临时产物。
 # 退出码：0=全部通过；1=存在失败或编译失败。
+#
+# 【按需模式（V3.0.2）】param -Only：逗号分隔的探针方法名（如 TestAppTitleBarAndIconButton）。
+#   不传 = 跑全量；传了 = 只跑这些组（UiProbe 侧 --only 解析，名字拼错会失败退出码 2）。
+#   一般走 run-all.ps1 -Module <别名> / -Only <方法名> 更省事（会自动分层）。
+param(
+    [string]$Only = ""
+)
 $ErrorActionPreference = "Stop"
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 
@@ -42,7 +49,13 @@ if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $probe)) {
 #    故只认探针进程的退出码，stderr 内容原样透传给人工看。
 $prevEap = $ErrorActionPreference
 $ErrorActionPreference = "Continue"
-$output = & $probe 2>&1
+# 按需模式（V3.0.2）：-Only 透传给探针的 --only=（UiProbe 侧做过滤与防呆校验）
+$probeArgs = @()
+if (-not [string]::IsNullOrWhiteSpace($Only)) {
+    Write-Host "[UITESTS-ONLY] 只跑指定探针组：$Only"
+    $probeArgs += "--only=$Only"
+}
+$output = & $probe @probeArgs 2>&1
 $code   = $LASTEXITCODE
 $ErrorActionPreference = $prevEap
 $output | ForEach-Object { $_ }    # 透传用例输出

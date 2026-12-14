@@ -93,56 +93,122 @@ internal static class TestRunner
         Console.WriteLine("── " + title + " ──");
     }
 
-    private static int Main()
+    // ═══ 分模块按需跑（V3.0.2，用户诉求："小改动别每次全量"）═══════════════
+    // 【为什么】全量 1300+ 条、跑一轮几分钟；改一个按钮/一个纯函数时没必要全量。
+    // 【用法】tests.ps1 -Only TestIconGlyphPaths,TestRoundUi
+    //         → csc 编译后以 --only=TestIconGlyphPaths,TestRoundUi 传入这里。
+    // 【语义】只跑列出的测试方法（逗号分隔、大小写不敏感）；不传 --only = 跑全量。
+    //         只想按"模块别名"跑（不记方法名）用 run-all.ps1 -Module <别名>。
+    // 【防呆】名字拼错 / 方法改名 → 一个都没命中时【直接失败退出码 2】，
+    //         绝不出现"0 条用例、全绿通过"的假象（这也是最容易踩的坑）。
+    private static HashSet<string> _only;
+    private static readonly HashSet<string> _matched =
+        new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>该测试组本轮要不要跑；命中记入 _matched 供结尾防呆校验。</summary>
+    private static bool Want(string name)
     {
+        if (_only == null) return true;
+        if (!_only.Contains(name)) return false;
+        _matched.Add(name);
+        return true;
+    }
+
+    /// <summary>解析 --only=a,b,c；空/未传一律回退全量模式。</summary>
+    private static void ParseOnlyArg(string[] args)
+    {
+        foreach (var a in args ?? new string[0])
+        {
+            const string prefix = "--only=";
+            if (!a.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) continue;
+            var names = a.Substring(prefix.Length)
+                .Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries)
+                .Select(n => n.Trim())
+                .Where(n => n.Length > 0);
+            var set = new HashSet<string>(names, StringComparer.OrdinalIgnoreCase);
+            if (set.Count > 0) _only = set;
+        }
+        if (_only != null)
+        {
+            Console.WriteLine("[ONLY] 按需模式：只跑 " + _only.Count + " 个测试组 → "
+                + string.Join(",", _only));
+        }
+    }
+
+    private static int Main(string[] args)
+    {
+        ParseOnlyArg(args);
+        var sw = System.Diagnostics.Stopwatch.StartNew();
         try { RunAll(); }
         catch (Exception ex)
         {
             Console.WriteLine("[FATAL] 测试框架异常：" + ex);
             return 1;
         }
+        sw.Stop();
         Console.WriteLine();
-        Console.WriteLine("════════ 汇总：通过 " + _pass + " / 失败 " + _fail + " ════════");
+        if (_only != null)
+        {
+            // 防呆：给了名字却一个都没命中，说明名字写错/方法改名——必须报错，
+            // 否则"0 条用例 + 退出码 0"会被当成测试通过（假绿比没跑更危险）。
+            var missing = _only.Where(n => !_matched.Contains(n)).ToList();
+            if (missing.Count > 0)
+            {
+                Console.WriteLine("[FATAL] --only 里这些测试组不存在（拼错或已改名）："
+                    + string.Join(",", missing));
+                Console.WriteLine("        可用名字见：run-all.ps1 -List");
+                return 2;
+            }
+            Console.WriteLine("════════ 按需模式通过 " + _pass + " / 失败 " + _fail
+                + "（" + _only.Count + " 组，耗时 " + sw.Elapsed.TotalSeconds.ToString("n1") + "s）════════");
+        }
+        else
+        {
+            Console.WriteLine("════════ 汇总：通过 " + _pass + " / 失败 " + _fail
+                + "（耗时 " + sw.Elapsed.TotalSeconds.ToString("n1") + "s）════════");
+        }
         foreach (var f in _failures) Console.WriteLine("  FAIL: " + f);
         return _fail == 0 ? 0 : 1;
     }
 
+    // 【维护约定】新增测试方法时必须在这里加一行 Want(...)，否则 --only 永远选不到它
+    //   （全量模式不受影响）。run-all.ps1 -List 是从本段源码里抓名字的，格式别改。
     private static void RunAll()
     {
-        TestAsciiPacking();       // ① V2.15.17 核心
-        TestPlcSlaveRoundTrip();  // ②
-        TestConfigModel();        // ③
-        TestScanFilter();         // ④
-        TestWindowLayout();       // ⑤
-        TestStationProgramMap();  // ⑥
-        TestSecurity();           // ⑦
-        TestWindowPointGridCells(); // ⑩ V2.15.x：窗口点位配置表下拉取值（防"改完回退成候选第一项"）
-        TestCameraParseResult();    // ⑫ 相机判定解析（无网络，纯内存反射）
-        TestCameraCmdValidate();    // ⑬ 相机指令校验（无设备防御分支，短超时127.0.0.1）
-        TestImageTemplate();        // ⑭ 存图模板与路径渲染（纯内存）
-        TestImageFiles();           // ⑮ 存图文件链路（临时目录 harness，测完自删）
-        TestImageCleanup();         // ⑮ 清理日期判定（临时目录 harness，测完自删）
-        TestCoordPure();            // ⑯ 协调器纯函数（反射 + 内存协调器，Timer 不启动）
-        TestCoordDeliver();         // ⑰ SN分流与PLC分支（含注入 DataStore，与②组同手法）
-        TestConfigMigrate();        // ⑱ 配置迁移与兜底（纯内存反射调 ApplyDefaults 子步骤）
-        TestScanSerial();           // ⑲ 扫码串口与TCP约定（无设备）
-        TestMisc2();                // ⑳ 杂项（全纯内存/内存控件，I18n/主题状态结尾还原）
-        TestAppTheme();           // ⑪ V2.16.2：深色/浅色主题（改全局主题状态，放 I18n 紧前，结尾还原浅色）
-        TestSoftActivation();     // ㉑ V2.18.4 软件授权（ECDsa：临时密钥签发验签 + 门禁隔离，不碰真私钥）
-        TestAboutPopupSize();       // ㉒ V2.18.24 下拉菜单卡片尺寸（纯函数，无窗口可跑）
-        TestS7Relay();              // ㉓ V2.18.0 S7-300 中转（配置/偏移/Boolean 写法/条码截断，不连真 PLC）
-        TestReportService();        // ㉔ V2.18.2 本地数据报表（临时目录建库，件级+点位级查询）
-        TestXlsxExport();           // ㉕ V2.18.3 报表导出 Excel（零依赖 XLSX 生成器，临时文件）
-        TestRoundUi();              // ㉖ V2.18.13 圆角/胶囊控件族（纯内存控件，无窗口）
-        TestUserSystem();           // ㉗ V2.18.16 正式用户系统（临时文件隔离，不碰生产账号表）
-        TestMenuPermission();       // ㉘ V2.18.19 设置菜单权限（系统配置 ≥ admin / 软件调试仅开发者）
-        TestUiLayout();             // ㉙ V2.18.42 屏幕适配纯函数（ScaleFor 宽高取小/上下限/非法入参）
-        TestIconGlyphPaths();       // ㉚ V2.18.64 图标路径几何（自绘标题栏图标按钮，纯函数）
-        TestInputDropArrow();       // ㉛ V2.18.68 历史账号下拉箭头几何（登录框，纯函数）
-        TestDialogWindowPolicy();   // ㉜ V2.18.70 弹窗窗口策略（两栈共享：不进任务栏/owner/覆盖矩形/离场）
-        TestObfuscationSafety();    // ㉝ V2.18.71 混淆安全（下拉绑定不得依赖类型成员反射）
-        TestDateTimePickerReuse();  // ㉞ V3.0.1 日期时间选择复用库控件（纯逻辑 + 源码防回退）
-        TestI18n();               // ⑧ 放最后（改全局语言状态）
+        if (Want("TestAsciiPacking"))       TestAsciiPacking();       // ① V2.15.17 核心
+        if (Want("TestPlcSlaveRoundTrip"))  TestPlcSlaveRoundTrip();  // ②
+        if (Want("TestConfigModel"))        TestConfigModel();        // ③
+        if (Want("TestScanFilter"))         TestScanFilter();         // ④
+        if (Want("TestWindowLayout"))       TestWindowLayout();       // ⑤
+        if (Want("TestStationProgramMap"))  TestStationProgramMap();  // ⑥
+        if (Want("TestSecurity"))           TestSecurity();           // ⑦
+        if (Want("TestWindowPointGridCells")) TestWindowPointGridCells(); // ⑩ V2.15.x：窗口点位配置表下拉取值（防"改完回退成候选第一项"）
+        if (Want("TestCameraParseResult"))  TestCameraParseResult();    // ⑫ 相机判定解析（无网络，纯内存反射）
+        if (Want("TestCameraCmdValidate"))  TestCameraCmdValidate();    // ⑬ 相机指令校验（无设备防御分支，短超时127.0.0.1）
+        if (Want("TestImageTemplate"))      TestImageTemplate();        // ⑭ 存图模板与路径渲染（纯内存）
+        if (Want("TestImageFiles"))         TestImageFiles();           // ⑮ 存图文件链路（临时目录 harness，测完自删）
+        if (Want("TestImageCleanup"))       TestImageCleanup();         // ⑮ 清理日期判定（临时目录 harness，测完自删）
+        if (Want("TestCoordPure"))          TestCoordPure();            // ⑯ 协调器纯函数（反射 + 内存协调器，Timer 不启动）
+        if (Want("TestCoordDeliver"))       TestCoordDeliver();         // ⑰ SN分流与PLC分支（含注入 DataStore，与②组同手法）
+        if (Want("TestConfigMigrate"))      TestConfigMigrate();        // ⑱ 配置迁移与兜底（纯内存反射调 ApplyDefaults 子步骤）
+        if (Want("TestScanSerial"))         TestScanSerial();           // ⑲ 扫码串口与TCP约定（无设备）
+        if (Want("TestMisc2"))              TestMisc2();                // ⑳ 杂项（全纯内存/内存控件，I18n/主题状态结尾还原）
+        if (Want("TestAppTheme"))           TestAppTheme();           // ⑪ V2.16.2：深色/浅色主题（改全局主题状态，放 I18n 紧前，结尾还原浅色）
+        if (Want("TestSoftActivation"))     TestSoftActivation();     // ㉑ V2.18.4 软件授权（ECDsa：临时密钥签发验签 + 门禁隔离，不碰真私钥）
+        if (Want("TestAboutPopupSize"))     TestAboutPopupSize();       // ㉒ V2.18.24 下拉菜单卡片尺寸（纯函数，无窗口可跑）
+        if (Want("TestS7Relay"))            TestS7Relay();              // ㉓ V2.18.0 S7-300 中转（配置/偏移/Boolean 写法/条码截断，不连真 PLC）
+        if (Want("TestReportService"))      TestReportService();        // ㉔ V2.18.2 本地数据报表（临时目录建库，件级+点位级查询）
+        if (Want("TestXlsxExport"))         TestXlsxExport();           // ㉕ V2.18.3 报表导出 Excel（零依赖 XLSX 生成器，临时文件）
+        if (Want("TestRoundUi"))            TestRoundUi();              // ㉖ V2.18.13 圆角/胶囊控件族（纯内存控件，无窗口）
+        if (Want("TestUserSystem"))         TestUserSystem();           // ㉗ V2.18.16 正式用户系统（临时文件隔离，不碰生产账号表）
+        if (Want("TestMenuPermission"))     TestMenuPermission();       // ㉘ V2.18.19 设置菜单权限（系统配置 ≥ admin / 软件调试仅开发者）
+        if (Want("TestUiLayout"))           TestUiLayout();             // ㉙ V2.18.42 屏幕适配纯函数（ScaleFor 宽高取小/上下限/非法入参）
+        if (Want("TestIconGlyphPaths"))     TestIconGlyphPaths();       // ㉚ V2.18.64 图标路径几何（自绘标题栏图标按钮，纯函数）
+        if (Want("TestInputDropArrow"))     TestInputDropArrow();       // ㉛ V2.18.68 历史账号下拉箭头几何（登录框，纯函数）
+        if (Want("TestDialogWindowPolicy")) TestDialogWindowPolicy();   // ㉜ V2.18.70 弹窗窗口策略（两栈共享：不进任务栏/owner/覆盖矩形/离场）
+        if (Want("TestObfuscationSafety"))  TestObfuscationSafety();    // ㉝ V2.18.71 混淆安全（下拉绑定不得依赖类型成员反射）
+        if (Want("TestDateTimePickerReuse")) TestDateTimePickerReuse(); // ㉞ V3.0.1 日期时间选择复用库控件（纯逻辑 + 源码防回退）
+        if (Want("TestI18n"))               TestI18n();               // ⑧ 放最后（改全局语言状态）
     }
 
     // ───────────────────────── ① ASCII 寄存器打包（V2.15.17）─────────────────────────
@@ -4398,6 +4464,45 @@ internal static class TestRunner
                 Check(glyph + " 路径非空", b.Width > 8 && b.Height > 8);
                 Check(glyph + " 落在 24 网格内", b.Left >= -1 && b.Top >= -1 && b.Right <= 25 && b.Bottom <= 25);
             }
+        }
+
+        // ①-b V1.14.0：齿轮几何改由 Shared/KxIconGeometry.cs 统一供数（WinForms 的
+        //     KxIconGlyph.Gear 与 WPF 的 Geometry.Parse 读同一份数值）。这里锁"表"本身与
+        //     path 文本形态——两栈形状一旦各写一套，这组断言会先红。
+        Eq("齿轮外圈半径 8.4（24 网格，左右各留 3.6）", 8.4f, KxIconGeometry.GearOuterRadius);
+        Eq("齿轮轴孔半径 3", 3f, KxIconGeometry.GearHubRadius);
+        Eq("齿轮齿数 8（每 45° 一枚）", 8, KxIconGeometry.GearToothCount);
+        Eq("齿根 8.6（从外圈外侧长出）", 8.6f, KxIconGeometry.GearToothInnerRadius);
+        Eq("齿尖 10.9（网格边缘留 1.1 防圆头描边被裁）", 10.9f, KxIconGeometry.GearToothOuterRadius);
+        string gearPath = KxIconGeometry.BuildGearPath();
+        // 一次遍历同时数子路径（M 命令）与查非 ASCII 字符，避免引入额外辅助函数。
+        int gearSubpaths = 0;
+        bool gearAsciiOnly = true;
+        foreach (char ch in gearPath)
+        {
+            if (ch == 'M') gearSubpaths++;
+            if (ch < 0x20 || ch > 0x7E) gearAsciiOnly = false;
+        }
+        Eq("齿轮 path = 2 个整圆 + 8 段齿 = 10 个子路径（数 M 命令）", 10, gearSubpaths);
+        Check("齿轮 path 只含 ASCII 可见字符（矢量文本跨区域安全）", gearAsciiOnly);
+        Check("齿轮 path 不含全角逗号/句号（必须 InvariantCulture 格式化）",
+            gearPath.IndexOf('，') < 0 && gearPath.IndexOf('。') < 0
+            && gearPath.IndexOf('٫') < 0);
+
+        // ①-c V1.14.0：设置按钮预设 KxSettingsButton（宿主主界面【设置】的原样沉淀）。
+        //     参数两栈同源：壳 34 × 占比 0.6 = 图标 20.4；动效 Spin（点击齿轮转一圈）。
+        Eq("设置按钮预设壳边长 34（标题栏档）", 34f, KxIconButtonCore.SettingsButtonSide);
+        Eq("设置按钮预设图标占比 0.6", 0.6f, KxIconButtonCore.SettingsButtonGlyphRatio);
+        Check("设置按钮预设图标边长 = 34 × 0.6 = 20.4（WPF IconSize 同值）",
+            Math.Abs(KxIconButtonCore.SettingsButtonIconSize - 20.4f) < 1e-4f);
+        using (var settings = new KxSettingsButton())
+        {
+            Eq("KxSettingsButton 默认壳 34×34", new Size(34, 34), settings.Size);
+            Eq("KxSettingsButton 图标 = 齿轮", KxIconGlyph.Gear, settings.Glyph);
+            Eq("KxSettingsButton 点击动效 = Spin", KxIconMotion.Spin, settings.ClickMotion);
+            Eq("KxSettingsButton 图标占比转发预设 0.6",
+                KxIconButtonCore.SettingsButtonGlyphRatio, settings.GlyphRatio);
+            Eq("KxSettingsButton 无障碍名默认\"设置\"", "设置", settings.AccessibleName);
         }
 
         // ② 等比缩放：缩到 14×14 不外溢；缩到 48×48 且带原点偏移时跟着平移过去。

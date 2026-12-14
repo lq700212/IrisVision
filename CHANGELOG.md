@@ -1,5 +1,79 @@
 # 版本改动记录
 
+## V3.0.2（2026-12-14）【设置】齿轮按钮沉淀到库（`KxSettingsButton` 双栈 + 齿轮几何单源）
+
+> **来源**：用户："把主界面那个点了齿轮会转的设置按钮放到库里，以后别的项目也能直接用，
+> WinForms 和 WPF 都要有，公共的逻辑只写一份。"
+> 该按钮此前只活在本工程 `MainForm` 里——`Glyph=Gear` + `ClickMotion=Spin` + 34px 壳 +
+> `GlyphRatio=0.6` 四个参数靠手工赋值，别的项目想复用就得再抄一遍（抄漏任一项就退化：
+> 漏动效=点了没反应、漏占比=齿轮贴圆边）。本轮把整套预设沉进库，两栈共用同一份数值。
+
+### 改动范围
+
+1. **库侧（子模块 `ThirdParty/kaleidoscope` V1.13.0 → V1.14.0，WinForms 程序集 1.12.0 → 1.13.0、
+   WPF 程序集 2.9.0 → 2.10.0）**
+   - 新增 `Kaleidoscope.UI/Shared/KxIconGeometry.cs`：24×24 网格图标几何**唯一事实来源**，
+     零 UI 框架依赖。齿轮参数 = 外圈 8.4 / 轴孔 3 / 8 齿 8.6→10.9；
+     `BuildGearPath()` 按参数生成矢量 path 文本供 WPF `Geometry.Parse` 使用
+     （数值格式化必须 `InvariantCulture`——逗号小数点的区域会把 path 解析坏）。
+   - `Shared/KxIconButtonCore.cs` 新增预设常量：`SettingsButtonSide=34`、
+     `SettingsButtonGlyphRatio=0.6`、`SettingsButtonIconSize=20.4`。
+   - 新增 `WinForms/KxSettingsButton.cs`（继承 `KxIconButton`，构造固定齿轮 + Spin + 34px + 0.6 +
+     `AccessibleName="设置"`，覆盖 `DefaultSize` 为 34×34）。
+   - 新增 `WPF/Views/KxSettingsButton.cs`（同参数；静态构造 `DefaultStyleKeyProperty.OverrideMetadata`；
+     齿轮 `Geometry` 静态只读 + `Freeze()` 全类型共享一份）+ `Themes/Generic.xaml` 隐式样式。
+   - `WinForms/KxIconGlyph.Gear` 改为读 `KxIconGeometry`（形状逐点零变化），此后改齿轮只改一处。
+
+2. **宿主侧（本工程）**
+   - `MainForm.Designer.cs`：`btnAbout` 字段类型 `KxIconButton` → `Kaleidoscope.UI.WinForms.KxSettingsButton`；
+     删掉设计器里手设的 `Glyph` / `ClickMotion`，`Size` 由 28×28 改为预设的 34×34。
+   - `MainForm.cs`：删掉 `btnAbout.GlyphRatio = TitleIconButtonGlyphRatio;`（预设已含 0.6）；
+     `btnLogin` 仍按本类常量设 0.6，DPI 尺寸计算、品牌蓝配色、ToolTip/无障碍文案一律原样保留。
+   - 两个标题栏常量补注释说明"V3.0.2 起与库内预设同值，改尺寸要两处一起改"。
+
+3. **测试脚本（按需分模块跑，用户新诉求"小改动别每次全量"）**
+   - `TestRunner.cs` / `UiProbe.cs`：`Main` 收 `--only=方法名,...` 参数；`RunAll()` 每行改成
+     `if (Want("方法名")) TestXxx();`。**防呆**：传了 `--only` 却一个都没命中 → 退出码 2
+     （不允许"0 条用例 + 全绿"的假象）。两者都顺手加了耗时统计。
+   - `run-all.ps1`：新增 `-Module <别名>` / `-Only <方法名>` / `-Layers build,tests,...` / `-List`。
+     **12 个模块别名**（`lib-ui`/`titlebar`/`frost-dialog`/`point-config`/`settings`/`report`/`plc`/
+     `scan`/`camera`/`auth`/`config`/`theme-i18n`）把"改了哪儿"映射成"跑哪些组"；
+     `-Only` 的方法名自动按源码分流到用例层/探针层；`-List` 从源码正则抓 `Want("...")` 现列清单，
+     模块表里写错/改名的名字**启动即报错**（不让模块表腐烂成静默少跑一层）。
+     **按需模式默认不跑冒烟**（要起真实 exe 两轮），只有显式 `-Layers ...,smoke` 才跑。
+   - `tests.ps1` / `uitests.ps1`：新增 `-Only` 透传（`--only=`），单独调用也能按需跑。
+   - `UiProbe` ⑪ 组修一处**脆弱断言**：原来在断言那一刻才读 `Screen.FromPoint(Cursor.Position)`，
+     而测试期间光标会被临时移动（同文件另有移动光标再恢复的用例）、人工也可能动鼠标，双屏机器上
+     两时刻光标分处不同屏 → 假失败（本机实测坐实，与产品代码无关）。改为**构造前记录一次屏幕快照**
+     再比对，语义仍是"遮罩覆盖构造时鼠标所在屏"。
+
+### 为什么 / 优化点
+
+- **一处实现、三个受益**：库是跨项目共用的（HJVision / RFIDPostPro 等），齿轮预设进库后
+  新宿主只需 `new KxSettingsButton()` 再放进标题栏，颜色仍由宿主按主题赋（库不绑宿主主题类型）。
+- **形状与参数都不再各写一套**：`Shared/KxIconGeometry.cs` 同时被 WinForms 与 WPF 的 csproj
+  `<Compile Link>` 链接，齿轮坐标只有一份；两栈实测几何包围盒均为 `(1.1, 1.1, 21.8, 21.8)`。
+- **宿主零观感变化**：四项参数与改造前逐项等价（34 / 0.6 / Gear / Spin），现场看到的就是原来那个按钮。
+- **验证成本随改动规模走**：全量一轮几分钟（1320 用例 + 784 探针 + 两轮冒烟），而改一个按钮
+  只需 `-Module lib-ui` 几秒出结果；同时用"名字必须命中"和"模块表存在性校验"两道防呆守住
+  "按需跑 = 真跑了相关组"，而不是退化成"什么都没跑也全绿"。
+- **脆弱断言不留给运气**：`UiProbe` 那条遮罩断言的根因与本次功能无关，但它在双屏机器上必然
+  偶发失败——顺手把"两时刻同屏"的隐含前提改成显式快照，回归结果是确定的。
+
+### 验证
+
+- 库双栈四目标构建零 error（WinForms `net472`+`net8.0-windows`、WPF `net472`+`net8.0-windows`）。
+- 库侧临时 STA 探针实测：两栈壳 34×34、`ClickMotion=Spin`、图标包围盒一致；WPF `IconSize=20.4`、
+  `Icon.IsFrozen=True`。
+- 宿主 `run-all.ps1` 四层全绿：**TestRunner 1320 条 + UiProbe 784 条 + 两轮冒烟，零失败**。
+- 按需模式实跑验证：`-Only TestIconGlyphPaths`（86 条 / 0.2s）、`-Only TestPointWheelForm`
+  （134 条 / 1.0s）、`-Module theme-i18n`（75 条 / 0.4s）均只跑目标组；拼错名字时
+  `run-all.ps1` 退出码 1、`tests.ps1 -Only TestTypoName` 退出码 2（两道防呆都实测生效）。
+- 新增断言：TestRunner ㉚ 组锁齿轮几何表与 path 形态（8 个齿/ASCII only/InvariantCulture）
+  + 预设常量与 `KxSettingsButton` 五项契约；UiProbe ⑯ 组锁预设按钮真实控件（尺寸/图标/动效/占比/
+  无障碍名/离屏墨迹/Spin 不抛异常）+ 宿主源码防回退（类型已是库预设、不再手设
+  `Glyph`/`ClickMotion`/`GlyphRatio`）。
+
 ## V3.0.1（2026-12-14）日期时间选择复用库 KxDateTimePicker（删宿主自研三件套）
 
 > **来源**：用户"更新下库的版本，我新封装了日期时间选择的控件，复用过来"。
