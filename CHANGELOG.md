@@ -1,5 +1,81 @@
 # 版本改动记录
 
+## V3.0.1（2026-12-14）日期时间选择复用库 KxDateTimePicker（删宿主自研三件套）
+
+> **来源**：用户"更新下库的版本，我新封装了日期时间选择的控件，复用过来"。
+> 子模块 `ThirdParty/kaleidoscope` 由 `c0509cd`（V1.10.5）快进到 `4cadf77`（V1.13.0），
+> 其中 V1.12.0 / V1.13.0 新增并打磨了跨栈日期时间选择控件 `KxDateTimePicker`
+> （点整框弹"日历 + 真实双针时钟表盘"卡片）。本工程 V2.18.60~62 曾自研过同一套能力
+> （`Utils/DtpClickAnywhere` + `Controls/DateTimePickerPopup` + `Controls/ClockDial`），
+> 本轮**全部删除、改用库控件**——同一能力只留一处实现。
+
+### 改动范围
+
+1. **子模块升级（`ThirdParty/kaleidoscope` V1.10.5 → V1.13.0）**
+   - **V1.11.1**：新增 `Kaleidoscope.Reporting`（Excel 多色高亮，依赖 EPPlus）——**本工程不引用**，
+     已核对 `bin\Debug` 无 `EPPlus.dll` / `Kaleidoscope.Reporting.dll`（本工程只引 Core / Stores /
+     Security / Hsl / UI.WinForms 五层）；同版本 `KxIconButton` 新增 `ShowFocusRing`（默认 true，宿主未用）。
+   - **V1.11.2**：`KxIconButtonCore.DefaultGlyphRatio` 0.5 → **0.75**（24px 圆壳里 12px 图标视觉太小）。
+     本工程主界面【登录】【设置】两钮 **显式设 0.6**（V2.18.65 观感口径），故宿主观感不变；
+     回归断言按库真实默认值同步（见"验证"）。
+   - **V1.12.0 / V1.13.0**：新增 `KxDateTimePicker`（WinForms + WPF 双栈，公共层
+     `Shared/KxDateTimePickerLayout` / `KxClockDialCore` / `KxCalendarGridCore` 两栈链接同一份源文件）。
+     表盘为**真实双针时钟**（一组 1~12 数字 + 60 刻度、时针短分针长、两根直接拖着走、
+     转一圈翻上午/下午）、**去掉【完成】键**（选择即生效）、底部【今天】【现在】改圆角自绘按钮。
+
+2. **报表窗两个日期框换成库控件（`IrisVision/Views/ReportForm.cs`）**
+   - `_dtpFrom` / `_dtpTo` 由原生 `DateTimePicker` 改为 `Kaleidoscope.UI.WinForms.KxDateTimePicker`：
+     点**整框**都弹卡片（日历 + 时钟），不再"只有右侧 17px 小箭头能展开"、也不再"只能选日期、
+     时间要另外敲"。
+   - 筛选条是紧凑工具条，显式覆盖库默认尺寸：`Width = 155`（库默认 190）、`Height = 30`；
+     `DisplayFormat = "yyyy-MM-dd HH:mm"`、`AccentColor = AppTheme.PrimaryBlue`
+     （库默认强调色是靛青 #6366F1，与品牌蓝 (52,152,219) 不同，必须显式给）。
+   - `KxDateTimePicker.Value` 是 `DateTime?`（未选 = 空、显示占位文案），查询处补空值兜底：
+     起始 `?? DateTime.Today.AddDays(-1)`、结束 `?? DateTime.Now` 后再 `AddMinutes(1)`/`AddMilliseconds(-1)`
+     （结束时间仍取"该分钟内"的语义，与原实现一致）。
+   - `LayoutFilterRow` 整行垂直居中时，日期框高度回退值 23（原生 DTM 的实际高）改为 **30**（库控件按设定高）。
+   - `ApplyLanguage` 补两框 `PlaceholderText` 中英双语。
+
+3. **删除宿主自研三件套**（均只在报表窗用过，替换后无残留引用）
+   - `IrisVision/Utils/DtpClickAnywhere.cs`（`NativeWindow` 子类化吞 `WM_LBUTTONDOWN`）
+   - `IrisVision/Controls/DateTimePickerPopup.cs`（日历 + 时钟卡片）
+   - `IrisVision/Controls/ClockDial.cs`（圆形表盘）
+   - `IrisVision.csproj` 三条 `<Compile Include>` 同步删除（老式工程必须显式删，否则构建报文件不存在），
+     原位置留 V3.0.1 说明注释指向库控件。
+
+4. **主题桥接（`IrisVision/Utils/AppTheme.cs`）**
+   - 新增私有 `SyncKxThemeTokens()`，内部只做 `KxThemeTokens.SetIsDark(IsDark)`；
+     在**静态构造**与 `Theme` setter 内、`ThemeChanged` 广播**之前**各调一次。
+   - 原因：`AppTheme.ApplyTo` 会**跳过 `Kaleidoscope.UI.WinForms` 命名空间**（库控件不被自动上色），
+     库控件配色统一取静态色板 `KxThemeTokens`——少这一跳，深色主题下报表窗日期框仍保持"浅底深字"。
+
+### 为什么 / 优化点
+
+- **一套实现**：日期时间选择的能力归库统一维护，本工程只做"给尺寸、给强调色、给占位文案"三件事；
+  今后其它宿主（HJVision / RFIDPostPro）吃同一份，改一次三处受益，不会再出现"各修各的 bug"。
+- **交互升级**：旧自研表盘是"内外双环 24 数字 + 单针"，当时就因太挤改成"只显示当前环 12 个数字"
+  （V2.18.62）；库版是真实双针时钟——只有一组 1~12、两根针同时显示、直接拖，上午/下午靠转一圈表达，
+  观感与操作都更贴直觉。
+- **少 3 个文件、少一份子类化**：旧实现要给原生 DTM 打 `NativeWindow` 补丁才能让"点文字区"也弹卡片；
+  库控件本身就是自绘 `Control`，点哪儿都弹，天然没有"箭头弹原生月历 + 文字区弹新卡片"两套面板并存的坑。
+- **主题一致**：日期框现在跟随 `KxThemeTokens`，与其它库控件（胶囊输入框 / 下拉 / 标题栏）同源换肤。
+
+### 验证
+
+- 宿主构建 0 error；`run-all.ps1` 四层全绿：构建 → 回归用例 **1304 条** → UI 探针 **773 条** →
+  进程冒烟两轮（`[SMOKE-OK]`）。
+- 新增 **㉞ 组 27 条**（TestRunner）：三个自研类已不在程序集 / 库控件契约（`Value` 为 `DateTime?`、
+  `TogglePopup`/`ClosePopup`/`IsPopupOpen`、外观五项）/ 弹层布局常量自洽（卡宽卡高公式、按钮组右缘贴齐、
+  双列等宽、默认 190×40）/ 表盘纯函数（时针分针角度、12 小时制与上下午文案、键盘步进循环、取模钳位）/
+  主题桥接行为（切深/浅色后 `KxThemeTokens.IsDark` 跟随、`SetIsDark` 幂等不递增版本号）/
+  源码与 csproj 防回退（字段声明为库类型、两处 `new`、csproj 无旧 Compile、三文件确实不在磁盘）。
+- 新增 UiProbe **V3.0.1 段**：两个日期框的真实类型 / 显示格式 / 初值 / 强调色 / 占位文案；
+  调 `TogglePopup` 后按 `ClientSize == CardWidth × CardHeight` 认卡片窗口并断言内部控件两两不重叠、
+  都在卡片内，`ClosePopup` 收起；深/浅主题切换后库色板同步（`finally` 恢复原主题）。
+- 既有断言按库的真实变更同步（**不是为了让测试变绿而改断言**）：
+  `KxIconButtonCore.DefaultGlyphRatio` 0.5 → **0.75**（TestRunner ⑯ 组 2 条 + UiProbe ⑯ 组 1 条，
+  注释注明依据库 CHANGELOG V1.11.2；宿主两钮显式 0.6 的那条断言原样保留）。
+
 ## V3.0.0（2026-12-12）首个正式发布：窗口化圆角 + 弹窗毛玻璃覆盖全窗 + S7 配置窗简化 + Z121 点位精简/窗口禁用按型号
 
 > **版本说明**：按发布要求将版本号由 V2.18.x 提升为 V3.0.0，作为首个正式 Release（tag `v3.0.0`，

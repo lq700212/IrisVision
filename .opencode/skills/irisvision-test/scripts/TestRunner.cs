@@ -141,6 +141,7 @@ internal static class TestRunner
         TestInputDropArrow();       // ㉛ V2.18.68 历史账号下拉箭头几何（登录框，纯函数）
         TestDialogWindowPolicy();   // ㉜ V2.18.70 弹窗窗口策略（两栈共享：不进任务栏/owner/覆盖矩形/离场）
         TestObfuscationSafety();    // ㉝ V2.18.71 混淆安全（下拉绑定不得依赖类型成员反射）
+        TestDateTimePickerReuse();  // ㉞ V3.0.1 日期时间选择复用库控件（纯逻辑 + 源码防回退）
         TestI18n();               // ⑧ 放最后（改全局语言状态）
     }
 
@@ -4462,7 +4463,13 @@ internal static class TestRunner
         //    唯一事实来源 = Shared/KxIconButtonCore.cs（WinForms 与 WPF 的 csproj 链接同一份源文件）。
         //    这里锁"表本身"（数值别被随手改走）与"控件转发"（控件别又偷偷写死一份），
         //    防止两栈动效再次各改各的、慢慢走偏。
-        Eq("内核默认图标比例 0.5", 0.5f, KxIconButtonCore.DefaultGlyphRatio);
+        // 【V3.0.1 口径更新：库 V1.11.2 有意把默认图标比例 0.5 → 0.75】
+        //   依据库 CHANGELOG V1.11.2：24×24 圆壳塞 12px 图标视觉只剩 ~9px 墨迹，
+        //   用户明确要求"在框里尽量随时改的默认大小"；改 0.75 后 24px 壳出 18px 图标。
+        //   宿主主界面两个标题栏按钮（btnLogin/btnAbout）**显式设 0.6**（V2.18.65 观感口径），
+        //   不跟随库默认值，故宿主观感不变；此条只锁"库默认值别被随手改走"。
+        Eq("内核默认图标比例 0.75（库 V1.11.2 有意调整，24px 壳出 18px 图标）",
+            0.75f, KxIconButtonCore.DefaultGlyphRatio);
         Eq("内核默认按压缩放 0.92", 0.92f, KxIconButtonCore.DefaultPressScale);
         Eq("内核动画帧间隔 15ms", 15, KxIconButtonCore.AnimIntervalMs);
         Eq("内核松手回弹 130ms", 130, KxIconButtonCore.PressReleaseMs);
@@ -4517,7 +4524,7 @@ internal static class TestRunner
         using (var coreBtn = new KxIconButton())
         {
             Eq("控件默认动效时长转发内核 600ms", KxIconButtonCore.DefaultMotionDurationMs, coreBtn.MotionDurationMs);
-            Eq("控件默认图标比例转发内核 0.5", KxIconButtonCore.DefaultGlyphRatio, coreBtn.GlyphRatio);
+            Eq("控件默认图标比例转发内核（库 V1.11.2 起 0.75）", KxIconButtonCore.DefaultGlyphRatio, coreBtn.GlyphRatio);
             Eq("控件默认按压缩放转发内核 0.92", KxIconButtonCore.DefaultPressScale, coreBtn.PressScale);
             coreBtn.GlyphRatio = 5f;
             Eq("图标比例上限夹到 0.9", KxIconButtonCore.MaxGlyphRatio, coreBtn.GlyphRatio);
@@ -4824,6 +4831,169 @@ internal static class TestRunner
         Eq("点位表源码：两处下拉数据源赋值都在（相机列 + 程序号列）", 2, sourceAssigns);
         Check("点位表源码：下拉数据源由 DataTable 现建（防改回 List<自定义类>）", ptHasTable);
         Check("点位表源码：没有把内存列表直接当数据源（混淆必炸的写法）", !ptHasBadSource);
+    }
+
+    // ─────────────────── ㉞ 日期时间选择复用库控件（V3.0.1）───────────────────
+    /// <summary>
+    /// V3.0.1 回归锁：报表窗日期选择从"宿主自研三件套"换成库 <c>KxDateTimePicker</c>。
+    ///
+    /// 【为什么要锁】V2.18.60~62 宿主自己写过一套——<c>Utils/DtpClickAnywhere</c>（子类化吞
+    ///   <c>WM_LBUTTONDOWN</c>，让点整块都弹）+ <c>Controls/DateTimePickerPopup</c>（日历卡片）+
+    ///   <c>Controls/ClockDial</c>（圆形表盘）。2026-12 库 kaleidoscope V1.12.0 / V1.13.0 把同一套
+    ///   能力封装成跨栈控件后，<b>宿主必须只留一处实现</b>：两套并存会各修各的 bug、观感还会漂移
+    ///   （这正是用户要求"复用过来"的原因）。三个自研类已删除，本组从五个角度防止偷偷加回。
+    ///
+    /// 【本组锁什么】
+    ///   ① <b>类型不存在</b>——被删的三个类不能以任何形式回到程序集（按简单名扫，挪目录也算）；
+    ///   ② <b>库契约</b>——宿主接线依赖 <c>Value/DisplayFormat/PlaceholderText/TogglePopup…</c>；
+    ///   ③ <b>常量自洽</b>——库改弹层布局忘同步常量时，卡片会露白/裁切；
+    ///   ④ <b>表盘纯函数</b>——绘制/命中/指针共用内核，角度口径漂移即"指针指的不是选中值"；
+    ///   ⑤ <b>主题桥接</b>——<c>AppTheme</c> 切主题必须同步库静态色板，否则深色下日期框仍是浅底。
+    ///
+    /// 【为什么不在本组构造 ReportForm】真实窗体与弹层开合属于 UI 行为，归 UiProbe 的 V3.0.1 段
+    ///   （那里断言两框类型/格式/初值/强调色 + 真实弹层开合 + 内部控件不重叠）。本组只做
+    ///   纯逻辑与源码契约：不建窗口、不碰设备，跑得飞快。
+    /// </summary>
+    private static void TestDateTimePickerReuse()
+    {
+        Group("㉞ 日期时间选择复用库 KxDateTimePicker（V3.0.1）");
+
+        // ① 三个自研类必须彻底不在程序集里（有人把文件恢复回来本组立刻 FAIL）
+        string[] banned = { "DtpClickAnywhere", "DateTimePickerPopup", "ClockDial" };
+        var bannedHits = new List<string>();
+        foreach (Type tp in typeof(ReportForm).Assembly.GetTypes())
+        {
+            if (Array.IndexOf(banned, tp.Name) >= 0) bannedHits.Add(tp.FullName);
+        }
+        Check("三个自研类已从程序集移除（DtpClickAnywhere / DateTimePickerPopup / ClockDial）"
+            + (bannedHits.Count == 0 ? "" : " → " + string.Join(", ", bannedHits)),
+            bannedHits.Count == 0);
+
+        // ② 库控件契约（宿主 ReportForm 按这些成员接线；语义变了宿主必须跟着改）
+        Type dtpType = typeof(KxDateTimePicker);
+        Check("库控件不是原生 DateTimePicker 子类（自绘控件，高度可设）",
+            !typeof(DateTimePicker).IsAssignableFrom(dtpType));
+        PropertyInfo valueProp = dtpType.GetProperty("Value");
+        Check("Value 是 DateTime?（未选=空、显示占位，不是 MinValue 假值）",
+            valueProp != null && valueProp.PropertyType == typeof(DateTime?));
+        Check("弹层公开入口齐备（TogglePopup / ClosePopup / IsPopupOpen / RefreshTheme）",
+            dtpType.GetMethod("TogglePopup") != null
+            && dtpType.GetMethod("ClosePopup") != null
+            && dtpType.GetProperty("IsPopupOpen") != null
+            && dtpType.GetMethod("RefreshTheme") != null);
+        Check("外观/边界可配（DisplayFormat / PlaceholderText / MinValue / MaxValue / AccentColor）",
+            dtpType.GetProperty("DisplayFormat") != null
+            && dtpType.GetProperty("PlaceholderText") != null
+            && dtpType.GetProperty("MinValue") != null
+            && dtpType.GetProperty("MaxValue") != null
+            && dtpType.GetProperty("AccentColor") != null);
+
+        // ③ 弹层布局常量自洽（改布局忘同步常量 = 卡片露白/控件被裁）
+        Eq("弹层卡宽 = 留白×2 + 日历列 + 列间距 + 表盘列",
+            KxDateTimePickerLayout.CardPad * 2 + KxDateTimePickerLayout.CalendarWidth
+                + KxDateTimePickerLayout.ColumnGap + KxDateTimePickerLayout.DialSize,
+            KxDateTimePickerLayout.CardWidth);
+        Eq("弹层卡高 = 留白 + 内容 + 间距 + 分隔线 + 间距 + 底行 + 留白",
+            KxDateTimePickerLayout.CardPad + KxDateTimePickerLayout.BodyHeight
+                + KxDateTimePickerLayout.BodyGap + 1 + KxDateTimePickerLayout.BodyGap
+                + KxDateTimePickerLayout.BottomHeight + KxDateTimePickerLayout.CardPad,
+            KxDateTimePickerLayout.CardHeight);
+        Eq("底部按钮组右缘贴齐（左缘 + 组宽 + 留白 = 卡宽）",
+            KxDateTimePickerLayout.CardWidth,
+            KxDateTimePickerLayout.BottomButtonsX + KxDateTimePickerLayout.BottomButtonsWidth
+                + KxDateTimePickerLayout.CardPad);
+        Check("双列等宽（日历列 = 表盘列，视觉对称）",
+            KxDateTimePickerLayout.CalendarWidth == KxDateTimePickerLayout.DialSize);
+        Check("控件默认尺寸符合设计（190×40，报表窗显式 155×30 属宿主覆盖）",
+            KxDateTimePickerLayout.FieldDefaultWidth == 190
+            && KxDateTimePickerLayout.FieldHeight == 40);
+
+        // ④ 表盘纯函数（0° = 12 点方向顺时针；绘制/命中/指针共用这一套换算）
+        Check("时针角度：3 点=90°、6 点=180°、12 点=0°",
+            Math.Abs(KxClockDialCore.HourAngle(3, 0) - 90.0) < 0.001
+            && Math.Abs(KxClockDialCore.HourAngle(6, 0) - 180.0) < 0.001
+            && Math.Abs(KxClockDialCore.HourAngle(12, 0)) < 0.001);
+        Check("时针角度含分钟微移：0:30 = 15°（半格）",
+            Math.Abs(KxClockDialCore.HourAngle(0, 30) - 15.0) < 0.001);
+        Check("分针角度：15 分=90°、30 分=180°",
+            Math.Abs(KxClockDialCore.MinuteAngle(15) - 90.0) < 0.001
+            && Math.Abs(KxClockDialCore.MinuteAngle(30) - 180.0) < 0.001);
+        Check("12 小时制文案：0 时=12、13 时=01、23 时=11",
+            KxClockDialCore.FormatHour12(0) == "12"
+            && KxClockDialCore.FormatHour12(13) == "01"
+            && KxClockDialCore.FormatHour12(23) == "11");
+        Check("上下午文案：13 时=下午、11 时=上午",
+            KxClockDialCore.FormatAmPm(13) == "下午"
+            && KxClockDialCore.FormatAmPm(11) == "上午");
+        Check("键盘步进循环：23+1→0、0-1→23、59+1→0（分钟）",
+            KxClockDialCore.StepValue(23, 1, false) == 0
+            && KxClockDialCore.StepValue(0, -1, false) == 23
+            && KxClockDialCore.StepValue(59, 1, true) == 0);
+        Check("取模/钳位：WrapMinute(-1)=59、WrapMinute(60)=0、Mod(-1,12)=11",
+            KxClockDialCore.WrapMinute(-1) == 59
+            && KxClockDialCore.WrapMinute(60) == 0
+            && KxClockDialCore.Mod(-1, 12) == 11);
+
+        // ⑤ 主题桥接（行为级：AppTheme 切一次，库静态色板必须跟着走；结束恢复原主题）
+        //    库控件配色统一取 KxThemeTokens，不反向依赖宿主 AppTheme —— 少了这一跳，
+        //    深色主题下报表窗筛选条的日期框会保持"浅底深字"，一眼就能看出没跟着换肤。
+        string themeBefore = AppTheme.Theme;
+        try
+        {
+            AppTheme.Theme = AppTheme.Dark;
+            Check("切深色 → 库色板同步为深色（KxThemeTokens.IsDark=true）", KxThemeTokens.IsDark);
+            AppTheme.Theme = AppTheme.Light;
+            Check("切浅色 → 库色板回来（KxThemeTokens.IsDark=false）", !KxThemeTokens.IsDark);
+
+            // 幂等：值没变时 SetIsDark 直接 return，不广播 Changed、不递增版本号
+            // （否则每帧重绘都可能把整棵订阅树刷一遍）
+            int verBefore = KxThemeTokens.Version;
+            var syncMethod = typeof(AppTheme).GetMethod("SyncKxThemeTokens",
+                BindingFlags.NonPublic | BindingFlags.Static);
+            Check("AppTheme 有私有同步入口 SyncKxThemeTokens（换肤链路唯一桥接点）", syncMethod != null);
+            if (syncMethod != null)
+            {
+                syncMethod.Invoke(null, null);
+                syncMethod.Invoke(null, null);
+                Eq("库色板 SetIsDark 幂等（同值重复同步不递增版本号）", verBefore, KxThemeTokens.Version);
+            }
+        }
+        finally
+        {
+            AppTheme.Theme = themeBefore;   // 恢复原主题，不污染后面的 I18n 组
+        }
+
+        // ⑥ 源码契约（防"改回原生 DateTimePicker"或"又加一套自研"）
+        //    （BaseDirectory = IrisVision\bin\Debug，向上三级 = 仓库根，与 ㉝ 组同口径）
+        string repoRoot = Path.GetFullPath(Path.Combine(
+            AppDomain.CurrentDomain.BaseDirectory, @"..\..\.."));
+
+        string appThemePath = Path.Combine(repoRoot, @"IrisVision\Utils\AppTheme.cs");
+        string appThemeText = File.Exists(appThemePath) ? File.ReadAllText(appThemePath, Encoding.UTF8) : "";
+        Check("AppTheme 源码把当前主题写进库色板（KxThemeTokens.SetIsDark(IsDark)）",
+            appThemeText.Contains("KxThemeTokens.SetIsDark(IsDark)"));
+        Eq("AppTheme 三处调用同步入口（声明 + 静态构造 + Theme setter）",
+            3, Regex.Matches(appThemeText, @"\bSyncKxThemeTokens\s*\(\s*\)").Count);
+
+        string reportPath = Path.Combine(repoRoot, @"IrisVision\Views\ReportForm.cs");
+        string reportText = File.Exists(reportPath) ? File.ReadAllText(reportPath, Encoding.UTF8) : "";
+        Check("报表窗两个日期框字段声明为库 KxDateTimePicker（不是原生 DateTimePicker）",
+            Regex.IsMatch(reportText,
+                @"private\s+Kaleidoscope\.UI\.WinForms\.KxDateTimePicker\s+_dtpFrom\s*;")
+            && Regex.IsMatch(reportText,
+                @"private\s+Kaleidoscope\.UI\.WinForms\.KxDateTimePicker\s+_dtpTo\s*;"));
+        Eq("报表窗两处 new KxDateTimePicker（起止两框都已换）",
+            2, Regex.Matches(reportText, @"new\s+Kaleidoscope\.UI\.WinForms\.KxDateTimePicker\b").Count);
+
+        string csprojPath = Path.Combine(repoRoot, @"IrisVision\IrisVision.csproj");
+        string csprojText = File.Exists(csprojPath) ? File.ReadAllText(csprojPath, Encoding.UTF8) : "";
+        Check("csproj 不再编译三个已删文件（老式工程必须显式删 Compile Include）",
+            !Regex.IsMatch(csprojText,
+                @"Compile\s+Include\s*=\s*""[^""]*(?:DtpClickAnywhere|DateTimePickerPopup|ClockDial)\.cs"""));
+        Check("三个已删文件在磁盘上确实不存在（防「只删引用不删文件」的假清理）",
+            !File.Exists(Path.Combine(repoRoot, @"IrisVision\Utils\DtpClickAnywhere.cs"))
+            && !File.Exists(Path.Combine(repoRoot, @"IrisVision\Controls\DateTimePickerPopup.cs"))
+            && !File.Exists(Path.Combine(repoRoot, @"IrisVision\Controls\ClockDial.cs")));
     }
 
     /// <summary>递归找控件树里第一个 DataGridView（㉝ 组辅助；⑩ 组已有 new DataGridView 的先例）。</summary>

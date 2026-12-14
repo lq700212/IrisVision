@@ -109,9 +109,14 @@ namespace IrisVision.Views
         // ── 筛选条 ──
         private Panel _filterPanel;                 // 筛选条（边缘条：Dock=Top）
         private Label _lblFrom;                     // "开始" 标签（V2.18.58 由局部变量提升为字段，供 LayoutFilterRow 重排）
-        private DateTimePicker _dtpFrom;            // 开始时间
+        // 【V3.0.1 改用库内 KxDateTimePicker】用户要求"复用我新封装的日期时间选择控件"：
+        // 库（kaleidoscope V1.12.0/1.13.0）新增的 KxDateTimePicker 点整框弹「日历 + 双针时钟」
+        // 卡片，正是 V2.18.60~62 在宿主编排器里自研的那套能力；改为直接用库控件后，
+        // 宿主删掉 DtpClickAnywhere / DateTimePickerPopup / ClockDial 三个类，
+        // 走库的跨栈口径（WinForms + WPF 同一套交互与配色），后续维护只在库里一处。
+        private Kaleidoscope.UI.WinForms.KxDateTimePicker _dtpFrom;   // 开始时间
         private Label _lblTo;                       // "结束" 标签（同上）
-        private DateTimePicker _dtpTo;              // 结束时间
+        private Kaleidoscope.UI.WinForms.KxDateTimePicker _dtpTo;     // 结束时间
         private Label _lblSn;                       // "SN" 标签
         private TextBox _txtSn;                     // SN 关键字（模糊匹配）
         private Button _btnQuery;                   // 查询
@@ -222,21 +227,27 @@ namespace IrisVision.Views
             // 写死设计 Top 会让中心差 3~7px，肉眼一眼看出没对齐）。
             _filterPanel = new Panel { Dock = DockStyle.Top, Height = 46, BackColor = AppTheme.Surface, Padding = new Padding(12, 8, 12, 6) };
             _lblFrom = new Label { AutoSize = true, Text = "开始", Location = new Point(12, 15), ForeColor = AppTheme.TextPrimary };
-            _dtpFrom = new DateTimePicker
+            // 【V3.0.1】日期时间框 = 库内 KxDateTimePicker（替代宿主 V2.18.60~62 的自研弹层）：
+            //   · 点框内任意位置 → 弹「左日历 + 右双针时钟」卡片（库内 KxDateTimePickerPopup），
+            //     选择即时写回 Value（无「完成」键），Esc/点外面收起；
+            //   · DisplayFormat 与原来自定义格式保持一致（yyyy-MM-dd HH:mm），查询取值不变；
+            //   · Width/Height 是**设计期基准**（库默认 190×40 是表单口径，筛选条是工具条更紧凑），
+            //     运行期随 UiLayout.FitDialog 一并缩放；LayoutFilterRow 按实际高度垂直居中；
+            //   · AccentColor 显式给宿主品牌蓝——库控件默认取 KxThemeTokens.Accent（靛青），
+            //     与本项目品牌蓝 (52,152,219) 不同，显式覆盖保持全站按钮/描边同色。
+            _dtpFrom = new Kaleidoscope.UI.WinForms.KxDateTimePicker
             {
-                Format = DateTimePickerFormat.Custom, CustomFormat = "yyyy-MM-dd HH:mm",
-                Width = 155, Location = new Point(52, 12)
+                DisplayFormat = "yyyy-MM-dd HH:mm",
+                Width = 155, Height = 30, Location = new Point(52, 10),
+                AccentColor = AppTheme.PrimaryBlue
             };
-            // 【V2.18.60】点整块都能弹日历/时间面板（原生只有右侧 17px 小箭头能弹，
-            // 用户实拍要求"点击整个控件都弹出日期+时钟选择框"）。实现见 Utils/DtpClickAnywhere.cs。
-            DtpClickAnywhere.Attach(_dtpFrom);
             _lblTo = new Label { AutoSize = true, Text = "结束", Location = new Point(216, 15), ForeColor = AppTheme.TextPrimary };
-            _dtpTo = new DateTimePicker
+            _dtpTo = new Kaleidoscope.UI.WinForms.KxDateTimePicker
             {
-                Format = DateTimePickerFormat.Custom, CustomFormat = "yyyy-MM-dd HH:mm",
-                Width = 155, Location = new Point(256, 12)
+                DisplayFormat = "yyyy-MM-dd HH:mm",
+                Width = 155, Height = 30, Location = new Point(256, 10),
+                AccentColor = AppTheme.PrimaryBlue
             };
-            DtpClickAnywhere.Attach(_dtpTo);
             _lblSn = new Label { AutoSize = true, Text = "SN", Location = new Point(420, 15), ForeColor = AppTheme.TextPrimary };
             // V2.18.40：SN 框支持"输部分关键词"模糊查询（后端 LIKE '%kw%'）——
             // 禁用输入法（SN 都是半角字母数字，中文全角会让 LIKE 匹配落空），
@@ -561,7 +572,7 @@ namespace IrisVision.Views
         /// 四类控件的**高度来源完全不同**，缩放后高度差得很远（实测 1.25 倍下）：</para>
         /// <list type="bullet">
         ///   <item>Label（开始/结束/SN）= AutoSize，高度恒等于字高 → 17px，**不随缩放变**；</item>
-        ///   <item>DateTimePicker = 高度由字体决定 → 23px，**设 Height 无效**；</item>
+        ///   <item>KxDateTimePicker = 自绘 Control，高度可设（设计 30 → 1.25 倍 37px）；</item>
         ///   <item>SN 输入框 = 库内 KxPillShell 胶囊壳 → 40px（有 32px 视觉下限，见 V1.8.7）；</item>
         ///   <item>KxPillButton（查询/导出）= 设计 28px × 1.25 → 35px。</item>
         /// </list>
@@ -672,14 +683,15 @@ namespace IrisVision.Views
                 {
                     // 【V2.18.58 紧凑档】库给输入框壳的视觉下限是 32px（V1.8.7，
                     // 解决"表单弹窗里输入框像一条细线"），1.25 倍缩放后实际到 40px。
-                    // 但**筛选条是工具条**、不是表单：同一行里 DateTimePicker 高 23px
-                    // （高度由字体决定、改不了），SN 壳 40px 会高出近一倍，即便垂直居中
+                    // 但**筛选条是工具条**、不是表单：同一行里日期框是设计 30px 的紧凑档
+                    // （V3.0.1 起是库 KxDateTimePicker，高度可设、随缩放变），SN 壳 40px
+                    // 会高出近一倍，即便垂直居中
                     // 也一眼看出"这个框特别胖"（用户："这一行看着太不整齐"）。
                     // 故这里按"与日期框齐平"做紧凑档：壳高取 日期框高+4 与 字高+8 的较大者，
                     // 上下各留 2~4px（胶囊 1px 描边 + 2~3px 呼吸），文字绝不贴边。
                     // ⚠️ 这只压**壳**，不动内层 TextBox（文字大小/事件/输入法全不变）；
                     //   且本窗只在 LayoutFilterRow 里调，库的全局下限对其它窗体照旧生效。
-                    int dtpH = (_dtpFrom != null && !_dtpFrom.IsDisposed) ? _dtpFrom.Height : 23;
+                    int dtpH = (_dtpFrom != null && !_dtpFrom.IsDisposed) ? _dtpFrom.Height : 30;
                     int compactH = Math.Max(_txtSn.Font.Height + 8, dtpH + 4);
                     if (shell.Height > compactH)
                     {
@@ -773,6 +785,9 @@ namespace IrisVision.Views
             _btnQuery.Text = I18n.T("查询", "Query");
             _btnExport.Text = I18n.T("导出 Excel", "Export Excel");
             _btnClose.Text = I18n.T("关闭", "Close");
+            // V3.0.1：库日期时间框的空值占位文案（有值时显示日期，清空/初始为空时才可见）。
+            _dtpFrom.PlaceholderText = I18n.T("选择日期时间", "Select date & time");
+            _dtpTo.PlaceholderText = I18n.T("选择日期时间", "Select date & time");
             _btnMin.AccessibleName = I18n.T("最小化", "Minimize");
             _btnMax.AccessibleName = I18n.T(_isMax ? "还原" : "最大化", _isMax ? "Restore" : "Maximize");
             _btnCloseBar.AccessibleName = I18n.T("关闭", "Close");
@@ -862,8 +877,11 @@ namespace IrisVision.Views
                 return;
             }
 
-            DateTime from = _dtpFrom.Value;
-            DateTime to = _dtpTo.Value.AddMinutes(1).AddMilliseconds(-1);
+            // 【V3.0.1】库控件 Value 是 DateTime?（null = 显示占位文案）。
+            // 本窗构造末尾一定赋了初值，这里仍按"可空"兜底：配置/界面被手工清空时
+            // 退回默认范围（近 24 小时），绝不让查询因空值崩掉。
+            DateTime from = _dtpFrom.Value ?? DateTime.Today.AddDays(-1);
+            DateTime to = (_dtpTo.Value ?? DateTime.Now).AddMinutes(1).AddMilliseconds(-1);
             string kw = _txtSn.Text;
             int seq = ++_querySeq;
             int maxRows = _report.MaxRows;   // 显示上限唯一来源（report.maxRows，已归一化）

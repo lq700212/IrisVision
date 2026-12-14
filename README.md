@@ -6,11 +6,11 @@
 它派两台基恩士相机切程序开拍，每张图一个 OK/NG 徽标落进大屏窗口矩阵，
 判定立刻写回 PLC 放行，图片按 SN 全量归档。**
 
-![version](https://img.shields.io/badge/version-V3.0.0-blue)
+![version](https://img.shields.io/badge/version-V3.0.1-blue)
 ![framework](https://img.shields.io/badge/-.NET%20Framework%204.7.2%20WinForms-5C2D91?logo=dotnet)
 ![language](https://img.shields.io/badge/language-C%23%207.3-239120?logo=csharp)
 ![platform](https://img.shields.io/badge/platform-Windows-0078D6?logo=windows)
-![tests](https://img.shields.io/badge/tests-1277%20regression%20%2B%20782%20UI-passing)
+![tests](https://img.shields.io/badge/tests-1304%20regression%20%2B%20773%20UI-passing)
 
 Windows 桌面程序，第三方 DLL 随仓库 `libs/` 与 `ThirdParty/kaleidoscope` 子模块拷贝——
 **离线可编译，不依赖 NuGet**（首次拉代码先执行 `git submodule update --init`）。

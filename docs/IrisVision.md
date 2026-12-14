@@ -229,17 +229,16 @@
   **筛选条整行上下对齐（V2.18.58）**："开始 / 结束 / SN / 查询 / 导出 Excel"这一行，
   所有控件的垂直中心严格落在同一条水平线上（此前各按设计坐标摆，放大 1.25 倍后中心差最大 7px，
   看着"参差不齐"）；SN 输入框的胶囊高度也与日期框齐平，不再"特别胖"。
-  **日期框整块可点（V2.18.60 → V2.18.62）**："开始 / 结束"两个日期框**点任意位置都会弹出
-  「日历 + 时钟」选择卡片**，不再需要瞄准右侧那个 17px 的小箭头。卡片左边是月历（可翻月、
-  今天描边、选中实心蓝），右边是**圆形时钟表盘**：点顶部的大号 `14 : 30` 或下面的"时 / 分"
-  小标签切换要改哪个，然后在表盘上**拖动指针**选值（也可以直接单击某个数字，或用 ←→↑↓ 微调）。
-  底部【此刻】一键取当前时间，【取消】/ 点卡片外面/Esc 放弃，【确定】写回。
+  **日期框整块可点（V3.0.1 起复用库控件 `KxDateTimePicker`）**："开始 / 结束"两个日期框
+  **点任意位置都会弹出「日历 + 时钟」选择卡片**，不再需要瞄准右侧那个 17px 的小箭头。
+  卡片左边是月历（可翻月、今天描边、选中实心蓝），右边是**真实双针时钟表盘**
+  （一组 1~12 数字 + 60 刻度，时针短、分针长、两根同时显示）：在表盘上**直接拖动指针**选值，
+  也可以单击某个数字，或用 ←→↑↓ 微调；**分针转满一圈即翻上午 / 下午**，也可点表盘的
+  「上午 / 下午」标签平移 12 小时。**选择即生效**（没有"确定"键）：点日期/拖完指针、
+  点卡片外面或按 Esc 收起；底部【今天】【现在】一键取当前日期 / 时间。
   **为什么不沿用原生月历**：原生 `DateTimePicker` 的月历面板里**没有时/分选择**（只有日期），
-  而现场筛选报表需要精确到分钟，故改为自绘卡片（实现见 `Controls/DateTimePickerPopup.cs`
-  与 `Controls/ClockDial.cs`）。
-  **底部三个按钮（V2.18.63 修）**：此前【此刻】看起来"少一块"，实为左侧的当前选择预览标签
-  写死了宽度、白色底盖住了按钮左边缘 14px（不是按钮本身矮）。现已改为按按钮组左缘反推标签
-  宽度，三者完整并排、互不遮挡。
+  而现场筛选报表需要精确到分钟；这套交互已统一封装进公共库（`KxDateTimePicker`，库 V1.12.0
+  新增、V1.13.0 表盘重做为双针），本工程直接复用，**不再自带任何一套日期弹层实现**。
   数据只记在本机 `Config/report.db`（`report.keepDays` 控制保留天数，默认 90 天），
   **不参与生产流程、不影响节拍**；报表服务未启用时窗口会明确提示"未启用"。
   **单次查询显示上限可配（V2.18.4，`report.maxRows`，默认 5000、硬顶 50000）**：结果达到上限时
@@ -2102,6 +2101,26 @@ SubDirs 为空时用模型默认含 `{相机}` 的四层 `{年月日}/{SN}/{相�
 
 > 本部分保留原 `通讯接入.md` 的版本演进记录，最新在前。
 
+- V3.0.1（2026-12-14，日期时间选择复用库 `KxDateTimePicker`）：
+  ① **子模块 `ThirdParty/kaleidoscope` 由 V1.10.5 快进到 V1.13.0**（中间 V1.11.1 Reporting /
+  V1.11.2 `KxIconButton` GlyphRatio 默认 0.5→0.75 / V1.12.0 新增 `KxDateTimePicker` /
+  V1.13.0 表盘重做为真实双针时钟）——本工程只引 Core / Stores / Security / Hsl / UI.WinForms
+  五层，`Kaleidoscope.Reporting`（EPPlus）与 Comms/Cameras 照旧不进发布包。
+  ② **报表窗两个日期框换库控件**：`_dtpFrom`/`_dtpTo` 由原生 `DateTimePicker` 改为
+  `KxDateTimePicker`，点整框弹"日历 + 双针时钟"卡片、选择即生效（无【完成】键）；
+  筛选条紧凑档显式 `Width=155`/`Height=30`（库默认 190×40）、`AccentColor=AppTheme.PrimaryBlue`
+  （库默认靛青 #6366F1）、`DisplayFormat="yyyy-MM-dd HH:mm"`、中英占位文案；
+  `Value` 为 `DateTime?`，查询处补空值兜底（起始 `?? 昨天`、结束 `?? 现在`）。
+  ③ **宿主自研三件套删除**：`Utils/DtpClickAnywhere.cs`（`NativeWindow` 子类化吞
+  `WM_LBUTTONDOWN`）/ `Controls/DateTimePickerPopup.cs`（日历卡片）/ `Controls/ClockDial.cs`
+  （圆形表盘）连同 csproj 三条 `<Compile Include>` 一并删——同一能力只留库一处实现。
+  ④ **主题桥接**：`AppTheme.SyncKxThemeTokens()`（`KxThemeTokens.SetIsDark`）在静态构造与
+  `Theme` setter 内、`ThemeChanged` 广播之前各调一次；`ApplyTo` 跳过
+  `Kaleidoscope.UI.WinForms` 命名空间，不桥接的话深色主题下日期框仍"浅底深字"。
+  ⑤ **回归锁**：TestRunner 新增 ㉞ 组（库契约 / 弹层布局常量自洽 / 表盘纯函数 / 主题桥接行为 /
+  源码与 csproj 防回退），UiProbe 新增报表窗日期框段（类型/格式/初值/强调色/占位 + 真实弹层
+  开合与内部控件不重叠 + 主题联动）；既有 `DefaultGlyphRatio` 断言按库真实默认值同步为 0.75
+  （宿主主界面两钮显式 0.6，观感不变）。run-all 全绿：1304 + 773 + 两轮冒烟。
 - V3.0.0（2026-12-12，主窗体窗口化圆角 + 多级弹窗毛玻璃覆盖全窗 + S7 配置窗简化）：
   ① **主窗体窗口化四角圆角**（`UiRound.ApplyWindowCorners`，半径 12），最大化时 `Region=null`
   走贴边直角；`MaximizeToWorkArea`/`RestoreWindowed`/`SyncMaximizedState` 末尾各显式重建一次

@@ -17,7 +17,9 @@
   `IrisVision/Utils/UiRound.cs`（**唯一入口，宿主代码不直接调库**，杜绝"各窗体各写一套"），
   控件本体在 `ThirdParty/kaleidoscope/Kaleidoscope.UI/WinForms`（**V1.6.0 起库按平台重构**：
   旧 `Kaleidoscope.UI.WinForms/` 移入 `Kaleidoscope.UI/WinForms/`，程序集名/命名空间不变，
-  引用方只改 csproj 路径；当前用 **V1.8.8** 圆角控件族，跨项目复用；**V1.7.0 起含跨栈毛玻璃
+  引用方只改 csproj 路径；**当前子模块 = V1.13.0**（`Kaleidoscope.UI.WinForms` 1.12.0，
+  2026-12-14 由 V1.10.5 快进；含跨栈 **`KxDateTimePicker` 日期时间选择控件**——日历 +
+  真实双针时钟表盘，点整框弹出、选择即生效，见下方"日期时间选择"红线），跨项目复用；**V1.7.0 起含跨栈毛玻璃
   `KxFrost`（WinForms）/ `KxWpfFrost`（WPF），算法内核在库内 `Kaleidoscope.UI/Shared/KxFrostCore.cs`，
   两平台链接同一份源文件；V1.8.0 起含两个毛玻璃弹窗入口 `KxFrostForm` / `KxFrostDialog`，
   **V1.8.2 起毛玻璃默认"按需刷新"**（`KxCaptureGuard` 捕获排除只在补帧瞬间生效，
@@ -831,26 +833,35 @@ ProductModelIndexAddress/ProductModelAddress/ProductModelLen/ModelIndexes`）+ �
   壳紧凑档 / 横向无重叠）+ **V2.18.59 十二条**（高度收敛 / 三按钮满高 / Top=0 且 Bottom=栏高 /
   关闭钮贴右不重叠 / TextAlign=MiddleLeft / **离屏 DrawToBitmap 取墨迹包围盒断言中心偏差 ≤2px** /
   上下留白对称 / LayoutTitleBar 幂等 / 最大化后高度仍收敛 / 最大化后三按钮仍满高贴右）。
-  ⑫ **DateTimePicker「点整块弹日期+时钟」（V2.18.60 引入，V2.18.62 定稿，改日期框交互先读）**：
-  原生 `DateTimePicker`（DTM 控件）**只有右侧约 17px 的下拉小箭头能展开**，且**原生月历
-  里没有时/分选择**——用户明确要求"要有时钟、能选具体时间"，故最终方案是**自绘弹层**：
-  `Utils/DtpClickAnywhere.Attach(dtp)`（幂等，`ConditionalWeakTable` 记录）+ 
-  `Controls/DateTimePickerPopup`（日历 + 时钟盘卡片）+ `Controls/ClockDial`（圆形表盘）。
-  **五条红线（缺一必现"点了没反应"或"两套面板并存"）**：
-  ① **必须子类化（`NativeWindow`）吞 `WM_LBUTTONDOWN`**——只订阅 `MouseDown` 无法阻止
-  原生在箭头区自己弹月历，会出现"点文字区弹新卡片（有时间）、点箭头弹原生月历（没时间）"
-  两套面板并存；**只拦 DOWN 不拦 UP**（连 UP 一起吞会让控件高亮卡住）。
-  ② **吞消息前先 `Focus()`**：消息被吞后系统不给控件焦点，不手动聚焦会让键盘焦点留在别处。
-  ③ **卡片构造失败必须 `base.WndProc` 放行**：宁可退回原生月历，也不能"点了完全没反应"。
-  ④ **不能走 `KxFrostDialog`/继承 `KxFrostForm`**：那是模态弹窗专用，非模态下拉卡片套
-  整屏毛玻璃会截屏闪屏；本卡片按 `DropdownMenu` 范式做无边框 + Region 圆角 + 投影 + 失焦关闭。
-  ⑤ **表盘必须"只给当前环画数字"**：24 个数字同屏（双环各 12 / 单环 24）实拍都嫌挤
-  （用户："太丑了"）；正解 = 当前环（0~11 内 / 12~23 外）显示数字、另一环只画小圆点，
-  **视野里永远只有 12 个数字**。绘制/命中/指针三处共用 `ValueToAngle`/`HitTestValue`。
-  **离屏探针不要合成真实鼠标**（非模态窗的激活/失焦时序在无桌面会话下不稳定）：只锁
-  "挂接正确 / 幂等 / 仍是原生控件 / 卡片尺寸自洽 / 角度换算与命中测试纯函数"，
-  交互链路用**反射直接调 `OnMouseDown/Move/Up`** 验证（已覆盖点击取 15 时 vs 3 时）。
-  回归锚点 = UiProbe ⑦ 组 V2.18.61/62 共 17 条。
+  ⑫ **日期时间选择一律用库 `KxDateTimePicker`（V3.0.1 起；宿主自研三件套已删除，别再新建）**：
+  用户 2026-12 把"点整框弹日历 + 时钟表盘"封装进库（`Kaleidoscope.UI.WinForms.KxDateTimePicker`，
+  库 V1.12.0 新增、V1.13.0 表盘重做为**真实双针时钟**：一组 1~12 数字 + 60 刻度、时针短分针长、
+  两根直接拖着走、转一圈翻上午/下午；去掉【完成】键，选择即生效）。本工程 V3.0.1 起
+  **只保留库这一处实现**——`Utils/DtpClickAnywhere.cs`（`NativeWindow` 子类化吞 `WM_LBUTTONDOWN`）/
+  `Controls/DateTimePickerPopup.cs`（日历卡片）/ `Controls/ClockDial.cs`（圆形表盘）**已全部删除**
+  （`IrisVision.csproj` 三条 `<Compile Include>` 同步删），**不要再把任何一套自研日期弹层加回来**
+  ——两套并存会各修各的 bug、观感还会漂移，这正是"复用过来"要解决的问题。
+  当前唯一使用者 = `Views/ReportForm.cs` 筛选条两个日期框，最小用法：
+  ```csharp
+  var dtp = new Kaleidoscope.UI.WinForms.KxDateTimePicker {
+      Value = DateTime.Now,                       // DateTime?（未选 = 空、显示占位）
+      DisplayFormat = "yyyy-MM-dd HH:mm",
+      PlaceholderText = I18n.T("选择时间…", "Pick a time…"),
+      Width = 155, Height = 30,                   // 筛选条紧凑档（库默认 190×40）
+      AccentColor = AppTheme.PrimaryBlue          // 库默认靛青 #6366F1 ≠ 品牌蓝 (52,152,219)
+  };
+  ```
+  **五条口径**：① `Value` 为空时取值处必须兜底（报表窗：起始 `?? DateTime.Today.AddDays(-1)`）；
+  ② **尺寸由宿主显式给**——库默认 190×40 是"独立表单"档，塞进工具条要自己压到 155×30，
+  并让 `LayoutFilterRow` 按真实高居中；③ **强调色必须显式覆盖**，否则与品牌蓝不一致；
+  ④ **主题靠 `AppTheme.SyncKxThemeTokens()` 桥接**（`AppTheme.ApplyTo` 跳过 `Kaleidoscope.UI.WinForms`
+  命名空间，不桥接的话深色主题下日期框仍是浅底深字）；⑤ **不要给库控件套 `UiRound`/Region 圆角**
+  ——它自绘圆角输入框，套壳反而双重裁剪。
+  **验证方式**：`TogglePopup()` 后按 `ClientSize == KxDateTimePickerLayout.CardWidth × CardHeight`
+  认卡片窗口（内嵌弹层是库内 private 嵌套类，宿主探针拿不到类型）；**不要合成真实鼠标点弹层**
+  （无桌面会话下失焦时序不稳），交互链路走公开方法 + 反射调 `OnMouseDown/Move/Up`。
+  回归锚点 = TestRunner ㉞ 组（库契约 / 弹层布局常量自洽 / 表盘纯函数 / 主题桥接行为 /
+  源码与 csproj 防回退）+ UiProbe V3.0.1 段（两框类型/格式/初值/强调色 + 真实弹层开合与内部控件不重叠）。
 - **相机 FTP 双文件归档 + 点位程序号（V1.12.18；V1.12.24 起取图改"扫目录取最新"，V2.14.37 起"事件路径优先"）**：现场方案是"一台相机=一个 FTP 目录、所有点位图混放"——FTP 目录只当**中转暂存区**：基恩士每次拍照生成 jpeg+iv4p 两个文件（**文件名不保证恒为 `0000`（现场实测有 `0084` 等任意编号），上位机不写死文件名**），上位机等图 = `WaitForFtpImage`：**V2.13.6 起事件信号加速 + 轮询兜底双保险**：
    MainForm.BuildServices 为每台相机 `ImageStore.AddMonitor` 启动 FileSystemWatcher，相机一推图触发
    `FtpFileArrived` → **① 记住"事件实际到达的文件路径"（`_ftpArrivedPath[相机下标]`，V2.14.37）
@@ -988,11 +999,10 @@ OK/NG 才回退标准格式逐位判定。改动相机读应答/判定逻辑必�
 | `ThirdParty/kaleidoscope/Kaleidoscope.UI/Shared/KxDialogWindowPolicy.cs` | **弹窗窗口策略跨栈内核（库 V1.10.4 / WPF V2.7.4，WinForms + WPF 共用一份源文件）**：命名空间 `Kaleidoscope.UI`、零 UI 框架依赖（不引 WinForms/WPF/Drawing，几何用自带整数 `KxRect`）。`KxDialogStartPosition`（Default/Manual/CenterScreen/CenterOwner）；常量 `DialogShowsInTaskbar=false`（任务栏只留主窗）、`OffscreenOffset=-32000`（最小化离场哨兵，从 `KxFrostForm` 下沉）；`KxRect`（`Right/Bottom/IsEmpty/Empty`、`Union`〔任一为空直接返回另一个〕、`Intersect`、`CenteredIn`）；纯函数 `ResolveDialogBounds`（宽高 ≤0 钳 1）/`ResolveCoverBounds`（owner∪弹窗 → 夹屏，算不出返回 `Empty` 由调用方退回全屏）/`ResolveOverlayBounds`（最小化移屏幕外、尺寸不变）。两 csproj `<Compile Link>` 链接同一份源文件。回归锚点 = TestRunner ㉜ 组 33 条 + UiProbe ⑨-e 组 |
 | `ThirdParty/kaleidoscope/Kaleidoscope.UI/WinForms/KxIconGlyph.cs` | **24 网格线性图标库（库 V1.9.0）**：`KxIconGlyph`（User/Gear/Settle/Refresh/Check/Close/Minimize/Maximize/Moon/Sun/Search/Menu）+ `KxIconPaths.Create/CreateScaled/StrokeWidthFor`（只描边、基准 2.0 圆头圆角、等比缩放居中、线宽随尺寸换算且最小 1px）。内部缓存 24 网格原始路径、对外返回克隆。 |
 | `ThirdParty/kaleidoscope/Kaleidoscope.UI/WinForms/KxTitleBar.cs` | **通用标题栏控件（库 V1.8.5；V1.9.0 扩三处；V1.10.0 双击修复）**：0° 渐变底 + 图标/主副标题 + 可选系统三钮（最小化/最大化-还原/关闭，自绘 + 悬停）+ 拖窗/双击最大化 + DPI + 换肤。**V1.9.0 新增** `HostArea`/`AddHostItem`（宿主控件区右对齐在系统钮左侧）、`SystemButtonForeColor`/`SystemButtonHoverColor`/`SystemButtonCloseHoverColor`（浅色栏深色墨）、`MaximizeToggle`/`IsMaximizedProvider`（宿主接管最大化，无边框主窗体用）。**V1.10.0 双击修复**：按下只记 `_dragPending` + 起点，移动超过 `SystemInformation.DragSize` 才进系统拖拽循环——旧写法按下即 `WM_NCLBUTTONDOWN` 会吞掉 `DoubleClick`（**别改回去**）。主界面 `_appTitleBar` 即它（Dock=Top、BarHeight=44（V2.18.65））。 |
-| `IrisVision/Utils/AppTheme.cs` | 界面深浅色主题（V2.16.2，与 I18n 对等）：`AppTheme.Theme`（Light/Dark，默认浅色，setter 触发 ThemeChanged 由 MainForm.ApplyTheme 热刷新）+ `ApplyTo/ApplyOne` 递归上色 + `ApplyGridTheme` 表格适配 + `IsSemanticColor` 语义色保留（OK绿/NG红/PLC黄/主按钮蓝/白字命中保留，新增语义色先加进它）。**切换入口在【设置】齿轮图标按钮的下拉菜单（V2.17.0 起收进菜单，V2.18.16 随按钮更名；V2.18.64 按钮改图标；V2.18.19 起位置不再固定为第二——前部按权限插入系统配置/软件调试；此前为独立 `btnToggleTheme`，点击即切即存）**；新窗体构造末尾调 `ApplyTheme()`（模态打开瞬间上色，无需订阅事件）；老式 csproj 新文件须显式注册 Compile Include，否则 CS0103 |
+| `IrisVision/Utils/AppTheme.cs` | 界面深浅色主题（V2.16.2，与 I18n 对等）：`AppTheme.Theme`（Light/Dark，默认浅色，setter 触发 ThemeChanged 由 MainForm.ApplyTheme 热刷新）+ `ApplyTo/ApplyOne` 递归上色 + `ApplyGridTheme` 表格适配 + `IsSemanticColor` 语义色保留（OK绿/NG红/PLC黄/主按钮蓝/白字命中保留，新增语义色先加进它）。**切换入口在【设置】齿轮图标按钮的下拉菜单（V2.17.0 起收进菜单，V2.18.16 随按钮更名；V2.18.64 按钮改图标；V2.18.19 起位置不再固定为第二——前部按权限插入系统配置/软件调试；此前为独立 `btnToggleTheme`，点击即切即存）**；新窗体构造末尾调 `ApplyTheme()`（模态打开瞬间上色，无需订阅事件）；**V3.0.1 起另把当前主题写进库静态色板 `SyncKxThemeTokens()`（内部 `KxThemeTokens.SetIsDark(IsDark)`，静态构造 + `Theme` setter 各调一次、早于 `ThemeChanged` 广播）——`ApplyTo` 会跳过 `Kaleidoscope.UI.WinForms` 命名空间，不桥接的话库控件（如 `KxDateTimePicker`）在深色主题下仍是浅底深字**；老式 csproj 新文件须显式注册 Compile Include，否则 CS0103 |
 | `IrisVision/Utils/UiLayout.cs` | **屏幕适配唯一入口（V2.18.42；V2.18.44 加 WindowedBounds；V2.18.64 主窗体无边框，所有窗体强制）**：`WorkingArea`（Owner 屏→自身屏→主屏）、`ScaleFor`（纯函数，宽高取较小者，0.80~1.25）、`FitDialog`（弹窗等比缩放+居中+夹紧，缩放前清空 MinimumSize/MaximumSize）、`WindowedBounds`（**主窗体还原尺寸纯函数**：设计客户区+非客户区、**只缩不放**、居中、工作区 92%、非法入参兜底）、`FillWorkingArea`（**无边框**窗体铺满鼠标所在屏工作区）、`ClampToScreen`（超小屏兜底压进工作区）。**红线：所有弹窗必须在 `UiRound.MakeFormRound` 之后调用**（先补 32px 自绘标题栏再算设计基准）；禁止订阅 Resize 反复 Scale。**V2.18.64 起主窗体是 `FormBorderStyle=None`：全屏 = `Bounds = 工作区`（`UiLayout.WorkingArea`），绝不 `WindowState.Maximized`**。全局规范见 `~/.config/opencode/AGENTS.md` 的"WinForms 屏幕适配规范" |
-| `IrisVision/Utils/DtpClickAnywhere.cs` | **DateTimePicker「点整块弹日期+时钟」（V2.18.60 引入，V2.18.62 定稿）**：原生 DTM 只有右侧 ~17px 小箭头能展开、且**原生月历没有时/分选择**；本类用 `NativeWindow` **子类化吞掉 `WM_LBUTTONDOWN`**，点任意位置都弹 `Controls/DateTimePickerPopup` 卡片。`Attach(dtp)`（幂等，`ConditionalWeakTable`）+ `IsAttached(dtp)`（探针断言）。**五条红线**：① 必须子类化（只订阅 MouseDown 会让箭头仍弹原生月历 → 两套面板并存）；**只拦 DOWN 不拦 UP**（连 UP 吞会让高亮卡住）；② 吞消息前先 `Focus()`；③ 卡片构造失败必须 `base.WndProc` 放行（宁可退回原生月历，不能"点了没反应"）；④ 不走 `KxFrostDialog`（模态专用，非模态下拉套整屏毛玻璃会闪屏）；⑤ 表盘只给当前环画数字（24 个数字同屏太挤）。回归锚点 = UiProbe ⑦ 组 V2.18.61/62 共 17 条 |
-| `IrisVision/Controls/DateTimePickerPopup.cs` | **日期 + 时钟一体弹层（V2.18.61 引入，V2.18.62 改时钟盘）**：非模态圆角卡片（对齐 `DropdownMenu` 范式：无边框 + Region 圆角 + 1px 描边 + `CS_DROPSHADOW` 投影 + 失焦关闭）。布局 = 左日历（7×30 日格 + 月份导航）+ 右时钟盘 186×186，顶部大号 `14 : 30`（点数字或下方"时/分"小标签切换编辑维度），底部预览 +【此刻】【取消】【确定】。卡片 440×317（`CardWidth`/`CardHeight` 常量，改布局必须同步算式）。**底行必须"前一个右缘 + 间距"串联，禁止各写绝对坐标**（V2.18.63 血泪：预览标签写死 `W=200`、右缘 214 压住【此刻】左缘 200，白底盖掉按钮左侧 14px，用户实拍"控件显示不全"）。**写回前必须夹到 `dtp.MinDate/MaxDate`**（越界抛异常）；**关闭要 `_closing` 防重入**（`Deactivate` 里关窗会再触发 `Deactivate`）。`OnDialChanged` **两个维度都要同步**（不能按 `_editingHour` 只同步一个，否则"直接改分钟"会被丢掉） |
-| `IrisVision/Controls/ClockDial.cs` | **圆形时钟表盘（V2.18.62）**：小时模式**内外双环**（外 12~23 / 内 0~11）、分钟模式单环 60 刻度。**核心口径 = 只给"当前环"画数字、另一环只画小圆点** → 视野里永远 12 个数字（24 个同屏实拍嫌挤，两轮返工的结论）。视觉 = 径向渐变盘底 + 品牌蓝已选弧 + 指针 + 尖端圆泡（白字）+ 中心转轴；深浅主题两套配色。交互 = 拖动跟手 / 单击跳值 / ←→↑↓ ±1；值变指针平滑转（角度差先归一到 [-180,180]，否则 350°→10° 会反绕一圈）。**纯函数 `ValueToAngle`/`HitTestValue` 供探针直测**，绘制/命中/指针三处共用，杜绝"指针指的和选中的不一致"；**拖动时必须 `_animTimer.Stop()`**（否则动画抢角度、指针追不上手） |
+| `ThirdParty/kaleidoscope/Kaleidoscope.UI/WinForms/KxDateTimePicker.cs` | **日期时间选择控件（库 V1.12.0 新增、V1.13.0 表盘重做；V3.0.1 起本工程复用）**：自绘 `Control`（**不是原生 `DateTimePicker` 子类**），点**整框**弹无边框卡片（`Region` 圆角 + `CS_DROPSHADOW` + 失焦关闭）= 左日历 + 右**真实双针时钟表盘**（一组 1~12 数字 + 60 刻度，时针短分针长、同时显示、直接拖着走；转一圈翻上午/下午，点「上午/下午」标签平移 12 小时）；`Value` 为 `DateTime?`（未选=空、显示占位），**选择即生效**（无【完成】键，底部只【今天】【现在】）。样式/交互全部封在控件内：`DisplayFormat`/`PlaceholderText`/`MinValue`/`MaxValue`/`AccentColor`/`ForeColor` 可覆盖，默认 190×40。**V3.0.1 起报表窗筛选条两个日期框就是它**（显式 155×30 + 品牌蓝强调色 + 中英占位）；宿主自研三件套（`DtpClickAnywhere`/`DateTimePickerPopup`/`ClockDial`）已删。回归锚点 = TestRunner ㉞ 组 + UiProbe V3.0.1 段 |
+| `ThirdParty/kaleidoscope/Kaleidoscope.UI/Shared/KxClockDialCore.cs` | **时钟表盘纯函数内核（库 V1.13.0 重写）**：`HourAngle(hour,minute)`/`MinuteAngle(minute)`（度，0=12 点方向顺时针、时针含分钟微移）、`PickHand`（按下选针；两针重合时内圈=时针、外圈=分针）、`HourFromDrag`/`TimeFromMinuteDrag`（累计角度换算、允许跨日越界：25 = 明天 1 点）、`FloorDiv`/`Mod`/`WrapMinute`/`StepValue`/`NormalizeDelta`/`FormatHour12`/`FormatAmPm`；WinForms 与 WPF 两 csproj `<Compile Link>` 同一份源文件，**改角度口径只改这里**（绘制/命中/指针三处共用，杜绝"指针指的不是选中值"） |
 | `IrisVision/Utils/SecurityUtil.cs` | SHA-256 哈希 + DPAPI 加解密底层工具（账号体系上层已收口到 `UserStore`/`LoginStore`；本类保留给旧配置播种与兼容调用） |
 | `IrisVision/Utils/UserStore.cs` | **用户账号体系（V2.18.16）**：`UserRoles`（dev/user/operator 三常量 + `Normalize`）、`UserAccount`、`UserStore`（账号表 `Config\Users.ini`：`Load/Save/Verify`（返回 1/2/3）/`SetPassword`/`AddUser`/`DeleteUser`/首次从 `SecurityConfig` 播种）、`LoginStore`（按账号 DPAPI 记住密码 + 上次账号/历史）、`SessionPolicy.IsExpired`（会话时效纯函数）、`IniLite`。**路径版 `*In` 仅供回归探针临时目录直测**，生产代码只用无参版。界面禁止自行比对哈希，一律走 `UserStore.Verify` |
 | `IrisVision/Views/UserManagerForm.cs` | 用户管理窗体（V2.18.16）：账号表格 + 新增/重置/删除；内置 admin/dev/Operator 与当前账号禁删，自定义账号一律 user 角色；入口=主界面【登录】菜单（仅开发者）或开发者模式账号区双击；`UiRound.MakeFormRound` |
@@ -1053,7 +1063,7 @@ OK/NG 才回退标准格式逐位判定。改动相机读应答/判定逻辑必�
 powershell -ExecutionPolicy Bypass -File ".opencode\skills\irisvision-test\scripts\run-all.ps1"
 ```
 
-- **三层验证一条命令跑完**：① 构建（MSBuild Debug 零 error）→ ② 回归用例集（**1269 条**，
+- **三层验证一条命令跑完**：① 构建（MSBuild Debug 零 error）→ ② 回归用例集（**1304 条**，
   `TestRunner.cs` 经 Roslyn csc 编译到 `bin\Debug` 运行，覆盖 SN/型号 ASCII 打包、PLC 从站读写往返、
   配置默认值与旧 json 兼容、扫码错误文本过滤、窗口布局统一模型、点位→程序号映射、密码哈希/DPAPI、
   **S7-300 中转（配置/偏移/Boolean 写法/条码截断/新件清零状态机）**、**本地数据报表（建库/件级汇总/
@@ -1062,8 +1072,10 @@ powershell -ExecutionPolicy Bypass -File ".opencode\skills\irisvision-test\scrip
   **屏幕适配 `UiLayout.ScaleFor`/`WindowedBounds`**、**`KxIconButton` 角色/等级文字测量口径（V2.18.66）**、
   **`InputDropdownArrow.ComputeBounds` 几何口径（V2.18.68）**、**`KxDialogWindowPolicy` 弹窗窗口策略
   （任务栏/owner 挂载/覆盖矩形/离场哨兵，V2.18.70）**、**混淆安全（下拉绑定必须 DataTable、
-  点位表窗体真实构造 + 列契约 + 源码白名单防回退，V2.18.71）**；
-  离线可跑不需要现场设备）→ ③ UI 交互回归（**737 条**，真实窗体探针；V2.18.36 起含
+  点位表窗体真实构造 + 列契约 + 源码白名单防回退，V2.18.71）**、**日期时间选择复用库控件
+  （V3.0.1：三个自研类已不在程序集 / `KxDateTimePicker` 契约与外观五项 / 弹层布局常量自洽 /
+  `KxClockDialCore` 表盘纯函数 / `KxThemeTokens` 主题桥接行为 / 源码与 csproj 防回退）**；
+  离线可跑不需要现场设备）→ ③ UI 交互回归（**773 条**，真实窗体探针；V2.18.36 起含
   "新型号从零建点位"一组、**V2.18.37 起含"光环转盘弹窗"一组（双环候选/手输边界/布局/绘制）**、
   **V2.18.41 起该组反射锚点改库基类 `KxFrostForm`、并含最小化跟随 7 条断言**、
   **V2.18.42 起含"屏幕适配"一组（9 弹窗 × 4 档工作区 × 3 断言）**、
@@ -1093,7 +1105,11 @@ powershell -ExecutionPolicy Bypass -File ".opencode\skills\irisvision-test\scrip
   源码防回退：host 取壳 + `topMost: true`）**、**V2.18.70 起另含 ⑨-e 组 9 条弹窗窗口策略断言
   （共享常量 `DialogShowsInTaskbar==false` / `KxFrostForm` 实例 `ShowInTaskbar=false` /
   `KxFrostDialog` 源码四断言〔设任务栏开关 / `overlay.Owner = hostForm` / owner 解析兼容 Form 与 Control /
-  弹窗自身不再设 `TopMost=true`〕/ `KxFrostForm` 离场哨兵取共享常量 / WPF 两文件源码防回退）**）
+  弹窗自身不再设 `TopMost=true`〕/ `KxFrostForm` 离场哨兵取共享常量 / WPF 两文件源码防回退）**、
+  **V3.0.1 起另含报表窗日期框段：两框真实类型=`KxDateTimePicker`（不再是原生 `DateTimePicker`）/
+  显示格式 / 初值 / 强调色=品牌蓝 / 中英占位；调 `TogglePopup` 按 `ClientSize ==
+  CardWidth × CardHeight` 认卡片窗口（内嵌弹层是库内 private 嵌套类）并断言内部控件两两不重叠、
+  都在卡片内，`ClosePopup` 收起；深/浅主题切换后 `KxThemeTokens.IsDark` 跟随〔`finally` 恢复原主题〕**）
   → ④ 进程冒烟
   （启动真实 exe 两轮：存活 + 建站/上电初始化日志关键字；**V2.18.35 起每轮启动前自动等
   残留 IrisVision 进程退净（最多 15s）**，防 UI 探针刚结束时的单实例 Mutex 竞态误报

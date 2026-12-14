@@ -51,6 +51,7 @@ namespace IrisVision.Utils
         static AppTheme()
         {
             SyncFrostOptions();
+            SyncKxThemeTokens();
         }
 
         /// <summary>
@@ -67,6 +68,7 @@ namespace IrisVision.Utils
                 if (normalized == _theme) return;
                 _theme = normalized;
                 SyncFrostOptions();
+                SyncKxThemeTokens();
                 EventHandler handler = ThemeChanged;
                 if (handler != null)
                 {
@@ -84,6 +86,28 @@ namespace IrisVision.Utils
         private static void SyncFrostOptions()
         {
             KxFrostDialog.DefaultOptions = KxFrostOptions.ForTheme(IsDark);
+        }
+
+        /// <summary>
+        /// 把当前深浅色同步给库内色板 `KxThemeTokens`（V3.0.1 新增）。
+        ///
+        /// <para>【为什么必须同步】库内自绘控件（`KxDateTimePicker`、`KxCalendarGrid`、
+        /// `KxClockDial`、`KxPillButton` 等）的配色**不读宿主 AppTheme**，而是统一取库内
+        /// 静态色板 `KxThemeTokens`（库要在 WinForms/WPF 两栈独立可用，不能反向依赖宿主）。
+        /// 宿主若不同步，切深色主题后这些控件仍是浅色底 + 深色字，与周围深色面板割裂——
+        /// 报表窗筛选条里的日期时间框就是首个暴露点（V3.0.1 改用库控件后）。</para>
+        ///
+        /// <para>【为什么能自动重绘】`SetIsDark` 内部值未变直接 return（幂等、不空转），
+        /// 值变则自增版本号并广播 `Changed`；库控件都在句柄创建时订阅、销毁时退订
+        /// （库内文件头有"静态事件根住实例=整窗泄漏"的血泪注释，订阅方已按规矩做）。
+        /// 宿主这里只负责"告知当前主题"，不持有任何控件引用。</para>
+        ///
+        /// <para>【时序】必须在 `ThemeChanged` 广播**之前**同步（setter 里先 Sync 再 Invoke）：
+        /// 订阅者的 `ApplyTheme()` 会遍历控件上色，那时库控件的底色/文字色应已是新主题。</para>
+        /// </summary>
+        private static void SyncKxThemeTokens()
+        {
+            KxThemeTokens.SetIsDark(IsDark);
         }
 
         /// <summary>当前是否为深色（浅色返回 false）。界面代码按它选分支文本/配色。</summary>

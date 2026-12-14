@@ -3777,155 +3777,101 @@ internal static class UiProbe
             toggleMaxProbe.Invoke(frm, null);
             Application.DoEvents();
 
-            // ── V2.18.61/62：日期框 → 「日历 + 时钟表盘」弹层 ──────────────────────
-            // 需求演进：V2.18.60 让点整块也能弹（用 F4，但原生只弹月历、没有时分）→
-            // V2.18.61 自绘弹层（含时分）→ V2.18.62 把两个数字框换成**圆形时钟表盘**
-            // （用户："我要的是时钟，你这个太丑了"）。
-            // 实现 = Utils/DtpClickAnywhere.Attach（子类化吞 WM_LBUTTONDOWN，点击走
-            //        Controls/DateTimePickerPopup.Show，内部用 Controls/ClockDial 画表盘）。
-            // 【为什么探针只锁静态契约、不模拟点击】弹层是**非模态**窗口，合成点击后
-            // 它的 Deactivate/激活时序在无桌面会话下不稳定；真实点击行为已在开发期
-            // 用 PostMessage 探针逐条验证（弹出 / 选时分写回 / 切换收起 / Esc 取消 /
-            // MinDate 夹紧）。这里锁"挂接正确 + 幂等 + 控件未被替换 + 表盘纯函数正确"，
-            // 这几条足以防住"改坏接线"的回归。
-            var dtpFromProbe2 = (DateTimePicker)t.GetField("_dtpFrom", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(frm);
-            var dtpToProbe2 = (DateTimePicker)t.GetField("_dtpTo", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(frm);
-            Check("V2.18.61 开始日期框已挂接「整块可点弹日期+时钟」",
-                dtpFromProbe2 != null && DtpClickAnywhere.IsAttached(dtpFromProbe2));
-            Check("V2.18.61 结束日期框已挂接「整块可点弹日期+时钟」",
-                dtpToProbe2 != null && DtpClickAnywhere.IsAttached(dtpToProbe2));
-            // 幂等：重复 Attach 不得抛、不得重复挂（重复子类化会"弹两次/弹完立刻收"）
-            bool attachIdempotent = true;
+            // ── V3.0.1：日期时间选择复用库内 KxDateTimePicker ─────────────────────
+            // 沿革：V2.18.60~62 在宿主编排器里自研了三件套实现"点整块弹日历 + 圆形时钟"
+            // （DtpClickAnywhere 子类化吞 WM_LBUTTONDOWN / DateTimePickerPopup 卡片 /
+            //  ClockDial 表盘）；库 kaleidoscope V1.12.0 / V1.13.0 已把这套能力封装成
+            // 跨栈控件 KxDateTimePicker（弹层含日历 + 双针时钟），V3.0.1 宿主直接复用，
+            // 三个自研类已**删除**（本工程不再有第二套日期选择实现，维护只在库里一处）。
+            // 探针改为锁"宿主接线契约 + 库公开契约"：
+            //   ① 控件类型/格式/初值/强调色/占位 —— 防"有人又换回原生 DateTimePicker"
+            //      （原生只有右侧 17px 箭头能弹、且月历没有时分，就是 V2.18.60 的原始痛点）；
+            //   ② 弹层可开可合 —— 点整框（OnMouseUp→TogglePopup）是用户最初的需求；
+            //   ③ 卡片尺寸常量自洽 + 表盘纯函数 —— 库升级改坏布局时宿主立刻发现；
+            //   ④ 主题联动 —— AppTheme 切换必须同步 KxThemeTokens，否则深色下是浅色框。
+            // 【为什么用公开入口而不是合成鼠标】弹层是**非模态** Form，合成点击在
+            // 无桌面会话下焦点/失活时序不稳定（旧自研弹层探针也踩过，只锁静态契约）；
+            // TogglePopup 就是 OnMouseUp / 回车共用的唯一入口，等价覆盖"点整块能弹"。
+            var dtpFromProbe2 = t.GetField("_dtpFrom", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(frm) as KxDateTimePicker;
+            var dtpToProbe2 = t.GetField("_dtpTo", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(frm) as KxDateTimePicker;
+            Check("V3.0.1 开始/结束日期框都是库内 KxDateTimePicker（不再是原生 DateTimePicker）",
+                dtpFromProbe2 != null && dtpToProbe2 != null
+                && dtpFromProbe2.GetType() == typeof(KxDateTimePicker)
+                && dtpToProbe2.GetType() == typeof(KxDateTimePicker));
+            Check("V3.0.1 日期框显示格式 yyyy-MM-dd HH:mm（与旧自定义格式一致）",
+                dtpFromProbe2.DisplayFormat == "yyyy-MM-dd HH:mm"
+                && dtpToProbe2.DisplayFormat == "yyyy-MM-dd HH:mm");
+            Check("V3.0.1 打开即带初值（近 24 小时；库 Value 可空，未赋值会显占位）",
+                dtpFromProbe2.Value.HasValue && dtpToProbe2.Value.HasValue
+                && dtpFromProbe2.Value.Value < dtpToProbe2.Value.Value);
+            Check("V3.0.1 强调色=宿主品牌蓝（不吃库默认靛青）",
+                dtpFromProbe2.AccentColor.HasValue
+                && dtpFromProbe2.AccentColor.Value.ToArgb() == AppTheme.PrimaryBlue.ToArgb()
+                && dtpToProbe2.AccentColor.HasValue
+                && dtpToProbe2.AccentColor.Value.ToArgb() == AppTheme.PrimaryBlue.ToArgb());
+            Check("V3.0.1 空值占位文案已按语言设置（清空后不是空白框）",
+                !string.IsNullOrEmpty(dtpFromProbe2.PlaceholderText)
+                && !string.IsNullOrEmpty(dtpToProbe2.PlaceholderText));
+
+            // 卡片尺寸常量自洽（库改布局忘同步常量时会露出空白/裁切）
+            Check("V3.0.1 弹层卡片宽度自洽（Pad*2 + 日历 + 间距 + 表盘）",
+                Kaleidoscope.UI.KxDateTimePickerLayout.CardWidth
+                == Kaleidoscope.UI.KxDateTimePickerLayout.CardPad * 2
+                 + Kaleidoscope.UI.KxDateTimePickerLayout.CalendarWidth
+                 + Kaleidoscope.UI.KxDateTimePickerLayout.ColumnGap
+                 + Kaleidoscope.UI.KxDateTimePickerLayout.DialSize);
+            Check("V3.0.1 弹层底部按钮组不越界（左缘 + 组宽 + 留白 = 卡宽）",
+                Kaleidoscope.UI.KxDateTimePickerLayout.BottomButtonsX
+                + Kaleidoscope.UI.KxDateTimePickerLayout.BottomButtonsWidth
+                + Kaleidoscope.UI.KxDateTimePickerLayout.CardPad
+                == Kaleidoscope.UI.KxDateTimePickerLayout.CardWidth);
+
+            // 表盘纯函数（V1.13.0 双针时钟：绘制/命中共用内核，宿主只锁角度口径）
+            Check("V3.0.1 表盘小时角度：3 点 = 90°",
+                Math.Abs(Kaleidoscope.UI.KxClockDialCore.HourAngle(3, 0) - 90.0) < 0.01);
+            Check("V3.0.1 表盘小时角度：6 点 = 180°",
+                Math.Abs(Kaleidoscope.UI.KxClockDialCore.HourAngle(6, 0) - 180.0) < 0.01);
+            Check("V3.0.1 表盘分钟角度：15 分 = 90°",
+                Math.Abs(Kaleidoscope.UI.KxClockDialCore.MinuteAngle(15) - 90.0) < 0.01);
+            Check("V3.0.1 表盘 12 小时制文案（0 时→12、13 时→01、下午→PM 语义）",
+                Kaleidoscope.UI.KxClockDialCore.FormatHour12(0) == "12"
+                && Kaleidoscope.UI.KxClockDialCore.FormatHour12(13) == "01"
+                && Kaleidoscope.UI.KxClockDialCore.FormatAmPm(13) != Kaleidoscope.UI.KxClockDialCore.FormatAmPm(1));
+
+            // ── 弹层开合（真实创建一次非模态卡片，验完立刻关）────────────────────
+            // TogglePopup 的前置条件是控件已有句柄（报表窗探针未 Show 窗体，这里强制建）；
+            // 打开后按"无边框 + 客户区尺寸=库常量"识别卡片窗口（库内是私有 Form，
+            // 宿主拿不到类型，只能按契约识别）。关闭走 ClosePopup，验证 IsPopupOpen 归位。
+            bool popupWorks = false;
+            string popupError = "";
+            Form cardProbe = null;
             try
             {
-                DtpClickAnywhere.Attach(dtpFromProbe2);
-                DtpClickAnywhere.Attach(dtpFromProbe2);
-            }
-            catch { attachIdempotent = false; }
-            Check("V2.18.61 DtpClickAnywhere.Attach 幂等（重复调用不抛）", attachIdempotent);
-            Check("V2.18.61 日期框仍是原生 DateTimePicker（未被换成自绘控件）",
-                dtpFromProbe2.GetType() == typeof(DateTimePicker)
-                && dtpToProbe2.GetType() == typeof(DateTimePicker));
-
-            // 弹层卡片尺寸：常量必须与"各段之和"一致（改布局忘了同步会露出空白/裁切）
-            Check("V2.18.62 弹层卡片尺寸自洽（宽=Pad*2+日历+间距+表盘）",
-                DateTimePickerPopup.CardWidth == 14 * 2 + 210 + 16 + 186);
-            Check("V2.18.62 弹层卡片尺寸自洽（高=各行之和）",
-                DateTimePickerPopup.CardHeight == 14 + 46 + 8 + 186 + 8 + 1 + 8 + 32 + 14);
-
-            // 时钟表盘纯函数：角度换算 + 命中测试（绘制/命中/指针共用同一套，防漂移）
-            // 小时模式：12 个位置均分整圈 → 3 点在 90°、6 点在 180°、9 点在 270°
-            Check("V2.18.62 表盘小时角度：3 点 = 90°",
-                Math.Abs(ClockDial.ValueToAngle(3, ClockDial.DialMode.Hour) - 90f) < 0.01f);
-            Check("V2.18.62 表盘小时角度：6 点 = 180°",
-                Math.Abs(ClockDial.ValueToAngle(6, ClockDial.DialMode.Hour) - 180f) < 0.01f);
-            Check("V2.18.62 表盘小时角度：12/0 点 = 0°（12 与 0 同角度、靠内外环区分）",
-                Math.Abs(ClockDial.ValueToAngle(12, ClockDial.DialMode.Hour) - 0f) < 0.01f
-                && Math.Abs(ClockDial.ValueToAngle(0, ClockDial.DialMode.Hour) - 0f) < 0.01f);
-            Check("V2.18.62 表盘分钟角度：15 分 = 90°",
-                Math.Abs(ClockDial.ValueToAngle(15, ClockDial.DialMode.Minute) - 90f) < 0.01f);
-            // 命中测试：正上方（dx=0, dy=-1）在外环 = 12 时、在内环 = 0 时
-            Check("V2.18.62 命中测试：正上方 + 外环 = 12 时",
-                ClockDial.HitTestValue(0f, -100f, 100f, 50f, ClockDial.DialMode.Hour) == 12);
-            Check("V2.18.62 命中测试：正上方 + 内环 = 0 时",
-                ClockDial.HitTestValue(0f, -20f, 20f, 50f, ClockDial.DialMode.Hour) == 0);
-            Check("V2.18.62 命中测试：正右方 + 外环 = 15 时（3 点位置的外环值）",
-                ClockDial.HitTestValue(100f, 0f, 100f, 50f, ClockDial.DialMode.Hour) == 15);
-            Check("V2.18.62 命中测试：正右方 + 内环 = 3 时（同一角度的内环值）",
-                ClockDial.HitTestValue(20f, 0f, 20f, 50f, ClockDial.DialMode.Hour) == 3);
-            Check("V2.18.62 命中测试：分钟模式正下方 = 30 分",
-                ClockDial.HitTestValue(0f, 100f, 100f, 50f, ClockDial.DialMode.Minute) == 30);
-
-            // ── 表盘交互（反射驱动，不建可见窗口）：点/拖/键盘都能改值 ──
-            // 【为什么用反射而不是合成鼠标】表盘是自绘控件，值变化只依赖
-            // OnMouseDown/Move/Up 里拿到的坐标，反射直接调这三个方法即可完整覆盖
-            // "角度→值"的换算链路，且不依赖桌面焦点/消息队列（离屏探针稳定）。
-            var dialProbe = new ClockDial { Width = 186, Height = 186 };
-            try
-            {
-                var md = typeof(ClockDial).GetMethod("OnMouseDown", BindingFlags.NonPublic | BindingFlags.Instance);
-                var mu = typeof(ClockDial).GetMethod("OnMouseUp", BindingFlags.NonPublic | BindingFlags.Instance);
-                const int cx = 93, cy = 93;
-
-                dialProbe.Mode = ClockDial.DialMode.Hour;
-                md.Invoke(dialProbe, new object[] { new MouseEventArgs(MouseButtons.Left, 1, cx + 78, cy, 0) });
-                mu.Invoke(dialProbe, new object[] { new MouseEventArgs(MouseButtons.Left, 1, cx + 78, cy, 0) });
-                Check("V2.18.62 表盘点击正右方外环 → 15 时", dialProbe.Hour == 15);
-
-                md.Invoke(dialProbe, new object[] { new MouseEventArgs(MouseButtons.Left, 1, cx + 55, cy, 0) });
-                mu.Invoke(dialProbe, new object[] { new MouseEventArgs(MouseButtons.Left, 1, cx + 55, cy, 0) });
-                Check("V2.18.62 表盘点击正右方内环 → 3 时", dialProbe.Hour == 3);
-
-                dialProbe.Mode = ClockDial.DialMode.Minute;
-                md.Invoke(dialProbe, new object[] { new MouseEventArgs(MouseButtons.Left, 1, cx, cy + 78, 0) });
-                mu.Invoke(dialProbe, new object[] { new MouseEventArgs(MouseButtons.Left, 1, cx, cy + 78, 0) });
-                Check("V2.18.62 表盘点击正下方（分钟）→ 30 分", dialProbe.Minute == 30);
-
-                // 键盘：→ 加 1、← 减 1（IsInputKey 已声明方向键为输入键）
-                var kd = typeof(ClockDial).GetMethod("OnKeyDown", BindingFlags.NonPublic | BindingFlags.Instance);
-                dialProbe.Mode = ClockDial.DialMode.Hour;
-                dialProbe.Hour = 10;
-                kd.Invoke(dialProbe, new object[] { new KeyEventArgs(Keys.Right) });
-                bool rightOk = dialProbe.Hour == 11;
-                kd.Invoke(dialProbe, new object[] { new KeyEventArgs(Keys.Left) });
-                Check("V2.18.62 表盘方向键改值（→ 11 时、← 10 时）", rightOk && dialProbe.Hour == 10);
-            }
-            finally
-            {
-                try { dialProbe.Dispose(); } catch { }
-            }
-
-            // ── V2.18.63：弹层内部控件不得互相重叠 ────────────────────────────
-            // 【血泪】底部预览标签原来写死 Width=200（右缘 214），而【此刻】按钮
-            // 左缘是 200 —— 标签的白底把按钮左侧 14px 盖掉，用户实拍"控件显示不全"
-            // （看起来像按钮被裁了一块，实际是另一个控件压在它上面）。
-            // 正确口径：**同一行的控件用"前一个的右缘 + 间距"串联，禁止各写绝对坐标**。
-            // 这里用真实卡片实例做"两两不相交"断言，覆盖所有内部控件。
-            {
-                Form cardProbe = null;
-                try
+                if (dtpFromProbe2 != null && dtpFromProbe2.Handle != IntPtr.Zero)
                 {
-                    DateTimePickerPopup.Show(dtpFromProbe2);
+                    if (!dtpFromProbe2.IsPopupOpen) dtpFromProbe2.TogglePopup();
                     Application.DoEvents();
+                    bool opened = dtpFromProbe2.IsPopupOpen;
+
                     foreach (Form f in Application.OpenForms)
                     {
-                        if (f == null || f.IsDisposed || f.FormBorderStyle != FormBorderStyle.None) continue;
-                        foreach (Control c in f.Controls)
-                            if (c.GetType().Name == "ClockDial") { cardProbe = f; break; }
-                        if (cardProbe != null) break;
+                        if (f == null || f.IsDisposed || f == frm) continue;
+                        if (f.FormBorderStyle != FormBorderStyle.None) continue;
+                        if (f.ClientSize.Width == Kaleidoscope.UI.KxDateTimePickerLayout.CardWidth
+                            && f.ClientSize.Height == Kaleidoscope.UI.KxDateTimePickerLayout.CardHeight)
+                        { cardProbe = f; break; }
                     }
 
-                    Check("V2.18.63 弹层卡片可正常打开（用于内部重叠检查）", cardProbe != null);
+                    // 卡片内部控件必须互不重叠、且完整落在卡片内
+                    // （V2.18.63 血泪的库版延续：当年底部预览标签把【此刻】按钮左侧盖掉
+                    //   14px，用户实拍"控件显示不全"；库升级改布局时宿主能第一时间发现）。
                     if (cardProbe != null)
                     {
-                        // 底部三个按钮：必须互不相交、且都在卡片内
-                        var bottomBtns = new System.Collections.Generic.List<Button>();
-                        foreach (Control c in cardProbe.Controls)
-                        {
-                            var b = c as Button;
-                            if (b != null) bottomBtns.Add(b);
-                        }
-                        Check("V2.18.63 弹层含【此刻】【取消】【确定】三个按钮", bottomBtns.Count == 3);
-
-                        bool btnOverlap = false;
-                        for (int i = 0; i < bottomBtns.Count; i++)
-                            for (int j = i + 1; j < bottomBtns.Count; j++)
-                                if (bottomBtns[i].Bounds.IntersectsWith(bottomBtns[j].Bounds))
-                                    btnOverlap = true;
-                        Check("V2.18.63 三个按钮互不重叠", !btnOverlap);
-
-                        bool btnSameH = true;
-                        foreach (Button b in bottomBtns)
-                            if (b.Height != DateTimePickerPopup.CardHeight - 14 - 46 - 8 - 186 - 8 - 1 - 8 - 14)
-                                btnSameH = false;
-                        Check("V2.18.63 三个按钮等高（同一底行口径）", btnSameH);
-
-                        // 所有可见控件两两不相交（重叠 = 某个控件被盖住 = "显示不全"）
                         var all = new System.Collections.Generic.List<Control>();
                         foreach (Control c in cardProbe.Controls)
                         {
                             var lbl = c as Label;
-                            if (lbl != null && string.IsNullOrEmpty(lbl.Text)) continue;   // 空标签不参与
+                            if (lbl != null && string.IsNullOrEmpty(lbl.Text)) continue;
                             all.Add(c);
                         }
                         var overlaps = new System.Collections.Generic.List<string>();
@@ -3936,29 +3882,54 @@ internal static class UiProbe
                                         + " ∩ " + (all[j].Text ?? all[j].GetType().Name));
                         if (overlaps.Count > 0)
                             Console.WriteLine("   重叠明细: " + string.Join(" | ", overlaps.ToArray()));
-                        Check("V2.18.63 弹层内部控件两两不重叠（防「控件被盖住」）", overlaps.Count == 0);
+                        Check("V3.0.1 弹层内部控件两两不重叠（防「控件被盖住」）", overlaps.Count == 0);
 
-                        // 每个控件都必须完整落在卡片客户区内
                         bool inside = true;
                         foreach (Control c in all)
                             if (c.Left < 0 || c.Top < 0
                                 || c.Right > cardProbe.ClientSize.Width
                                 || c.Bottom > cardProbe.ClientSize.Height)
                                 inside = false;
-                        Check("V2.18.63 弹层内所有控件都在卡片范围内（不被裁切）", inside);
+                        Check("V3.0.1 弹层内所有控件都在卡片范围内（不被裁切）", inside);
                     }
-                }
-                catch (Exception ex)
-                {
-                    Console.WriteLine("   弹层重叠检查异常: " + ex.Message);
-                    Check("V2.18.63 弹层内部重叠检查可执行", false);
-                }
-                finally
-                {
-                    try { if (cardProbe != null && !cardProbe.IsDisposed) cardProbe.Close(); } catch { }
+
+                    dtpFromProbe2.ClosePopup();
                     Application.DoEvents();
+                    popupWorks = opened && cardProbe != null && !dtpFromProbe2.IsPopupOpen;
                 }
             }
+            catch (Exception ex) { popupError = ex.Message; }
+            finally
+            {
+                try { if (cardProbe != null && !cardProbe.IsDisposed) cardProbe.Close(); } catch { }
+                Application.DoEvents();
+            }
+            if (popupError.Length > 0) Console.WriteLine("   日期弹层开合异常: " + popupError);
+            Check("V3.0.1 点整框可弹可收（TogglePopup 打开 → 卡片客户区=常量 → 关闭）", popupWorks);
+
+            // ── V3.0.1：主题联动（AppTheme → 库色板 KxThemeTokens）────────────────
+            // 库控件配色统一取静态色板（不反向依赖宿主 AppTheme），宿主切主题必须同步，
+            // 否则报表窗筛选条切深色后日期框仍是浅色底、深色字（割裂感最明显的就是它）。
+            string themeBefore = AppTheme.Theme;
+            try
+            {
+                AppTheme.Theme = AppTheme.Dark;
+                Check("V3.0.1 切深色时库色板同步（KxThemeTokens.IsDark=true）",
+                    KxThemeTokens.IsDark);
+                AppTheme.Theme = AppTheme.Light;
+                Check("V3.0.1 切浅色时库色板回浅（KxThemeTokens.IsDark=false）",
+                    !KxThemeTokens.IsDark);
+            }
+            finally
+            {
+                AppTheme.Theme = themeBefore;   // 恢复原主题，不污染后续探针
+            }
+
+            // 【V3.0.1 已删除旧 V2.18.63 单段探针】那段检查「弹层底部三按钮不等高/重叠」
+            // 针对的是宿主自研 DateTimePickerPopup（【此刻】【取消】【确定】三键）。
+            // 现在弹层归库 KxDateTimePicker 所有（V1.13.0 起底部只剩【今天】【现在】两键、
+            // 去掉"完成"键改即时生效），布局断言已并入上面 V3.0.1「弹层开合」段的
+            // "内部控件两两不重叠 + 都在卡片内"两条——不要再把旧段加回来（类型已不存在）。
 
             bool shellOverlap = filterShells.Any(sh =>
                 sh.Bounds.IntersectsWith(btnQuery.Bounds) || sh.Bounds.IntersectsWith(btnExport.Bounds));
@@ -3968,11 +3939,15 @@ internal static class UiProbe
             //   `max(设计高 × 缩放比, 视觉下限 32px, 字高 + 12)`——因为设计器里
             //   大批输入框只写了 25px，比按钮矮一半（用户实拍"输入框 height 太小"）。
             // 【V2.18.58 口径变更（筛选条紧凑档）】报表窗筛选条是**工具条**不是表单：
-            //   同一行 DateTimePicker 只有 23px（高度由字体定、改不了），库的 32px 下限
-            //   放大到 1.25 倍后是 40px，会高出近一倍（用户："这一行看着太不整齐"）。
+            //   同行控件必须齐平——库输入框壳自带 32px 视觉下限（那是给弹窗用的），
+            //   放大到 1.25 倍后是 40px，会比同行其它控件高出一截
+            //   （用户："这一行看着太不整齐"）。
             //   故 LayoutFilterRow 会把 SN 壳压到"日期框高 + 4"（实测 27px）。
             //   这里把"壳高上限"从 框高+24 放宽到 框高+32（27 相对 16px 框仍算抬高），
             //   同时保留"壳必须包住框"这条硬不变式。
+            // 【V3.0.1 注】日期框已换成库 KxDateTimePicker（自绘控件，**高度可设**，
+            //   报表窗显式给 Height=30），不再受原生 DateTimePicker"高度由字体定、
+            //   23px 改不了"的限制；本条断言保留作回归（壳仍不得高出日期框太多）。
             bool shellFits = true;
             foreach (Control sh in filterShells)
             {
@@ -3992,7 +3967,7 @@ internal static class UiProbe
             // 【V2.18.58】筛选条紧凑档：壳高不再套用库的 32px 表单下限（那是给弹窗用的），
             // 而是与同行的日期框齐平——断言"壳高 ≥ 字高 + 8"（文字不贴边）+ "≤ 日期框 + 10"
             // （不显胖）。原先"壳高 ≥32"的断言已按本条取代，理由见 LayoutFilterRow 注释。
-            var dtpFromProbe = (DateTimePicker)t.GetField("_dtpFrom", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(frm);
+            var dtpFromProbe = t.GetField("_dtpFrom", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(frm) as KxDateTimePicker;
             Check("V2.18.58 筛选条壳高紧凑档（字高+8 ≤ 壳高 ≤ 日期框高+10）",
                 filterShells.All(sh => sh.Height >= txtSn.Font.Height + 8
                                     && (dtpFromProbe == null || sh.Height <= dtpFromProbe.Height + 10)));
@@ -4451,7 +4426,9 @@ internal static class UiProbe
 
                 // V2.18.65：图标占比口径（宿主标题栏用 0.6，比库默认 0.5 大一圈）。
                 // 属性是幂等的，且会对越界值夹紧——宿主直接赋值不会画出溢出控件的图标。
-                Eq("V2.18.65 GlyphRatio 默认 0.5", 0.5f, btn.GlyphRatio);
+                // 库 V1.11.2 有意把默认图标比例 0.5 → 0.75（24px 壳出 18px 图标，见库 CHANGELOG）；
+            // 宿主主界面两按钮显式 0.6（下面那条）不受影响，此处只锁库默认值。
+            Eq("V2.18.65/V3.0.1 GlyphRatio 默认 0.75（库 V1.11.2 调整）", 0.75f, btn.GlyphRatio);
                 btn.GlyphRatio = 0.9f;
                 Eq("V2.18.65 GlyphRatio 越界夹到上限 0.9", 0.9f, btn.GlyphRatio);
                 btn.GlyphRatio = 0.05f;
