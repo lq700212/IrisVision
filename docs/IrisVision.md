@@ -58,8 +58,10 @@
 3. 无需登录即可观看主界面、设备连接照跑；要点【设置】→【系统配置】（权限 ≥ 普通账号）、
    【软件调试】（需以开发者账号登录，不看登录校验开关）或用户管理时才需要登录（见 §四）。
 
-启动失败排查：先看 `Logs/` 目录当日日志，进程起不来的常见原因是 `Config/appconfig.json`
-被手改坏（JSON 语法错误 / 字段类型错），删除或修正该文件后重启。
+启动失败排查：先看 `Logs/` 目录当日日志（V3.0.5 起日志为 **UTF-8 带 BOM**，记事本 /
+Windows PowerShell 可直接打开，软件运行期间也能读——每条日志写完即释放文件句柄），
+进程起不来的常见原因是 `Config/appconfig.json` 被手改坏（JSON 语法错误 / 字段类型错），
+删除或修正该文件后重启。
 
 <a name="part1-s2"></a>
 ## 二、主界面速览
@@ -2100,6 +2102,22 @@ SubDirs 为空时用模型默认含 `{相机}` 的四层 `{年月日}/{SN}/{相�
 # 第八部分 版本
 
 > 本部分保留原 `通讯接入.md` 的版本演进记录，最新在前。
+
+- V3.0.5（2026-12-15，修复"窗口有拍照、有归档却不显示图" + 日志改 UTF-8 BOM、库唯一写入者）：
+  ① **窗口不显示图（真实缺陷）**：`OnInspectionFinished` 回退分支在预览图解码失败时仍
+  `BeginInvoke(ApplyResultImage, …, null)`，而 `ApplyResultImage` 无条件 `SetImage(null)`，
+  会把协调器"归档后补发"先显示好的缩略图清掉——12-14 现场 1 号窗口即此症状（当天 19 次
+  "预览图加载失败"全在上相机、补发"归档副本解码失败"0 次）。现在 **null 图一律不投递**；
+  `DisplayImageAvailable` 事件加拍照序号 `seqNo`，UI 侧 `_windowShownSeq` 丢弃"旧拍晚到"
+  （小于等于该窗口已显示序号的投递），补发成功另补一条 Info 日志便于现场核对。
+  ② **日志编码与写入策略（库 V1.14.4 + 宿主薄转发）**：库 `LogHelper` 由常驻 `StreamWriter`
+  改为**每条日志"打开-追写-关闭"**（`FileMode.Append` + `UTF8Encoding(true)` 写 BOM、
+  `FileShare.ReadWrite | FileShare.Delete`，写完立即释放句柄）——解决现场"乱码"
+  （无 BOM 被记事本 / PowerShell 按 ANSI 解释）与"软件运行中日志打不开"
+  （常驻写句柄被读方拒绝）两个问题。宿主 `Utils/LogHelper.cs` 删除自建写盘与 `LogAction` 接管，
+  只保留 `Info/Warn/Error/Error(string,Exception)` 四个方法的薄转发，263 处调用点一行未改。
+  ③ **回归锁**：`TestRunner.TestLogAndDisplaySeq`（22 条：BOM / 写完立即读回 / `LogAction`
+  能力 + 四份源码锚点），按需模块 `-Module report` 全 PASS。
 
 - V3.0.3（2026-12-14，【设置】按钮观感对齐 Windows 系统设置：库 V1.14.1 字体齿轮 + 宿主 32px）：
   ① **子模块 V1.14.0 → V1.14.1**（WinForms 程序集 1.13.1 / WPF 2.10.1）：设置按钮字形定稿为

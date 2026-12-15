@@ -63,8 +63,9 @@ namespace IrisVision.Utils
                     LicenseGate.RegRootOverride = RegRoot;
                     LicenseGate.BuiltOnOverride = BuildFloor;
                     _initialized = true;
-                    // 触发本项目 LogHelper 静态构造：它把 Kaleidoscope.Utils.LogHelper.LogAction
-                    // 接管进本项目日志（否则库内授权日志走库自带文件日志，现场只看到一个日志）。
+                    // 走本项目日志薄转发层留一条启动记录（V3.0.5 起日志唯一实现 = 库
+                    // Kaleidoscope.Utils.LogHelper：常驻流 + UTF-8 with BOM + 共享读；
+                    // 本项目 Utils/LogHelper 只是转发，不再接管 LogAction）。
                     LogHelper.Info("[授权] 初始化：产品=" + LicenseCodec.GetProductName(HostProduct)
                         + "，状态文件=" + AppDomain.CurrentDomain.BaseDirectory + @"MainSetting\LicenseState.ini");
                 }

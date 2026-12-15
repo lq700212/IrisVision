@@ -76,8 +76,8 @@ $Modules = [ordered]@{
         Ui     = @('TestSettingsS7Page', 'TestNumericUpDownShellAndDevModeGrid', 'TestScreenFit')
     }
     'report' = @{
-        Desc   = '数据报表 / Excel 导出 / 日期时间选择'
-        Runner = @('TestReportService', 'TestXlsxExport', 'TestDateTimePickerReuse')
+        Desc   = '数据报表 / Excel 导出 / 日期时间选择 / 日志编码与补发序号'
+        Runner = @('TestReportService', 'TestXlsxExport', 'TestDateTimePickerReuse', 'TestLogAndDisplaySeq')
         Ui     = @('TestReportForm', 'TestScreenFit')
     }
     'plc' = @{

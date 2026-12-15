@@ -1,5 +1,69 @@
 # 版本改动记录
 
+## V3.0.5（2026-12-15）修复"窗口有拍照、有归档却不显示图" + 日志改 UTF-8 BOM（库唯一写入者）
+
+> **来源**：① 用户查 12 月 14 日生产记录（型号 U171-A），发现 **1 号窗口没有图像**，
+> 要求查明是软件问题还是上位机没收到 PLC 触发；② 用户反馈桌面上的 `运行日志_*.log`
+> 打开是乱码，要求从**写入源头**改成 UTF-8 with BOM。
+>
+> **结论（有证据）**：窗口 1 = 上相机·点位 1，**PLC 触发与拍照全部正常**——
+> 17:58:17.386 收到触发 → 18.002 相机回 `RT,00209,OK,...` → 18.049 归档成功 →
+> 18.063 记 WARN"预览图加载失败（jpeg 半截）"。当天 19 次预览失败**全在上相机**、
+> "归档副本解码失败"**0 次**，说明补发 Task 每次都解码成功、事件也发出了，
+> 但随后被回退分支投递的 `null` 把刚显示的图清掉——**是软件缺陷，不是没触发**。
+
+### 改动范围
+
+1. **窗口不显示图（`Views/MainForm.cs`、`Services/ProductionCoordinator.cs`、`Models/WindowData.cs`）**
+   - `DisplayImageAvailable` 事件签名加拍照序号：
+     `Action<int, Image, bool>` → `Action<int, Image, bool, int>`（末位 `seqNo`）。
+   - **守卫一：`null` 图一律不投递**。`OnInspectionFinished` 的回退分支原来在
+     "预览图为空 → 读源文件/归档副本失败" 时仍 `BeginInvoke(ApplyResultImage, …, null)`，
+     而 `ApplyResultImage` 无条件 `w.SetImage(thumb)`，等于用空图清窗口；
+     现在解码失败直接 `return`，UI 直连分支也改成 `if (img != null) ApplyResultImage(...)`。
+   - **守卫二：旧拍晚到的图丢弃**。`MainForm` 新增 `_windowShownSeq`（窗口号 → 已显示最大序号）：
+     `ApplyResultImage` / `OnDisplayImageAvailable` 只在 `seqNo` 更大时落控件并记序号；
+     小于等于的一律 `thumb?.Dispose()` 丢弃。`SubscribeCoordinatorEvents()` 开头清表。
+   - **`_windowShownSeq` 刻意不在 `OnRoundStarted` 清空**——新一轮清图后，上一轮"补发晚到"的
+     图仍在路上，必须留着旧序号才能挡住（清空等于放行）。
+   - 协调器补发成功时补一条 Info 日志"归档图已补发显示（窗口N）"，让"图有没有补发到"
+     以后能在日志里直接看到（旧实现被清掉时全程零日志，这是本次最难排查的地方）。
+
+2. **日志编码与写入策略（库 `Kaleidoscope/Utils/LogHelper.cs` + 宿主 `IrisVision/Utils/LogHelper.cs`）**
+   - **推翻 V2.18.2 的"常驻 StreamWriter"**：库改为**每条日志"打开-追写-关闭"**
+     （`FileMode.Append` + `UTF8Encoding(true)` 自带 BOM、`FileShare.ReadWrite | FileShare.Delete`），
+     写完立即释放句柄；日志按天分文件的规则不变。
+   - **宿主 `Utils/LogHelper.cs` 重写为薄转发层**：只保留 `Info/Warn/Error/Error(string,Exception)`
+     四个方法直接转给库；删除 `_lock`/`Dir`/`Write`/`LogAction` 接管/`File.AppendAllText`。
+     263 处 `LogHelper.Info/Warn/Error` 调用点**一行未改**。
+   - 库 `LogAction` 保留为"给其它宿主自定义出口"的通用能力，本工程不再设置。
+
+### 为什么 / 优化点
+
+- **为什么"常驻流"必须推翻**：常驻 `StreamWriter` 一直持有写句柄，软件运行期间记事本、
+  PowerShell 的 `File.ReadAllLines`（默认只声明 `FileShare.Read`，不允许别人写）**根本打不开**
+  ——现场想在软件运行中看日志就会报"文件被占用"。实测即使当天日志 0 字节、`ReadAllBytes`
+  也照样抛 IOException；改成每条写完即关后，运行中读取正常。
+- **为什么乱码要加 BOM**：三份现场日志实测是**严格 UTF-8、无 BOM**，文件本身没错；
+  是读取端（记事本 / Windows PowerShell 5.1）默认按 ANSI（GBK）解释才显示乱码。
+  在写入端加 BOM 是唯一"一次修好所有读取端"的办法（BOM 不影响 C# 读取、
+  也不影响 `Get-Content -Encoding UTF8` 或 `ReadAllLines(..., UTF8)`）。
+- **为什么单一写入者**：旧架构是"库有默认实现 + 宿主用 `LogAction` 接管"，两条路都能落盘、
+  编码各写一套，改一处漏一处。现在写入只发生在库内一处，宿主只转发。
+- **为什么用序号**：补发 Task 与回退 Task 是两条独立后台链路，谁先投递没有保证。
+  单纯"null 不投递"能修掉本次症状，但挡不住"上一拍的图比这一拍晚到"（会把新图盖成旧图），
+  序号守卫是第二道防线。
+
+### 验证
+
+- Debug 构建零 error；真实启动 14 秒后检查当天日志：`SIZE=3266 BOM=True LINES=25`，
+  且**运行中** `[IO.File]::ReadAllLines` 成功（无共享冲突）。
+- 新增 `TestRunner.TestLogAndDisplaySeq`（22 条断言，已登记进 `run-all.ps1` 的 `report` 模块）：
+  真实写入（BOM / 写完立即读回 / 内容命中）+ `LogAction` 自定义出口能力 +
+  四份源码锚点（库不再有常驻写手、宿主不再自建写盘、协调器事件带 seqNo、UI 守卫存在）。
+- 按需模块 `-Module report` 全 PASS；全量 `run-all.ps1` 四层全绿
+  （TestRunner 全 PASS、UI 探针 788 / 0 失败、冒烟两轮 OK）。
+
 ## V3.0.3（2026-12-14）【设置】按钮观感对齐 Windows 系统设置（库 V1.14.1 字体齿轮 + 宿主 32px）
 
 > **来源**：用户给了 Windows 系统"设置"齿轮的截图（红框标注），要求标题栏那个"点了会转的齿轮"

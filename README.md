@@ -6,7 +6,7 @@
 它派两台基恩士相机切程序开拍，每张图一个 OK/NG 徽标落进大屏窗口矩阵，
 判定立刻写回 PLC 放行，图片按 SN 全量归档。**
 
-![version](https://img.shields.io/badge/version-V3.0.3-blue)
+![version](https://img.shields.io/badge/version-V3.0.5-blue)
 ![framework](https://img.shields.io/badge/-.NET%20Framework%204.7.2%20WinForms-5C2D91?logo=dotnet)
 ![language](https://img.shields.io/badge/language-C%23%207.3-239120?logo=csharp)
 ![platform](https://img.shields.io/badge/platform-Windows-0078D6?logo=windows)
@@ -295,7 +295,8 @@ IP / 编号 / 目录只在 `CameraConfig.DefaultCameras()` 与 `appconfig.json` 
   `obfuscar.xml` 的 `HideStrings` 固定 `false`（曾写坏方法 IL 导致现场事故），升级混淆器并通过
   探针才允许重新开启。
 - 混淆只改名、不改功能；`Models*` 命名空间豁免（字段名 = appconfig.json 键名），保证旧配置可升级。
-- 混淆版 PDB 失配无法断点，排查用 Debug 版 + `Logs\` 按天日志。
+- 混淆版 PDB 失配无法断点，排查用 Debug 版 + `Logs\` 按天日志（V3.0.5 起为 **UTF-8 带 BOM**，
+  记事本 / Windows PowerShell 可直接打开；每条日志写完即释放句柄，软件运行期间也能读）。
 
 ## 目录结构
 

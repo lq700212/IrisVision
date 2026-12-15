@@ -208,6 +208,7 @@ internal static class TestRunner
         if (Want("TestDialogWindowPolicy")) TestDialogWindowPolicy();   // ㉜ V2.18.70 弹窗窗口策略（两栈共享：不进任务栏/owner/覆盖矩形/离场）
         if (Want("TestObfuscationSafety"))  TestObfuscationSafety();    // ㉝ V2.18.71 混淆安全（下拉绑定不得依赖类型成员反射）
         if (Want("TestDateTimePickerReuse")) TestDateTimePickerReuse(); // ㉞ V3.0.1 日期时间选择复用库控件（纯逻辑 + 源码防回退）
+        if (Want("TestLogAndDisplaySeq"))   TestLogAndDisplaySeq();     // ㉟ V3.0.5 日志 BOM/写完即释放 + 窗口补发序号守卫（真实写入 + 源码防回退）
         if (Want("TestI18n"))               TestI18n();               // ⑧ 放最后（改全局语言状态）
     }
 
@@ -5111,6 +5112,139 @@ internal static class TestRunner
             !File.Exists(Path.Combine(repoRoot, @"IrisVision\Utils\DtpClickAnywhere.cs"))
             && !File.Exists(Path.Combine(repoRoot, @"IrisVision\Controls\DateTimePickerPopup.cs"))
             && !File.Exists(Path.Combine(repoRoot, @"IrisVision\Controls\ClockDial.cs")));
+    }
+
+    /// <summary>
+    /// ㉟ 日志编码与"窗口补发序号守卫"（V3.0.5）。
+    ///
+    /// 【为什么要有这一组】现场反馈"日志打开是乱码""软件开着时日志打不开"，根因分别在
+    /// 写入端（无 BOM）与常驻流占用（外部读撞共享冲突）；另一条是 2026-12-14 窗口 1 无图，
+    /// 根因是回退分支把刚补发成功的图又用 null 清掉。三条都是"静默坏掉、报表看不出来"的
+    /// 类型，必须用测试钉住：
+    ///   ① 真实写入（宿主薄转发 → 库唯一写入者）：新文件带 UTF-8 BOM、写完立即释放句柄、
+    ///      内容能马上读回；LogAction 接管能力仍在（库通用能力，宿主刻意不设置它）。
+    ///   ② 源码锚点：库 LogHelper 不能回到常驻 StreamWriter；宿主 LogHelper 只剩四个转发；
+    ///      ProductionCoordinator.DisplayImageAvailable 必须带 seqNo；
+    ///      MainForm 回退分支拿不到图必须直接 return、两处显示入口都有旧拍晚到守卫、
+    ///      序号表只在协调器重建时清空（OnRoundStarted 不清，才能挡住上一轮晚到的图）。
+    /// </summary>
+    private static void TestLogAndDisplaySeq()
+    {
+        Group("㉟ V3.0.5 日志（BOM/写完即释放）+ 窗口补发序号守卫");
+
+        // ══ ① 真实写入：宿主 Info → 库唯一写入者 ═══════════════════════════
+        string marker = "SELFTEST-" + Guid.NewGuid().ToString("N").Substring(0, 8);
+        string logPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Logs",
+            "运行日志_" + DateTime.Now.ToString("yyyyMMdd") + ".log");
+        IrisVision.Utils.LogHelper.Info(marker);
+        Check("日志文件已创建（宿主 Info 确实转发到库写入）", File.Exists(logPath));
+
+        if (File.Exists(logPath))
+        {
+            // 能立即读到 = 库写完已释放句柄。常驻 StreamWriter 时期这里必抛 IOException
+            // （读方只声明 FileShare.Read，不允许别人正在写）。
+            byte[] head = null;
+            try
+            {
+                using (var fs = new FileStream(logPath, FileMode.Open, FileAccess.Read,
+                                               FileShare.ReadWrite | FileShare.Delete))
+                {
+                    head = new byte[3];
+                    if (fs.Read(head, 0, 3) < 3) head = null;
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine("    读取日志失败：" + ex.Message);
+            }
+            Check("软件（本进程）运行中日志可立即读回（写完即释放句柄）", head != null);
+            Check("当天日志首 3 字节 = UTF-8 BOM（EF BB BF，记事本/PowerShell 自动认编码）",
+                head != null && head[0] == 0xEF && head[1] == 0xBB && head[2] == 0xBF);
+
+            string text = File.ReadAllText(logPath, Encoding.UTF8);
+            Check("刚写入的一条日志内容命中（[INFO] + 正文）",
+                text.Contains("[INFO] " + marker));
+        }
+
+        // ══ ② LogAction 接管能力保留（库通用能力，宿主不再设置）═══════════
+        var captured = new List<string>();
+        Kaleidoscope.Utils.LogHelper.LogAction = (lv, msg) => captured.Add(lv + "|" + msg);
+        try
+        {
+            Kaleidoscope.Utils.LogHelper.Warn("capture-" + marker);
+        }
+        finally
+        {
+            Kaleidoscope.Utils.LogHelper.LogAction = null;   // 必须复位：后续用例还要落盘
+        }
+        Check("LogAction 接管后收到本次写入（库能力保留）",
+            captured.Any(s => s.Contains("capture-" + marker)));
+        Check("接管期间不再落盘（文件里没有这次捕获标记）",
+            !File.ReadAllText(logPath, Encoding.UTF8).Contains("capture-" + marker));
+
+        // ══ ③ 源码契约（防回退：废掉的写法不能再出现）════════════════════
+        //    BaseDirectory = IrisVision\bin\Debug，向上三级 = 仓库根（与 ㉝/㉞ 组同口径）
+        string repoRoot = Path.GetFullPath(Path.Combine(
+            AppDomain.CurrentDomain.BaseDirectory, @"..\..\.."));
+        Func<string, string> read = rel =>
+        {
+            string full = Path.Combine(repoRoot, rel);
+            return File.Exists(full) ? File.ReadAllText(full, Encoding.UTF8) : "";
+        };
+
+        string libLogSrc = read(@"ThirdParty\kaleidoscope\Kaleidoscope\Utils\LogHelper.cs");
+        Check("库日志：写入编码 = UTF-8 with BOM（new UTF8Encoding(true)）",
+            libLogSrc.Contains("new UTF8Encoding(true)"));
+        Check("库日志：追加模式 FileMode.Append", libLogSrc.Contains("FileMode.Append"));
+        Check("库日志：共享模式 ReadWrite | Delete（外部随时可读、可删）",
+            libLogSrc.Contains("FileShare.ReadWrite | FileShare.Delete"));
+        Check("库日志：不能再回到常驻 StreamWriter（否则软件运行中日志打不开）",
+            !libLogSrc.Contains("private static StreamWriter") && !libLogSrc.Contains("_writer"));
+
+        string hostLogSrc = read(@"IrisVision\Utils\LogHelper.cs");
+        Check("宿主日志层只剩四个转发方法（Info / Warn / Error / Error+ex）",
+            hostLogSrc.Contains("Kaleidoscope.Utils.LogHelper.Info(message)")
+            && hostLogSrc.Contains("Kaleidoscope.Utils.LogHelper.Warn(message)")
+            && hostLogSrc.Contains("Kaleidoscope.Utils.LogHelper.Error(message)")
+            && hostLogSrc.Contains("Kaleidoscope.Utils.LogHelper.Error(message, ex)"));
+        Check("宿主日志层不再自己写文件、不再接管 LogAction",
+            !Regex.IsMatch(hostLogSrc, @"File\.AppendAllText\s*\(")
+            && !Regex.IsMatch(hostLogSrc, @"LogAction\s*=")
+            && !Regex.IsMatch(hostLogSrc, @"new\s+StreamWriter\s*\("));
+
+        string coordSrc = read(@"IrisVision\Services\ProductionCoordinator.cs");
+        Check("协调器：补发事件签名带第 4 个参数 seqNo（Action<int, Image, bool, int>）",
+            coordSrc.Contains("Action<int, Image, bool, int>"));
+        Check("协调器：补发段取本拍序号并透传（int lateSeq = ftpData.SeqNo;）",
+            coordSrc.Contains("int lateSeq = ftpData.SeqNo;"));
+
+        string mainSrc = read(@"IrisVision\Views\MainForm.cs");
+        Check("主窗体：有每窗口已显示序号字典 _windowShownSeq",
+            mainSrc.Contains("Dictionary<int, int> _windowShownSeq"));
+        Eq("主窗体：序号表只在协调器重建时清空一次（OnRoundStarted 不清，保留旧序号挡晚到图）",
+            1, Regex.Matches(mainSrc, @"_windowShownSeq\.Clear\s*\(\s*\)").Count);
+
+        int roundAt = mainSrc.IndexOf("private void OnRoundStarted", StringComparison.Ordinal);
+        int afterRound = roundAt >= 0
+            ? mainSrc.IndexOf("private void", roundAt + 20, StringComparison.Ordinal) : -1;
+        string roundBody = roundAt >= 0 && afterRound > roundAt
+            ? mainSrc.Substring(roundAt, afterRound - roundAt) : "";
+        Check("主窗体：OnRoundStarted 方法体里确实没有动序号表",
+            roundBody.Length > 0 && !roundBody.Contains("_windowShownSeq"));
+
+        int nullGuardAt = mainSrc.IndexOf("if (thumb == null)", StringComparison.Ordinal);
+        string nullGuardBody = nullGuardAt >= 0
+            ? mainSrc.Substring(nullGuardAt, Math.Min(2000, mainSrc.Length - nullGuardAt)) : "";
+        Check("主窗体：回退分支拿不到图时直接 return（绝不清空窗口）",
+            nullGuardBody.Contains("return;"));
+        Check("主窗体：旧缺陷写法（用 null 清窗口）已彻底消失",
+            !mainSrc.Contains("ApplyResultImage(data, windowIndex, null)"));
+        Check("主窗体：UI 线程直连分支也只在拿到图时才刷新窗口",
+            mainSrc.Contains("if (img != null) ApplyResultImage(data, windowIndex, img);"));
+        Check("主窗体：ApplyResultImage 有旧拍晚到守卫（data.SeqNo < shownSeq）",
+            mainSrc.Contains("data.SeqNo < shownSeq"));
+        Check("主窗体：OnDisplayImageAvailable 有旧拍晚到守卫（seqNo < shownSeq）",
+            mainSrc.Contains("seqNo < shownSeq"));
     }
 
     /// <summary>递归找控件树里第一个 DataGridView（㉝ 组辅助；⑩ 组已有 new DataGridView 的先例）。</summary>

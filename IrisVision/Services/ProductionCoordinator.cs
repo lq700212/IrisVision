@@ -269,10 +269,12 @@ namespace IrisVision.Services
         /// 图片"迟到补发"事件（V2.14.49 后台等图，不阻塞节拍）：预览图提前加载失败（jpeg 半截）时，
         /// 协调器先抛 InspectionFinished（UI 计数/徽标照常），归档完成后在后台线程读【完整归档副本】
         /// 解码，成功再补发本事件——只更新对应窗口图片与徽标，不重复计数（计数已在 InspectionFinished
-        /// 处理）。参数：(windowIndex 窗口编号, thumb 内存缩略图, isOk 判定结果)。thumb 所有权转交
-        /// 接收方（接收方负责 Dispose）。
+        /// 处理）。参数：(windowIndex 窗口编号, thumb 内存缩略图, isOk 判定结果, seqNo 本拍检测序号)。
+        /// thumb 所有权转交接收方（接收方负责 Dispose）。
+        /// 【V3.0.5 加 seqNo】接收方用它做"新旧拍"守卫：同一窗口如果已经显示过更大序号的新图，
+        /// 迟到的旧图必须丢弃，不能覆盖新拍画面（见 MainForm.ApplyResultImage 的说明）。
         /// </summary>
-        public event Action<int, Image, bool> DisplayImageAvailable;
+        public event Action<int, Image, bool, int> DisplayImageAvailable;
 
         /// <summary>流程状态文本（空闲/扫码/拍照中），UI 可显示</summary>
         public event Action<string> StateChanged;
@@ -1254,6 +1256,7 @@ namespace IrisVision.Services
                         int lateWin = windowIndex;
                         bool lateOk = isOk;
                         string latePath = archived;
+                        int lateSeq = ftpData.SeqNo;   // V3.0.5：本拍序号，UI 侧据此丢弃"旧拍晚到"的图
                         System.Threading.Tasks.Task.Run(() =>
                         {
                             Image lateThumb = ProductionCoordinator.LoadThumbnailSafe(latePath);
@@ -1267,7 +1270,13 @@ namespace IrisVision.Services
                                 lateThumb.Dispose();   // 协调器已换代 / 无订阅者：不显示，立即释放防句柄泄漏
                                 return;
                             }
-                            try { lateHandler(lateWin, lateThumb, lateOk); }
+                            try
+                            {
+                                lateHandler(lateWin, lateThumb, lateOk, lateSeq);
+                                // V3.0.5：补发成功留痕。此前成功不写日志，现场出现"某窗口无图"时
+                                // 无法区分"没补发"与"补发了但被 UI 覆盖"（这次排查就是卡在这里）。
+                                LogHelper.Info($"相机[{camName}] 点位{stationNo} 归档图已补发显示（窗口{windowIndex}）");
+                            }
                             catch { lateThumb.Dispose(); }   // 接收方异常（关窗等）：释放防句柄泄漏
                         });
                     }

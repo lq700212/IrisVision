@@ -127,6 +127,15 @@ namespace IrisVision.Views
         /// </summary>
         private readonly Dictionary<int, CameraDisplayControl> _windowControls = new Dictionary<int, CameraDisplayControl>();
 
+        /// <summary>
+        /// 每个窗口"已经显示过"的最大检测序号（V3.0.5）：键=窗口编号，值=最近显示的那一拍的
+        /// `WindowData.SeqNo`。用途 = 丢弃**旧拍晚到**的图——图片有两条显示路径（检测完成立即显示、
+        /// 归档后补发），补发是后台 Task，可能比下一拍的显示更晚到达；没有守卫就会出现
+        /// "旧图盖新图"。协调器重建（切型号/热更）时 `_seqNo` 从 0 重新计数，因此
+        /// `SubscribeCoordinatorEvents` 里必须清空本字典（否则新序号永远小于旧值、图全被丢弃）。
+        /// </summary>
+        private readonly Dictionary<int, int> _windowShownSeq = new Dictionary<int, int>();
+
         // 窗口双击放大/还原全屏（V1.12.15）：双击任一显示窗口 → 全屏显示，再双击/Esc → 还原。
         private Form _fullScreenForm;                  // 全屏承载窗体（无边框、置顶、覆盖全屏）
         private CameraDisplayControl _fullScreenWindow;// 当前被放大的窗口（从 grid 移入全屏窗体）
@@ -1827,6 +1836,11 @@ namespace IrisVision.Views
         /// </summary>
         private void SubscribeCoordinatorEvents()
         {
+            // V3.0.5：协调器是新建的，检测序号 _seqNo 从 0 重新计数；
+            // 必须同步清空"每窗口已显示序号"，否则新一轮的小序号会被旧协调器的大序号拦住、图全丢。
+            // 不放进 OnRoundStarted：新一轮清图时保留旧序号，才能挡住"上一轮图补发晚到"。
+            _windowShownSeq.Clear();
+
             _coordinator.InspectionFinished += OnInspectionFinished;
             _coordinator.DisplayImageAvailable += OnDisplayImageAvailable;   // V2.14.49 图片迟到补发
             _coordinator.RoundStarted += OnRoundStarted;
@@ -2096,6 +2110,18 @@ namespace IrisVision.Views
                         thumb?.Dispose();
                         return;
                     }
+                    if (thumb == null)
+                    {
+                        // 【V3.0.5 现场根因修复：拿不到图时绝不能投递 null】
+                        // ApplyResultImage 收到的 thumb 为 null 时会执行 SetImage(null)（清成深灰空态）。
+                        // 本回退 Task 首次解码失败会 Sleep(200) 再试一次，而协调器的"归档后补发"Task
+                        // 在归档完成时立刻读【完整归档副本】，通常 50~150ms 就把图显示出来了——
+                        // 这个晚到的 null 会把刚显示好的图又清掉，现场表现就是"该窗口没有图"，
+                        // 且全程不写任何日志（2026-12-14 17:58 窗口1 无图即此因：预图解半截 → 补发成功
+                        // → 200ms 后的回退 null 覆盖）。拿不到图就静默返回：有图保持、没图维持空态，
+                        // 由补发路径或下一拍负责显示。
+                        return;
+                    }
                     try
                     {
                         BeginInvoke(new Action<WindowData, int, Image>(ApplyResultImage), data, windowIndex, thumb);
@@ -2110,12 +2136,14 @@ namespace IrisVision.Views
             }
 
             // 罕见：直接在 UI 线程调用（测试/harness 直连）：优先用事件带的内存图，否则同步缩略图。
+            // V3.0.5：同步缩略图也拿不到（null）时**不清空窗口**——与回退分支同一原则：
+            // 没图就不动画面（有补发路径兜底），绝不把已显示的图替换成空态。
             UpdateCountsTitle(data);
             Image img = data.PreviewImage
                 ?? (!string.IsNullOrEmpty(data.ImagePath) && File.Exists(data.ImagePath)
                     ? ProductionCoordinator.LoadThumbnailSafe(data.ImagePath)
                     : null);
-            ApplyResultImage(data, windowIndex, img);
+            if (img != null) ApplyResultImage(data, windowIndex, img);
         }
 
         /// <summary>
@@ -2134,12 +2162,22 @@ namespace IrisVision.Views
         /// 把后台加载好的缩略图赋给对应窗口（V2.13.2 拆出，UI 线程执行）：
         /// 按窗口编号查字典（禁用的窗口不建控件，事件异常路径直接忽略）；
         /// 窗口已消失（禁用/切型号重建）时不落控件、原地 Dispose 缩略图，防句柄泄漏。
+        ///
+        /// 【V3.0.5 旧拍晚到守卫】同一窗口若已经显示过更大的检测序号（`_windowShownSeq`），
+        /// 本拍是迟到的旧图，直接丢弃——补发是后台 Task，可能比下一拍的显示更晚到达，
+        /// 没有这道守卫就会"旧图盖新图"。只有真正落到控件时才记录序号（窗口不存在不算显示）。
         /// </summary>
         private void ApplyResultImage(WindowData data, int windowIndex, Image thumb)
         {
             if (IsDisposed) { thumb?.Dispose(); return; }
+            if (_windowShownSeq.TryGetValue(windowIndex, out int shownSeq) && data.SeqNo < shownSeq)
+            {
+                thumb?.Dispose();   // 旧拍晚到：不覆盖新图（缩略图所有权在本方法，必须释放）
+                return;
+            }
             if (_windowControls.TryGetValue(windowIndex, out var w))
             {
+                _windowShownSeq[windowIndex] = data.SeqNo;
                 w.SetImage(thumb);
                 w.SetOkNgStatus(data.IsOk);
             }
@@ -2155,18 +2193,26 @@ namespace IrisVision.Views
         /// OnInspectionFinished 处理过，本事件只补图片。thumb 由协调器后台线程创建、经 BeginInvoke
         /// 转交 UI 线程后赋给窗口（SetImage 内部先 Dispose 旧图再接管新图）；窗口已消失（禁用/切型号
         /// 重建）时原地 Dispose 防句柄泄漏。收到时窗口可能已显示过回退图，覆盖赋值幂等无害。
+        /// 【V3.0.5 加 seqNo】与 ApplyResultImage 同一套"旧拍晚到"守卫（见 `_windowShownSeq` 注释），
+        /// 避免上一件的补发图盖住下一件同窗口的新图。
         /// </summary>
-        private void OnDisplayImageAvailable(int windowIndex, Image thumb, bool isOk)
+        private void OnDisplayImageAvailable(int windowIndex, Image thumb, bool isOk, int seqNo)
         {
             if (IsDisposed) { thumb?.Dispose(); return; }
             if (InvokeRequired)
             {
-                try { BeginInvoke(new Action<int, Image, bool>(OnDisplayImageAvailable), windowIndex, thumb, isOk); }
+                try { BeginInvoke(new Action<int, Image, bool, int>(OnDisplayImageAvailable), windowIndex, thumb, isOk, seqNo); }
                 catch { thumb?.Dispose(); }   // 关窗竞态：句柄已销毁，原地释放
+                return;
+            }
+            if (_windowShownSeq.TryGetValue(windowIndex, out int shownSeq) && seqNo < shownSeq)
+            {
+                thumb?.Dispose();   // 旧拍晚到：不覆盖新图
                 return;
             }
             if (_windowControls.TryGetValue(windowIndex, out var w))
             {
+                _windowShownSeq[windowIndex] = seqNo;
                 w.SetImage(thumb);
                 w.SetOkNgStatus(isOk);
             }

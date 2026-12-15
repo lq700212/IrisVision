@@ -13,12 +13,24 @@
 - 通讯：**NModbus 3.0.83**（汇川 PLC Modbus TCP）；相机走基恩士 TCP 无协议通信（自写 TcpClient）
 - 序列化：**Newtonsoft.Json**（配置/型号）
 - **依赖策略（重要）**：第三方库拷在 `IrisVision/libs/` 目录由 csproj `<Reference HintPath>` 直接引用，**不依赖 NuGet restore**，离线可编译。新增第三方库请同样"拷 dll 进 libs 再引用"。**V2.18.2 起另加 `ThirdParty/kaleidoscope` 私有公共库（git submodule + `ProjectReference`）**：HSL 授权、SQLite 写线程、通讯封装、**软件授权（LicenseCodec/LicenseGate/LicenseIssuerCore）**从它复用，`HslCommunication.dll`/`System.Data.SQLite.dll` 直接 HintPath 到库内 `Kaleidoscope/libs/`。⚠️ **首次拉代码必须 `git submodule update --init`**，否则引用文件缺失、构建失败；**库内不新增业务强相关文件**（用户明确要求：库要给其它项目复用）；签发工具在库内 `Tools/LicenseIssuer/`，**私钥 `LicenseSignKey.dat` 只在厂商电脑、绝不入库**。**V2.18.13 起库按需分层（体积治理）**——**本工程只引四层**：`Kaleidoscope.Core`（配置模型/日志/串口工具）+ `Kaleidoscope.Stores`（SQLite 报表底座）+ `Kaleidoscope.Security`（授权）+ `Kaleidoscope.Hsl`（HSL 商业授权注册，因 S7-300 中转要用）；**不引 `Kaleidoscope.Comms` / `Kaleidoscope.Cameras`**（那两层带 NModbus/HSL 通讯栈与厂商相机 SDK，本工程一个都不用）——**故 `GxIAPINET.dll`(2.9MB) / `Mv3dLpNet` / `MvCameraControl` / `NModbus.Serial` 不进发布包**（实测发布包 13.5MB → 10.36MB）。⚠️ **别把引用改回整个 `Kaleidoscope.csproj`**——那会把用不到的重 dll 全拖回来。源码只有一份：新工程用 `<Compile Include="..\Kaleidoscope\...">` 链接主库目录的同一份 .cs。
+- **改库代码前必须先升库版本（V1.14.4 教训，2026-12-15）**：`ThirdParty/kaleidoscope` 是多宿主
+  共用的 git 子模块，**远程可能已被别的会话/机器推进**——本次本地按 V1.14.2 写了 LogHelper，
+  推送时才发现远程已占用 V1.14.2（agent-index）与 V1.14.3（控件画廊），只能改号 V1.14.4 +
+  rebase 解冲突 + 跨仓引用返工。**动手改库内任何源码前必须按顺序做**：
+  ① `git -C ThirdParty/kaleidoscope fetch origin` 并先 rebase/pull 到 `origin/main`，
+  读库 `CHANGELOG.md` 顶部确认最新已发布版本号（**禁止凭本地记忆或上一条会话的版本号**）；
+  ② 在库 CHANGELOG 顶部按"新版本 = 远程最新 + 1 小版本"写好本次小节（标题含日期 + 一句话范围），
+  **先定版本号再写代码**；③ 宿主侧所有"库 Vx.y.z"引用（本文件子模块版本、
+  `docs/IrisVision.md`、宿主 `CHANGELOG.md` 小节、代码注释）**同号更新**；
+  ④ 先提交推送子模块，最后才提交主仓（主仓子模块指针跟随）。
+  **禁止"先写代码、版本号随手填"**——撞号后的重编号比写代码本身更贵。
 - **界面圆角/胶囊（V2.18.13，库控件族 + 本工程统一入口）**：所有圆角相关一律走
   `IrisVision/Utils/UiRound.cs`（**唯一入口，宿主代码不直接调库**，杜绝"各窗体各写一套"），
   控件本体在 `ThirdParty/kaleidoscope/Kaleidoscope.UI/WinForms`（**V1.6.0 起库按平台重构**：
   旧 `Kaleidoscope.UI.WinForms/` 移入 `Kaleidoscope.UI/WinForms/`，程序集名/命名空间不变，
-  引用方只改 csproj 路径；**当前子模块 = V1.14.1**（`Kaleidoscope.UI.WinForms` 1.13.1、
-  WPF `Kaleidoscope.UI` 2.10.1，2026-12-14 由 V1.10.5 快进；含跨栈 **`KxDateTimePicker` 日期时间选择控件**——日历 +
+  引用方只改 csproj 路径；**当前子模块 = V1.14.4**（`Kaleidoscope.UI.WinForms` 1.13.1、
+  WPF `Kaleidoscope.UI` 2.10.1，2026-12-14 由 V1.10.5 快进；**V1.14.4 只改 `Utils/LogHelper.cs`
+  写入策略〔每条写完即关 + UTF-8 BOM〕，UI 程序集版本不变**；含跨栈 **`KxDateTimePicker` 日期时间选择控件**——日历 +
   真实双针时钟表盘，点整框弹出、选择即生效，见下方"日期时间选择"红线；
   **V1.14.0 起另含设置按钮预设 `KxSettingsButton`**，V1.14.1 定稿为
   **Segoe MDL2 Assets E713 字体齿轮（16px）+ Spin + 32px 壳 / 图标占比 0.6 + 悬停预转 45°**，
@@ -446,7 +458,7 @@
 - **扫码枪触发指令（V1.12.1，基恩士 SR 无协议）**：Tcp 模式下扫码枪**不是连上就回数据**，上位机须先发一条打开激光/开始读取的指令（`ScanConfig.TriggerCommand`，默认 `LON`）才读码。`ScannerTcpService.TryConnect` 每次连接/重连成功后**自动发送一次**（发送时自动补 `\r\n` 帧结束符），配置留空则不发送。`IScanner.SendTrigger()` 供界面手动重发。串口扫码枪上电即读码、无需触发（串口实现 SendTrigger 为空操作）。**默认 TCP 而非串口（V2.13.8，现场基恩士=TCP/IP）**：`ScanConfig.Mode` 默认值=`"Tcp"`，只要没显式配 `"Serial"`（设置页串口表）一律走 TCP 实现；`ConfigStore.ApplyDefaults` 对 `scanners` 为 null **或空列表**都兜底一台启用 TCP 枪（`19.87.6.100:9004/LON`，与设置页 TCP 模板行一致）——排查"Test-NetConnection 通但程序不连扫码枪/测试页无扫码枪选项"先查这两处。**读码失败文本过滤（V2.14.30，重要）**：基恩士 SR 无协议模式读码失败会把错误字符串（`ERROR`/`ER,READ,00`/`NG`）当条码推送，收码层按 `ScanConfig.IgnoreScanTexts` 名单（默认 `ERROR,ERR,NG,NOREAD`，逗号/中文逗号/分号/顿号分隔，忽略大小写，`*` 结尾=前缀匹配不误伤同前缀真码，`IsIgnoredScanText`）过滤：命中即**不触发 `SerialNumberScanned`**（序列号框/协调器都收不到、不存 `{SN}=ERROR` 脏目录），改触发 `IScanner.ScanFailed` 事件 → 协调器 `OnScannerFail` 自动重发 LON 重试（最多3次、间隔1.5s，V2.15.24），重试耗尽才置 `_serialErrorSeen` → StepScanChannel 写 2 通知 PLC（**首次 ERROR 不再立即写 2，瞬时读码失败可自愈**）（真码 `_serialReceived` 仍优先于失败信号；事件 hook/unhook 在 AttachScanners 成对维护）。**扫码结果"2=死等补录"协议（V2.14.33，PLC 侧已配合）**：产品必须有 SN，PLC 拿到 40004=2 会**死等人工补录**——不复位请求、不判 NG，直到上位机把 2 覆盖成 1 才走 OK 流程。`StepScanChannel` 步骤1（等 PLC 复位）里检查 `_scanResultWritten==2 && _serialReceived`（操作员补录完成，`SetManualSerial` 置位）→ 立即 `WriteScanResult(1)` 覆盖，否则 PLC 永远等不到 1 流程卡死（V2.14.33 修复前的根因：补录只置标志、没改写结果寄存器）。**弹窗提醒（V2.14.32，UI 职责分离）**：MainForm 在 `SubscribeRuntimeEvents` 里同样订阅每台枪的 `ScanFailed`（`sc.ScanFailed += OnScannerFailPrompt`）→ 切回 UI 线程弹 `ScannerFailForm`（外观对齐 LoginForm：蓝横幅+白面板+【人工补录】蓝主按钮/【稍后处理】白次按钮）——【人工补录】返回 OK 顺手调 `PromptManualSerial()` 接手本件；【稍后处理】**不是放行本件**（PLC 死等 2），操作员稍后经主界面【人工补录】按钮补录、协调器覆盖成 1 流程才继续。**弹窗只做"人看的提醒"，绝不参与业务判定（业务判定仍是协调器那套）**；**必须节流**：`_lastScannerFailPromptUtc` 记上次真实弹窗时刻，`ScannerFailPromptThrottle(30s)` 内重复失败只进日志不再弹（持续坏枪防刷屏）。**今日不再提醒（同版本增强）**：弹窗内 `chkMuteToday` 复选框勾选后，MainForm 记 `_scannerFailMuteDate=DateTime.Today`，当日后续失败一律不再弹（跨弹窗实例全局生效、次日自动恢复，业务判定与日志照常）——改弹窗逻辑先想"UI 屏蔽"与"业务判定"两层要分离。**读到真码自动关闭（V2.14.48）**：`ScannerFailForm` 弹窗与 `SerialInputForm` 补录框构造新增可选参数 `scanners`（`IEnumerable<IScanner>`），打开期间订阅每台枪的 `SerialNumberScanned`——读到真码（说明扫码枪已恢复、扫码路径已把 40004 从 2 覆盖成 1）即自动以"非 OK"语义关闭（不触发人工补录流程），省操作员一次点击；**订阅/退订必须成对维护**（`FormClosed` 退订防泄漏）、`_autoClosed` 标志防连续推码重复关闭、事件在工作线程触发须 `BeginInvoke` 回 UI 线程（模态 `ShowDialog` 的消息循环会处理）。设置窗体扫码枪 TCP/串口表均有"忽略文本"列。改动扫码枪通讯必须同步 `docs/IrisVision.md` 的"扫码枪"章节与默认配置。
 - **UI 线程禁做网络 IO（V1.0.1 血泪）**：轮询/连接/读写 PLC 与相机一律放后台线程（`System.Threading.Timer`），TCP 连接必须 `BeginConnect + WaitOne` 强制超时。禁止在 UI 线程同步 `TcpClient.Connect` 或 `ReadHoldingRegisters`——对不可达 IP 会冻结整个界面（表现为"点按钮半天才响应"）。
 - **连接状态读取属性必须无锁（V2.18.31 血泪）**：`IsOpen` 这类"UI 高频读取的状态属性"**禁止 `lock` 后再读 `TcpClient.Connected`**——后台 Worker 线程是**持着锁做 `TryConnect` 的**（不可达 IP 最长 2s），UI 读一次状态就被排队拖住（开发者模式窗体打开实测 913ms，其中 **867ms** 卡在扫码枪 `IsOpen` 等锁）。统一返回由 `SetConnected` 在连接/断流两边沿维护的 `volatile _connected` 缓存（语义等价且比 `TcpClient.Connected` 更可靠）；**任何可能阻塞 >1ms 的调用都不许进这类属性**。新增设备服务时照此办理。
-- **显示链路图片一律后台解码 + 缩略图（V2.13.2 血泪）**：禁止在 UI 线程同步"读盘 + GDI+ 解码 + 向 PictureBox 给全尺寸大图"——基恩士原图可达 2592×1944，每次刷新都卡界面。显示图片必须：① 走 `ProductionCoordinator.LoadThumbnailSafe`（`FileShare.ReadWrite` + 等比降采样到最大边 1280）把解码/缩放放到后台线程（如 `Task.Factory.StartNew`），完成后把小图 `BeginInvoke` 回 UI 赋值；② 计数/标题等轻量更新与图片加载分开投递（图片加载不得拖慢写回 PLC 结果的协调器线程）；③ 窗口被重建/关窗竞态时原地 `Dispose` 新加载的缩略图防句柄泄漏。**显示不等归档（同版本）**：FTP 取图时"jpeg 一到 FTP 目录 → 显示"与"归档复制（含 iv4p）+ 删 FTP 源"解耦——协调器在 `SaveImageFilePair` 之前就用 `LoadThumbnailSafe(jpeg)` 提前加载内存预览图塞进 `WindowData.PreviewImage` 随事件带走，UI 直接赋值；预览失败回退按 `ImagePath`（归档副本）后台加载。别再让显示等 iv4p 复制/重试。相机取图/归档本身仍走既有后台链路，别为显示去改归档逻辑。**半截文件防丢图（V2.14.49 血泪）**：jpeg 由 watcher Created 事件唤来（"先建文件再写入"），事件到达时文件可能**仍半截**，GDI+ 解码必失败——此时 UI 回退也救不回（回退用 `ImagePath`=FTP 源 jpeg 路径，归档成功后立即被删）。**后台补发（不阻塞节拍）**：预览加载只试一次、失败【不】在协调器同步等待（同步 Sleep 会拖慢 `_taskDone`→通道释放→下一拍受理）；改为显示事件照抛（计数/徽标照常）→ 归档 → 归档成功后后台 Task 读【完整归档副本】（补等 iv4p 后才归档，jpeg 已写完）解码补发新事件 `DisplayImageAvailable(windowIndex, thumb, isOk)`（只更新窗口图/徽标、不重复计数；换代检查 `_disposed` + 订阅者空判，无则 Dispose 缩略图），UI 侧 `OnDisplayImageAvailable` BeginInvoke 回 UI 更新、窗口重建则 Dispose。让 UI 永远走内存预览图路径、不依赖会被删除的源文件。
+- **显示链路图片一律后台解码 + 缩略图（V2.13.2 血泪）**：禁止在 UI 线程同步"读盘 + GDI+ 解码 + 向 PictureBox 给全尺寸大图"——基恩士原图可达 2592×1944，每次刷新都卡界面。显示图片必须：① 走 `ProductionCoordinator.LoadThumbnailSafe`（`FileShare.ReadWrite` + 等比降采样到最大边 1280）把解码/缩放放到后台线程（如 `Task.Factory.StartNew`），完成后把小图 `BeginInvoke` 回 UI 赋值；② 计数/标题等轻量更新与图片加载分开投递（图片加载不得拖慢写回 PLC 结果的协调器线程）；③ 窗口被重建/关窗竞态时原地 `Dispose` 新加载的缩略图防句柄泄漏。**显示不等归档（同版本）**：FTP 取图时"jpeg 一到 FTP 目录 → 显示"与"归档复制（含 iv4p）+ 删 FTP 源"解耦——协调器在 `SaveImageFilePair` 之前就用 `LoadThumbnailSafe(jpeg)` 提前加载内存预览图塞进 `WindowData.PreviewImage` 随事件带走，UI 直接赋值；预览失败回退按 `ImagePath`（归档副本）后台加载。别再让显示等 iv4p 复制/重试。相机取图/归档本身仍走既有后台链路，别为显示去改归档逻辑。**半截文件防丢图（V2.14.49 血泪）**：jpeg 由 watcher Created 事件唤来（"先建文件再写入"），事件到达时文件可能**仍半截**，GDI+ 解码必失败——此时 UI 回退也救不回（回退用 `ImagePath`=FTP 源 jpeg 路径，归档成功后立即被删）。**后台补发（不阻塞节拍）**：预览加载只试一次、失败【不】在协调器同步等待（同步 Sleep 会拖慢 `_taskDone`→通道释放→下一拍受理）；改为显示事件照抛（计数/徽标照常）→ 归档 → 归档成功后后台 Task 读【完整归档副本】（补等 iv4p 后才归档，jpeg 已写完）解码补发新事件 `DisplayImageAvailable(windowIndex, thumb, isOk, seqNo)`（只更新窗口图/徽标、不重复计数；换代检查 `_disposed` + 订阅者空判，无则 Dispose 缩略图），UI 侧 `OnDisplayImageAvailable` BeginInvoke 回 UI 更新、窗口重建则 Dispose。让 UI 永远走内存预览图路径、不依赖会被删除的源文件。**【V3.0.5 两条显示守卫（现场"1 号窗口有拍照、有归档，就是不显示图"的根治）】**：① **任何显示路径拿到 `null` 图一律不投递**——`OnInspectionFinished` 回退 Task 解码失败（jpeg 半截/源已被删）时**绝不 `BeginInvoke(ApplyResultImage, …, null)`**，因为 `ApplyResultImage` 会 `w.SetImage(null)` 把补发 Task 刚显示好的图清空（旧实现全程零日志，最难排查）；② **`seqNo` = 该窗口本次拍照的递增序号，UI 侧 `_windowShownSeq` 记"已显示最大序号"，小于等于它的投递一律丢弃并 Dispose**（挡"上一拍补发晚到、覆盖新拍"）；`_windowShownSeq` 只在协调器重建（`SubscribeCoordinatorEvents`）时清空，**绝不要在 `OnRoundStarted` 清**——保留旧序号才能挡住"上一轮补发晚到"。回归锚点 = TestRunner `TestLogAndDisplaySeq`（源码四锚点）。
 - **显示窗口矩阵用 TableLayoutPanel 百分比等分**：窗口数量由 `display.rows/columns` 配置，所有窗口尺寸由容器等分自动保持一致，禁止写死像素布局。**V2.14 起矩阵外层包 `pnlWindowScroll`（AutoScroll=true）滚动宿主；V2.14.15 起"铺满/滚动"判定阈值按显示区高度动态算**：`MainForm.ApplyGridScrollLayout` 每行最小高度 = 显示区高/10（下限 60px），因设置窗体行数上限 10，**行数 ≤10 恒走铺满（行高=显示区高/行数，与自适应铺满效果一致，"设置几行就几行平分显示区"）**；仅行数 >10（如手填列太少自动补行、极端窗口数）才切"滚动模式"（grid Dock=Top + 定高，右侧出竖直滚动条、滚轮/滑块翻看，标题栏/状态栏不随滚动）。**列数两种模式统一上限 7**（自适应天然 ≤7；非自适 `SettingsForm.nudCols.Maximum=7`，`DisplayConfig.ResolveLayout` 非自适应分支再钳位 `Math.Min(7,manualCols)` 双保险）。改动主窗体网格必须先过这套"铺满/滚动"判定。
 - **显示窗口矩阵统一模型（V2.12.1，取代并合并 V2.12.0"自适应"；V2.14 改自适应铺排规则；V2.14.18 非自适窗口总数=行×列；V2.18.32 加额外窗口）**：
   **窗口总数 = `DisplayConfig.ResolveLayout(cameras, model, autoFit, rows, columns, extraWindows).windowCount`（全链路统一唯一口径，
@@ -811,9 +823,13 @@ ProductModelIndexAddress/ProductModelAddress/ProductModelLen/ModelIndexes`）+ �
   ⑤ **UI 线程禁查库**：窗口查询/导出全走 `Task.Run` + `BeginInvoke`，并带"查询序号"防慢查询覆盖新结果。
   ⑥ 部署依赖 SQLite 三件套（`System.Data.SQLite.dll` + `x64/x86\SQLite.Interop.dll`），发布脚本已带；
   库文件默认 `Config/report.db`，`.gitignore` 排除 `Config/*.db*`。
-  ⑦ 日志接管：`Utils/LogHelper` 静态构造把 `Kaleidoscope.Utils.LogHelper.LogAction` 转进本项目日志——
-  **库默认用常驻 StreamWriter 打开同名日志文件，会锁住文件**（本项目写不进、外部工具读 IOException），
-  不要移除这段接管，也不要再让库直接落盘。
+  ⑦ **日志唯一写入者 = 库 `Kaleidoscope.Utils.LogHelper`（V3.0.5）**：宿主 `IrisVision/Utils/LogHelper.cs`
+  只是**薄转发层**（`Info/Warn/Error/Error(string,Exception)` 四个方法直接转给库），**不再接管
+  `LogAction`、不再自建任何写盘逻辑**。库的写法是**每条日志"打开-追写-关闭"**（`FileMode.Append`
+  + `UTF8Encoding(true)` 写 BOM、`FileShare.ReadWrite | FileShare.Delete`），写完立刻释放句柄——
+  **不要再改回常驻 StreamWriter**（那会锁住日志文件，软件运行期间记事本/PowerShell 都读不了），
+  **也不要为了"文件更小"去掉 BOM**（现场 PowerShell 5.1 / 记事本按 ANSI 解释无 BOM 的 UTF-8，
+  中文一律显示成乱码）。库的 `LogAction` 仍保留为"给其它宿主自定义出口"的通用能力，**本工程不设置它**。
   ⑧ **导出 Excel（V2.18.3）**：报表窗口【导出 Excel】用 `Utils/SimpleXlsxWriter.cs`（**零依赖手写
   OOXML + `System.IO.Compression`，禁止为此引 NPOI/ClosedXML**）生成 `.xlsx` 两张表（件级 + 点位明细），
   带表头加粗灰底、冻结首行、列宽；XML 特殊字符/非法控制字符必须过滤（否则 Excel 报"内容有问题"）。
@@ -1032,6 +1048,7 @@ OK/NG 才回退标准格式逐位判定。改动相机读应答/判定逻辑必�
 | `IrisVision/Utils/UserStore.cs` | **用户账号体系（V2.18.16）**：`UserRoles`（dev/user/operator 三常量 + `Normalize`）、`UserAccount`、`UserStore`（账号表 `Config\Users.ini`：`Load/Save/Verify`（返回 1/2/3）/`SetPassword`/`AddUser`/`DeleteUser`/首次从 `SecurityConfig` 播种）、`LoginStore`（按账号 DPAPI 记住密码 + 上次账号/历史）、`SessionPolicy.IsExpired`（会话时效纯函数）、`IniLite`。**路径版 `*In` 仅供回归探针临时目录直测**，生产代码只用无参版。界面禁止自行比对哈希，一律走 `UserStore.Verify` |
 | `IrisVision/Views/UserManagerForm.cs` | 用户管理窗体（V2.18.16）：账号表格 + 新增/重置/删除；内置 admin/dev/Operator 与当前账号禁删，自定义账号一律 user 角色；入口=主界面【登录】菜单（仅开发者）或开发者模式账号区双击；`UiRound.MakeFormRound` |
 | `IrisVision/Utils/AppIcon.cs` | 软件主图标统一入口（V2.16.5）：取自身 exe 内嵌主图标（ApplicationIcon 打进去的那个），进程缓存单例，9 个窗体标题栏图标共用；设计时 null、失败 null（见类注释） |
+| `IrisVision/Utils/LogHelper.cs` | **日志薄转发层（V3.0.5）**：`Info/Warn/Error/Error(string,Exception)` 四个方法直接转给库 `Kaleidoscope.Utils.LogHelper`，**宿主不自建写盘、不接管 `LogAction`**；唯一写盘发生在库内（每条"打开-追写-关闭" + UTF-8 with BOM，写完即释放句柄，软件运行中也可读）。改日志行为只改库，别在宿主加回 `StreamWriter`/`File.AppendAllText` |
 | `IrisVision/tools/Create-DesktopShortcut.ps1` | 桌面快捷方式一键创建（V2.16.5）：建"光阑视界 IrisVision.lnk"（目标按 混淆版→Release→Debug 自动找，可 -ExePath 指定，图标取 exe 内嵌；ps1 含中文须 UTF-8 with BOM） |
 | `IrisVision/Views/LoginForm.cs` | 账号登录对话框（V2.18.16 改用户系统：三角色 dev/user/operator，登录/改密全走 `UserStore` + `LoginStore`、按角色分流；旧 V1.9.0/V1.12.0 双账号体系已并入 `Users.ini`；**V2.18.68 起用户名输入框内嵌"历史账号下拉"**：`btnUserDrop`（`Controls/InputDropdownArrow`）+ `InitUserHistoryDropdown`/`RefreshUserDropVisibility`/`LayoutUserDropArrow`/`FindUserInputShell`/`ApplyUserHistoryPick`，数据源 `LoginStore.ReadHistory()`、无历史隐藏，点选回填账号 + 有记住密码则填密码并勾选，**菜单锚点必须是输入框外壳 `FindUserInputShell()`（V2.18.69 修"没对齐"：`txtUser` 比壳窄、左缘偏右十几像素，用它会菜单右移且比输入框窄一截），菜单从壳左缘正下方 4px 弹出、与壳同宽**；`DropdownMenu.Show(..., topMost: true)`——模态弹窗的 owned 菜单不置顶可能被遮罩/弹窗压住） |
 | `IrisVision/Utils/LicenseRuntime.cs` | **软件授权唯一入口（V2.18.4）**：包装库内 `LicenseGate/LicenseCodec`，固定宿主产品 `ProductIrisVision=0x4952`、注册表根 `Software\IrisVision\License`、构建日期，提供 `Initialize/WarmupAsync/Refresh/IsAllowed/LastReason/GetDeviceCode/TryActivate/StateText`；主窗体/激活窗只调它，禁止各写一套 |
@@ -1106,7 +1123,7 @@ powershell -ExecutionPolicy Bypass -File ".opencode\skills\irisvision-test\scrip
   （`--only=` 一个都没命中 → 退出码 2），**绝不产出"0 条用例 + 全绿"的假象**；
   ④ **新增测试方法必须写 `if (Want("名字")) ...` 那一行**（否则按需模式永远选不到），
   并按模块加进 `$Modules`；`-List` 与模块校验都靠这个格式，**别改写成 foreach/数组遍历**。
-- **三层验证一条命令跑完**：① 构建（MSBuild Debug 零 error）→ ② 回归用例集（**1330 条**，
+- **三层验证一条命令跑完**：① 构建（MSBuild Debug 零 error）→ ② 回归用例集（**1352 条**，
   `TestRunner.cs` 经 Roslyn csc 编译到 `bin\Debug` 运行，覆盖 SN/型号 ASCII 打包、PLC 从站读写往返、
   配置默认值与旧 json 兼容、扫码错误文本过滤、窗口布局统一模型、点位→程序号映射、密码哈希/DPAPI、
   **S7-300 中转（配置/偏移/Boolean 写法/条码截断/新件清零状态机）**、**本地数据报表（建库/件级汇总/
@@ -1121,7 +1138,9 @@ powershell -ExecutionPolicy Bypass -File ".opencode\skills\irisvision-test\scrip
   **齿轮几何单源与设置按钮预设（V3.0.3：`KxIconGeometry` 九项常量〔齿尖 10.2/齿根 7.5/轴孔 2.8/
   8 齿/两半角/相位〕/ path = 2 个子路径〔轴孔整圆 + 闭式轮廓〕/
   只含 ASCII / 无全角标点〔必须 `InvariantCulture`〕/ 预设常量 32·0.6·E713·`Segoe MDL2 Assets`·16px /
-  `KxSettingsButton` 壳·字体字形·动效·悬停 45°·占比·无障碍名契约）**；
+  `KxSettingsButton` 壳·字体字形·动效·悬停 45°·占比·无障碍名契约）**、
+  **日志写入与显示序号（V3.0.5：库 BOM / 写完立即读回 / `LogAction` 能力仍在 /
+  宿主不再自建写盘 / 协调器补发事件带 seqNo / 主窗体 null 不投递 + 旧拍序号丢弃）**；
   离线可跑不需要现场设备）→ ③ UI 交互回归（**788 条**，真实窗体探针；V2.18.36 起含
   "新型号从零建点位"一组、**V2.18.37 起含"光环转盘弹窗"一组（双环候选/手输边界/布局/绘制）**、
   **V2.18.41 起该组反射锚点改库基类 `KxFrostForm`、并含最小化跟随 7 条断言**、
