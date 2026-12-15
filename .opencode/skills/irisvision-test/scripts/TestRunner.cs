@@ -210,6 +210,7 @@ internal static class TestRunner
         if (Want("TestDateTimePickerReuse")) TestDateTimePickerReuse(); // ㉞ V3.0.1 日期时间选择复用库控件（纯逻辑 + 源码防回退）
         if (Want("TestLogAndDisplaySeq"))   TestLogAndDisplaySeq();     // ㉟ V3.0.5 日志 BOM/写完即释放 + 窗口补发序号守卫（真实写入 + 源码防回退）
         if (Want("TestTopBarThemeContracts")) TestTopBarThemeContracts(); // ㊱ V3.0.6 顶栏渐变/图标按钮垫底/页签自绘/源码防回退（离屏绘制，结尾还原浅色）
+        if (Want("TestPieceTraceLog"))      TestPieceTraceLog();        // ㊲ V3.0.7 件轨迹日志（判据=应检集合全覆盖/汇总一次性/件号守卫/空闲心跳）
         if (Want("TestI18n"))               TestI18n();               // ⑧ 放最后（改全局语言状态）
     }
 
@@ -5637,6 +5638,148 @@ internal static class TestRunner
         }
         Check("AppTheme：原生主题白名单里没有数字框（SetWindowTheme 会崩窗）",
             whitelistBody.Length > 0 && !whitelistBody.Contains("NumericUpDown"));
+    }
+
+    // ───────────── ㊲ V3.0.7 件轨迹日志族（现场"检测完不放行"排查用）─────────────
+    /// <summary>
+    /// 件轨迹日志族（V3.0.7）：把"一件从扫码到整件完成"打成一条可 grep 的时间线，
+    /// 现场出现"软件显示 OK、产品不放行"时，靠它回答"上位机到底做完了没有"。
+    ///
+    /// 【为什么必须用测试钉住】这一族是纯观测代码：写错了不报错、不影响生产，
+    /// 只会在现场最需要证据的时候沉默或说错话。四条硬契约：
+    ///   ① 整件完成判据 = **应检集合全部到齐**（与 S7 中转 IsPieceComplete 同口径），
+    ///      绝不能用"已收拍数 ≥ 应检数"数个数——PLC 多请求一个禁用点位（写 3 跳过）时，
+    ///      数个数会提前打出"整件检测完成"，反而把排查方向带偏（本组核心负向用例）。
+    ///   ② "整件检测完成"只打一次（_pieceSummaryLogged），同拍重发不重复刷屏。
+    ///   ③ 判定即写之后 PLC 就能读走结果并发下一件，取图/归档可能拖到下一件开始——finally
+    ///      里的记账必须用"件号快照"挡掉上一件的遗留拍，否则新件进度被污染（源码锚点）。
+    ///   ④ 空闲期每 60s 一条"仍空闲"，用来区分"上位机在正常等 PLC"与"上位机轮询已死"。
+    /// 用内存协调器（Timer 不启动、不连设备）+ LogAction 捕获日志，跑完复位，不污染当天日志。
+    /// </summary>
+    private static void TestPieceTraceLog()
+    {
+        Group("㊲ V3.0.7 件轨迹日志（判据=应检集合全覆盖 / 汇总只打一次 / 件号守卫 / 空闲心跳）");
+
+        // ══ ① DescribeCode 文案口径（结果码 → 日志文字，全族统一）════════════════
+        var coordType = typeof(ProductionCoordinator);
+        Eq("DescribeCode(1) = OK(1)", "OK(1)", (string)InvokePrivateStatic(coordType, "DescribeCode", 1));
+        Eq("DescribeCode(2) = NG(2)", "NG(2)", (string)InvokePrivateStatic(coordType, "DescribeCode", 2));
+        Eq("DescribeCode(3) = 跳过(3)", "跳过(3)", (string)InvokePrivateStatic(coordType, "DescribeCode", 3));
+        Eq("DescribeCode(0) 兜底 = 结果(0)", "结果(0)", (string)InvokePrivateStatic(coordType, "DescribeCode", 0));
+
+        // ══ ② 行为：真实调 LogPieceProgress（生产代码同一份判据）═════════════════
+        var cams = CameraConfig.DefaultCameras();
+        var coord = new ProductionCoordinator(null, null, cams,
+            new ImageStore(new ImageConfig()), null, "U171-A", null, cams.Count);
+        var captured = new List<string>();
+        try
+        {
+            const BindingFlags NF = BindingFlags.NonPublic | BindingFlags.Instance;
+            var fExpected = coordType.GetField("_pieceExpectedKeys", NF);
+            var fResults = coordType.GetField("_pieceStationResults", NF);
+            var fSeq = coordType.GetField("_pieceSeq", NF);
+            var fStarted = coordType.GetField("_pieceStartedUtc", NF);
+            var fSummary = coordType.GetField("_pieceSummaryLogged", NF);
+            bool hasFields = fExpected != null && fResults != null && fSeq != null
+                && fStarted != null && fSummary != null;
+            Check("件轨迹字段齐备（应检集合/结果账本/件号/起始时刻/汇总标记）", hasFields);
+            if (!hasFields) return;
+
+            var expected = (HashSet<string>)fExpected.GetValue(coord);
+            var results = (Dictionary<string, int>)fResults.GetValue(coord);
+            fSeq.SetValue(coord, 7);
+            fStarted.SetValue(coord, DateTime.UtcNow.AddSeconds(-12));
+            fSummary.SetValue(coord, true);   // 取 key 阶段先压住汇总（此时应检集合还是空的）
+
+            Kaleidoscope.Utils.LogHelper.LogAction = (lv, msg) => captured.Add(msg);
+            try
+            {
+                // 先跑两拍，从账本里读出**实际 key 文本**——不硬编码 StationKey 的格式，
+                // 将来 Format 调整（加分隔符等）不会让本用例假红。
+                InvokePrivateInstance(coord, "LogPieceProgress", 7, 0, "上相机", 1, 1);
+                string key1 = results.Keys.FirstOrDefault();
+                InvokePrivateInstance(coord, "LogPieceProgress", 7, 0, "上相机", 2, 2);
+                string key2 = results.Keys.FirstOrDefault(k => k != key1);
+                Check("件账本 key 来自相机ID/点位号（两拍得到两个不同 key）", key1 != null && key2 != null);
+
+                // ── 正式场景：应检 = {点位1, 点位2}（U171-A 21 点的缩微版）──
+                expected.Clear();
+                expected.Add(key1);
+                expected.Add(key2);
+                results.Clear();
+                captured.Clear();
+                fSummary.SetValue(coord, false);
+
+                InvokePrivateInstance(coord, "LogPieceProgress", 7, 0, "上相机", 1, 1);
+                Check("进度日志：1/2 且未报整件完成",
+                    captured.Any(s => s.Contains("点位进度 1/2"))
+                    && !captured.Any(s => s.Contains("整件检测完成")));
+
+                // ★ 核心负向：PLC 多发一个禁用点位（跳过写 3）。此刻已收拍数(2) = 应检数(2)，
+                //   但应检集合里的"点位2"还没落地——数个数就会在这里误报"整件完成"。
+                InvokePrivateInstance(coord, "LogPieceProgress", 7, 0, "上相机", 3, 3);
+                Check("跳过(3) 不计入应检分母：已收 2 拍 = 应检 2 仍缺点位时明确告警",
+                    captured.Any(s => s.Contains("仍缺点位")));
+                Check("★ 数个数会误判：应检集合未凑满时绝不打“整件检测完成”",
+                    !captured.Any(s => s.Contains("整件检测完成")));
+
+                InvokePrivateInstance(coord, "LogPieceProgress", 7, 0, "上相机", 2, 2);
+                Check("应检集合凑满后才打整件检测完成（含整件判定与耗时）",
+                    captured.Any(s => s.Contains("整件检测完成")
+                        && s.Contains("整件判定=NG(2)")
+                        && s.Contains("本件耗时")));
+                Check("汇总文案明确指向 PLC 侧放行条件（现场按这句话排查）",
+                    captured.Any(s => s.Contains("请查 PLC 侧放行条件")));
+
+                int summaries = captured.Count(s => s.Contains("整件检测完成"));
+                InvokePrivateInstance(coord, "LogPieceProgress", 7, 0, "上相机", 2, 2);
+                Eq("整件完成汇总只打一次（同拍重发不重复刷）",
+                    summaries, captured.Count(s => s.Contains("整件检测完成")));
+            }
+            finally
+            {
+                Kaleidoscope.Utils.LogHelper.LogAction = null;   // 必须复位：后续用例还要落盘
+            }
+        }
+        finally
+        {
+            coord.Dispose();
+        }
+
+        // ══ ③ 源码契约（防回退：现场依赖这些字符串，改掉就等于撤回证据）═════════
+        string repoRoot = Path.GetFullPath(Path.Combine(
+            AppDomain.CurrentDomain.BaseDirectory, @"..\..\.."));
+        string coordPath = Path.Combine(repoRoot, @"IrisVision\Services\ProductionCoordinator.cs");
+        string coordSrc = File.Exists(coordPath) ? File.ReadAllText(coordPath, Encoding.UTF8) : "";
+        Check("件轨迹：源文件可读（防本组在错误工作目录下静默通过）", coordSrc.Length > 0);
+
+        Check("件轨迹：判据是遍历应检集合 + ContainsKey（complete = expectedNow > 0 && doneNow > 0）",
+            coordSrc.Contains("complete = expectedNow > 0 && doneNow > 0;")
+            && coordSrc.Contains("_pieceStationResults.ContainsKey(expectKey)"));
+        Check("件轨迹：绝不用数个数判完成（不得出现 complete = doneNow >= expectedNow）",
+            !coordSrc.Contains("complete = doneNow >= expectedNow"));
+        Check("件轨迹：整件完成只打一次（_pieceSummaryLogged 守门）",
+            coordSrc.Contains("if (complete && !_pieceSummaryLogged)"));
+        Check("件轨迹：件号快照守卫（上一件遗留拍不记入当前件）",
+            coordSrc.Contains("int pieceSeqAtStart = _pieceSeq;")
+            && coordSrc.Contains("if (pieceSeqAtStart == _pieceSeq)"));
+        Check("件轨迹：空闲心跳间隔 = 60s（IdleLogIntervalSec）",
+            coordSrc.Contains("IdleLogIntervalSec = 60"));
+        Eq("件轨迹：两个受理入口都复位空闲起点（BeginScanChannel / BeginCameraChannel）",
+            2, Regex.Matches(coordSrc, @"_idleSinceUtc\s*=\s*default\(DateTime\)\s*;").Count);
+        Check("件轨迹：统一前缀【件轨迹】（现场 grep 入口）",
+            Regex.Matches(coordSrc, "【件轨迹】").Count >= 6);
+
+        // 日志方法只读不写：切片取 LogPieceProgress 方法体，确认没有任何 PLC 写入调用。
+        // （这条防的是"以后顺手在汇总里补写一个结果寄存器"，那会把纯观测代码变成业务逻辑。）
+        int logAt = coordSrc.IndexOf("private void LogPieceProgress", StringComparison.Ordinal);
+        int nextAt = coordSrc.IndexOf("private static string DescribeCode", StringComparison.Ordinal);
+        string logBody = logAt >= 0 && nextAt > logAt
+            ? coordSrc.Substring(logAt, nextAt - logAt) : "";
+        Check("件轨迹：汇总方法只读不写（方法体里没有任何 PLC 写入调用）",
+            logBody.Length > 0
+            && !logBody.Contains("WriteCameraResult")
+            && !logBody.Contains("WriteScanResult"));
     }
 
     /// <summary>递归找控件树里第一个 DataGridView（㉝ 组辅助；⑩ 组已有 new DataGridView 的先例）。</summary>

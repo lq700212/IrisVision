@@ -870,6 +870,22 @@ ProductModelIndexAddress/ProductModelAddress/ProductModelLen/ModelIndexes`）+ �
    `DoCameraShot` 调用处传 `() => !_disposed`，窗口收敛到最小。DeveloperModeForm 不传（默认 null=旧行为）。仍非完全
    原子（volatile 读 + 后续 Write），彻底根治需 CancellationToken（改动量大未实施，见 TriggerAndRead 注释）。
    改动 PLC 或相机通讯或握手流程必须同步 `docs/IrisVision.md`。
+- **件轨迹日志族（V3.0.7，`ProductionCoordinator.LogPieceProgress`；现场"检测完不放行"的排查入口）**：
+  现场出现"点位全拍完、软件显示 OK、产品不自动流出"时，**第一件事不是猜，而是 grep
+  `【件轨迹】`**（`Select-String '【件轨迹】' 运行日志_*.log`）拿件级时间线：
+  `新件开始 #N` → `点位进度 X/21` → `整件检测完成（含整件判定/SN/耗时）` → 之后的 `空闲等待中`。
+  **看到"整件检测完成"之后只剩"空闲等待中"就说明上位机侧已无未完成动作**，产品不放行要查 PLC 侧
+  放行条件（是否把结果 0/3 当异常、总结果何时复位、是否还等别的寄存器），别再回头怀疑上位机漏拍/覆盖。
+  **四条红线**：① **这族日志只读不写**——`LogPieceProgress` 方法体内**绝不能出现
+  `WriteCameraResult`/`WriteScanResult`**（TestRunner ㊲ 组按方法体切片断言），否则纯观测代码会变成业务逻辑，
+  改变握手时序；② **整件完成判据 = 应检集合全部到齐**（遍历 `_pieceExpectedKeys` + `ContainsKey`，
+  与 S7 中转 `IsPieceComplete` 同口径），**绝不用"已收拍数 ≥ 应检数"数个数**——PLC 多请求一个
+  禁用点位（写 3 跳过）会提前凑满、误报"整件完成"；③ **必须有件号快照守卫**
+  （`int pieceSeqAtStart = _pieceSeq;` + `if (pieceSeqAtStart == _pieceSeq)`）——判定即写后 PLC
+  就能读走结果发下一件，而取图/归档（FTP 3~5s）可能拖到下一件开工之后，不守会把上一件遗留拍记成新件进度；
+  ④ **空闲心跳（`IdleLogIntervalSec = 60`）两个受理入口都要复位起点**（`BeginScanChannel` /
+  `BeginCameraChannel` 的 `_idleSinceUtc = default(DateTime)`），否则"上位机在正常等 PLC"与
+  "上位机轮询已死"无法区分。回归锚点 = TestRunner ㊲ 组 21 条 + `run-all.ps1 -Module plc`。
 - **本地数据报表（V2.18.2，`Services/ReportService.cs` + `Views/ReportForm.cs`，改前必读）**：
   MES 只收"SN + 整件总结果"（点表固定），现场判 NG 无法定位相机/点位/图，故本机 SQLite 记
   **件级 + 点位级**两级数据，界面【设置】→【数据报表…】查/导出。红线：
@@ -1185,7 +1201,7 @@ powershell -ExecutionPolicy Bypass -File ".opencode\skills\irisvision-test\scrip
   （`--only=` 一个都没命中 → 退出码 2），**绝不产出"0 条用例 + 全绿"的假象**；
   ④ **新增测试方法必须写 `if (Want("名字")) ...` 那一行**（否则按需模式永远选不到），
   并按模块加进 `$Modules`；`-List` 与模块校验都靠这个格式，**别改写成 foreach/数组遍历**。
-- **三层验证一条命令跑完**：① 构建（MSBuild Debug 零 error）→ ② 回归用例集（**1415 条**，
+- **三层验证一条命令跑完**：① 构建（MSBuild Debug 零 error）→ ② 回归用例集（**1436 条**，
   `TestRunner.cs` 经 Roslyn csc 编译到 `bin\Debug` 运行，覆盖 SN/型号 ASCII 打包、PLC 从站读写往返、
   配置默认值与旧 json 兼容、扫码错误文本过滤、窗口布局统一模型、点位→程序号映射、密码哈希/DPAPI、
   **S7-300 中转（配置/偏移/Boolean 写法/条码截断/新件清零状态机）**、**本地数据报表（建库/件级汇总/
@@ -1209,7 +1225,11 @@ powershell -ExecutionPolicy Bypass -File ".opencode\skills\irisvision-test\scrip
   `KxBackdrop.FindProvider` 跨 `HostArea` 找到标题栏、`HostArea` 恒透明、离屏 `OnPaint`〔不设
   `PadPainter`〕的圆外像素 = 该位置渐变且带方向性** / `StyleTabControls` 幂等 + 字体增大自动增高 /
   源码防回退：`ShowBottomDivider` 恒 false、宿主不再出现 `PadPainter =`/透明守卫/自绘切片、
-  库仍走自动发现、NumericUpDown 不在原生主题白名单）**；
+  库仍走自动发现、NumericUpDown 不在原生主题白名单）**、
+  **件轨迹日志（V3.0.7：`DescribeCode` 四档 / 真实调 `LogPieceProgress` 验"1/2 不报完成 →
+  跳过(3) 已收拍数=应检数仍缺点位时告警且不报完成（数个数必误判）→ 凑满才报完成 →
+  汇总只打一次" / 源码锚点：判据 `expectedNow > 0 && doneNow > 0` + ContainsKey、
+  件号快照守卫、空闲心跳 60s + 两处复位、汇总方法体内无任何 PLC 写调用）**；
   离线可跑不需要现场设备）→ ③ UI 交互回归（**788 条**，真实窗体探针；V2.18.36 起含
   "新型号从零建点位"一组、**V2.18.37 起含"光环转盘弹窗"一组（双环候选/手输边界/布局/绘制）**、
   **V2.18.41 起该组反射锚点改库基类 `KxFrostForm`、并含最小化跟随 7 条断言**、

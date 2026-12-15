@@ -6,11 +6,11 @@
 它派两台基恩士相机切程序开拍，每张图一个 OK/NG 徽标落进大屏窗口矩阵，
 判定立刻写回 PLC 放行，图片按 SN 全量归档。**
 
-![version](https://img.shields.io/badge/version-V3.0.6-blue)
+![version](https://img.shields.io/badge/version-V3.0.7-blue)
 ![framework](https://img.shields.io/badge/-.NET%20Framework%204.7.2%20WinForms-5C2D91?logo=dotnet)
 ![language](https://img.shields.io/badge/language-C%23%207.3-239120?logo=csharp)
 ![platform](https://img.shields.io/badge/platform-Windows-0078D6?logo=windows)
-![tests](https://img.shields.io/badge/tests-1415%20regression%20%2B%20788%20UI-passing)
+![tests](https://img.shields.io/badge/tests-1436%20regression%20%2B%20788%20UI-passing)
 
 Windows 桌面程序，第三方 DLL 随仓库 `libs/` 与 `ThirdParty/kaleidoscope` 子模块拷贝——
 **离线可编译，不依赖 NuGet**（首次拉代码先执行 `git submodule update --init`）。
@@ -121,7 +121,7 @@ PLC 一发拍照请求，窗口逐格出图、右下角 OK/NG 徽标变色：
 & "D:\Program Files\Microsoft Visual Studio\18\Enterprise\MSBuild\Current\Bin\MSBuild.exe" `
   IrisVision/IrisVision.csproj /p:Configuration=Debug /p:Platform=AnyCPU /t:Build /nologo /v:m /m
 
-# ② 自动化验证（构建 → 1415 条回归用例 → 788 条 UI 探针 → 两轮进程冒烟，一条命令全绿）
+# ② 自动化验证（构建 → 1436 条回归用例 → 788 条 UI 探针 → 两轮进程冒烟，一条命令全绿）
 powershell -ExecutionPolicy Bypass -File ".opencode\skills\irisvision-test\scripts\run-all.ps1"
 
 # ②' 小改动只跑相关组（按模块别名 / 按方法名 / 查清单；几秒到几十秒出结果）
@@ -332,7 +332,7 @@ docs/                          文档中心（见下）
 ## 给接手的开发者
 
 - 文件一律 **UTF-8**；`Config/*.json`、`Logs/`、`bin/`、`obj/`、`MainSetting\LicenseState.ini` 不入库。
-- **改动后必须构建验证**，并跑 `run-all.ps1`（构建 → 1415 条回归 → 788 条 UI 探针 → 两轮冒烟）；
+- **改动后必须构建验证**，并跑 `run-all.ps1`（构建 → 1436 条回归 → 788 条 UI 探针 → 两轮冒烟）；
   小改动可用 `-Module <别名>` / `-Only <方法名>` 只跑相关组（`-List` 查名字），**交付前仍须全量**；
   任一失败先分清"产品 bug"还是"约定变更"，再改。
 - 通讯 / 握手 / 映射类改动必须同步 `docs/IrisVision.md` 对应章节与 `CHANGELOG.md`；
