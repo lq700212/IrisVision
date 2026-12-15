@@ -886,6 +886,21 @@ ProductModelIndexAddress/ProductModelAddress/ProductModelLen/ModelIndexes`）+ �
   ④ **空闲心跳（`IdleLogIntervalSec = 60`）两个受理入口都要复位起点**（`BeginScanChannel` /
   `BeginCameraChannel` 的 `_idleSinceUtc = default(DateTime)`），否则"上位机在正常等 PLC"与
   "上位机轮询已死"无法区分。回归锚点 = TestRunner ㊲ 组 21 条 + `run-all.ps1 -Module plc`。
+  **V3.0.8 补三个沉默盲区（A/B/C，仍纯日志）**：① **盲区 A = PLC 数据区读失败完全静默**——
+  旧 `if (ok && stationNo > 0)` 不成立就跳过，而 `ok == false` 只来自 `PlcService._dataStore == null`
+  （从站未建站/重建/断线），日志与"PLC 没发请求"一模一样；现走 `NotePlcReadHealth(allOk, failDetail)`
+  只打边沿（首次 `Warn` 带通道 `扫码请求(40001)` / `相机[名称] 拍照请求 D{n}` + 明写"不要据此判断
+  PLC 没发请求"、失败态每 60s 补一条带持续秒数、恢复一条 `Info` 带此前时长，健康态静默），
+  **两条受理路径读到请求前都补 `NotePlcReadHealth(true,null)`**，轮询末尾按 `readFail == null` 维持失败态；
+  未配请求地址的相机返回 `true + 0` 不算失败（别误报）。② **盲区 B = 心跳不含轮询证据**——
+  现打 `本段轮询 N 拍，约 X.X 次/秒`（`_idlePollCount` 计数、报完清零），正常 `PollMs=100ms` 约
+  600 拍/60s ≈ 1.0 次/秒，明显偏少 = 走了 `SlowPollMs=1000ms` 慢速档或被拖住，"没请求"不可信。
+  ③ **盲区 C = 相机发送前排空残留应答静默**——`KeyenceIV4Camera` 排空循环里累加 `staleTotal` +
+  前 80 字符摘要（CR/LF→`␍`/`␊`、不可打印→`.`），**仅在 `staleTotal > 0` 时**打 `Warn`
+  "排空相机残留应答 N 字节（…属串位迹象）"，无残留零噪音、排空循环与时序不变。
+  **三条都是只读观测**：边沿方法体内不得出现 `WriteCameraResult`/`WriteScanResult`/`Begin*Channel`
+  （㊲ 组按方法体切片断言）。回归锚点 = TestRunner ㊲ 组 **35 条**（V3.0.8 +14：盲区 A 行为 6 +
+  源码契约 8）+ `run-all.ps1 -Module plc`。
 - **本地数据报表（V2.18.2，`Services/ReportService.cs` + `Views/ReportForm.cs`，改前必读）**：
   MES 只收"SN + 整件总结果"（点表固定），现场判 NG 无法定位相机/点位/图，故本机 SQLite 记
   **件级 + 点位级**两级数据，界面【设置】→【数据报表…】查/导出。红线：
@@ -1201,7 +1216,7 @@ powershell -ExecutionPolicy Bypass -File ".opencode\skills\irisvision-test\scrip
   （`--only=` 一个都没命中 → 退出码 2），**绝不产出"0 条用例 + 全绿"的假象**；
   ④ **新增测试方法必须写 `if (Want("名字")) ...` 那一行**（否则按需模式永远选不到），
   并按模块加进 `$Modules`；`-List` 与模块校验都靠这个格式，**别改写成 foreach/数组遍历**。
-- **三层验证一条命令跑完**：① 构建（MSBuild Debug 零 error）→ ② 回归用例集（**1436 条**，
+- **三层验证一条命令跑完**：① 构建（MSBuild Debug 零 error）→ ② 回归用例集（**1450 条**，
   `TestRunner.cs` 经 Roslyn csc 编译到 `bin\Debug` 运行，覆盖 SN/型号 ASCII 打包、PLC 从站读写往返、
   配置默认值与旧 json 兼容、扫码错误文本过滤、窗口布局统一模型、点位→程序号映射、密码哈希/DPAPI、
   **S7-300 中转（配置/偏移/Boolean 写法/条码截断/新件清零状态机）**、**本地数据报表（建库/件级汇总/
@@ -1226,10 +1241,16 @@ powershell -ExecutionPolicy Bypass -File ".opencode\skills\irisvision-test\scrip
   `PadPainter`〕的圆外像素 = 该位置渐变且带方向性** / `StyleTabControls` 幂等 + 字体增大自动增高 /
   源码防回退：`ShowBottomDivider` 恒 false、宿主不再出现 `PadPainter =`/透明守卫/自绘切片、
   库仍走自动发现、NumericUpDown 不在原生主题白名单）**、
-  **件轨迹日志（V3.0.7：`DescribeCode` 四档 / 真实调 `LogPieceProgress` 验"1/2 不报完成 →
+  **件轨迹日志（V3.0.7 打底 + V3.0.8 补盲区，共 35 条）：`DescribeCode` 四档 / 真实调
+  `LogPieceProgress` 验"1/2 不报完成 →
   跳过(3) 已收拍数=应检数仍缺点位时告警且不报完成（数个数必误判）→ 凑满才报完成 →
   汇总只打一次" / 源码锚点：判据 `expectedNow > 0 && doneNow > 0` + ContainsKey、
-  件号快照守卫、空闲心跳 60s + 两处复位、汇总方法体内无任何 PLC 写调用）**；
+  件号快照守卫、空闲心跳 60s + 两处复位、汇总方法体内无任何 PLC 写调用 /
+  **V3.0.8 盲区 A 行为 6 条（真实反射调 `NotePlcReadHealth`：首次 Warn 带通道与"别据此判断 PLC 没发"/
+  连续失败不刷屏 / 拨早节流时刻后 60s 补一条 / 恢复一条 / 恢复只打一次 / 健康态静默）+
+  源码契约 8 条（`NotePlcReadHealth(true,null)` ≥2 处 / 读失败留痕带通道 / 边沿方法体无 PLC 写入与
+  通道受理 / 心跳带"本段轮询…次/秒" / `_idlePollCount = 0` ≥2 处 / 相机文件可读 /
+  `排空相机残留应答`+`串位迹象` / `staleTotal > 0` 守门）**）；
   离线可跑不需要现场设备）→ ③ UI 交互回归（**788 条**，真实窗体探针；V2.18.36 起含
   "新型号从零建点位"一组、**V2.18.37 起含"光环转盘弹窗"一组（双环候选/手输边界/布局/绘制）**、
   **V2.18.41 起该组反射锚点改库基类 `KxFrostForm`、并含最小化跟随 7 条断言**、

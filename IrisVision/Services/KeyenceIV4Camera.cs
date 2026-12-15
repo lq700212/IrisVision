@@ -362,6 +362,12 @@ namespace IrisVision.Services
             //    保证下面 Read 拿到的第一条应答就是本条指令的应答。
             //    只读"此刻已可读"的数据（DataAvailable），不等待——正常时没残留、瞬间返回；
             //    绝不能吞掉本条指令的应答，因为本条指令此刻还没发出去。
+            // 【V3.0.8 盲区C：排空动作留痕】旧实现排空完全静默——正常生产时 TCP 缓冲里本就该是空的，
+            //    一旦这里读到字节，就说明"上一拍的应答没被取走、滞留到了这次指令之前"，是相机侧
+            //    应答串位（V2.14.34 那类"NG 被误报 OK"）最直接的物证。故只记"读到多少字节 + 可打印
+            //    摘要"，读完立刻继续发送，不改变任何时序（排空本身仍是原来那段 while）。
+            int staleTotal = 0;
+            var stalePreview = new StringBuilder();
             while (_stream.DataAvailable)
             {
                 var stale = new byte[512];
@@ -369,6 +375,19 @@ namespace IrisVision.Services
                 try { n = _stream.Read(stale, 0, stale.Length); }
                 catch { break; }
                 if (n <= 0) break;
+                staleTotal += n;
+                // 摘要只保留前 80 个字符，且把 CR/LF 与控制字符转成可见形式（否则日志里看不出行边界）
+                for (int k = 0; k < n && stalePreview.Length < 80; k++)
+                {
+                    char sc = (char)stale[k];
+                    stalePreview.Append(sc == '\r' ? '␍' : sc == '\n' ? '␊' : (sc >= 32 && sc < 127 ? sc : '.'));
+                }
+            }
+            if (staleTotal > 0)
+            {
+                LogHelper.Warn($"发送 {command.Trim()} 前排空相机残留应答 {staleTotal} 字节"
+                    + $"（上一拍应答未被取走，属串位迹象）：{stalePreview}"
+                    + (staleTotal > 80 ? " …" : ""));
             }
 
             byte[] sendBuf = Encoding.ASCII.GetBytes(command.Trim() + "\r");

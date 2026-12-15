@@ -243,6 +243,20 @@ namespace IrisVision.Services
         private const int IdleLogIntervalSec = 60;   // 空闲心跳间隔（秒）；改小会刷屏，改大则失去"活着"证据密度
         private bool _pieceSummaryLogged;       // 整件汇总已打（防每拍结束重复打，BeginScanChannel 复位）
 
+        // ── V3.0.8 件轨迹补盲区 A/B/C（纯日志，不参与任何业务判定/握手）──
+        // 【盲区A：PLC 数据区读失败静默】旧 PollNewRequest 里 `if (ok && stationNo > 0)` 不成立就跳过，
+        //   而 ok==false（PlcService 的 DataStore 为 null = PLC 从站未建站/正在重建/刚断线）时一行
+        //   日志都没有：现场看日志像"PLC 没发请求"，与"上位机读不到"无法区分。下面三个字段只用于
+        //   "进入失败态 / 恢复 / 失败态每 60s 补一条"的边沿日志（轮询 100ms，不能每拍都打）。
+        private DateTime _plcReadFailSinceUtc;   // default=当前读取正常；非 default=首次读到失败的 UTC 时刻
+        private DateTime _lastPlcReadFailLogUtc; // 失败态下"仍在失败"的重打节流
+        private string _plcReadFailWhat;          // 首次失败的是哪个通道（扫码/相机名+地址）
+        // 【盲区B：空闲心跳不含轮询证据】只打"未收到任何请求"分不清"轮询活着但真没请求"与
+        //   "轮询走的是降频慢速档（PLC 断线时 SlowPollMs=1000ms）/被拖慢"。本段空闲期内
+        //   PollNewRequest 实际执行到"无请求"分支的次数（= 轮询拍数），随心跳一起打出后清零：
+        //   60s 正常约 600 次（PollMs=100ms），明显偏少说明线程被卡过或走了慢速档。
+        private long _idlePollCount;
+
         // ── FTP 取图信号加速（V2.13.6 恢复事件驱动）──
         // ImageStore 为每台相机 FTP 目录挂 FileSystemWatcher（MainForm.BuildServices 里 AddMonitor 启动），
         // 新图到达触发 FtpFileArrived → 本类置位该相机的信号 → WaitForFtpImage 立即醒来重扫目录
@@ -583,10 +597,15 @@ namespace IrisVision.Services
             }
 
             bool ok;
+            // 【V3.0.8 盲区A】本拍 PLC 数据区读取失败详情（null=全部读成功）。只说"读不到"，
+            // 不改任何受理条件——原来怎么判请求、怎么受理，下面一行都没动。
+            string readFail = null;
             // 通道① 扫码请求（40001）
             ok = _plc.ReadScanRequest(out bool scanReq);
+            if (!ok) readFail = "扫码请求(40001)";
             if (ok && scanReq)
             {
+                NotePlcReadHealth(true, null);   // 读得到 = 若之前在失败态，这里补"已恢复"
                 BeginScanChannel();
                 return;
             }
@@ -596,12 +615,23 @@ namespace IrisVision.Services
             {
                 if (_cameraCfgs[i] == null) continue;   // 空安全：配置被手改成 null 元素时跳过
                 ok = _plc.ReadCameraRequest(_cameraCfgs[i], out int stationNo);
-                if (ok && stationNo > 0)
+                if (!ok)
                 {
+                    // 未配置请求地址的相机会返回 true+0（不算失败，见 PlcService.ReadCameraRequest），
+                    // 能走到这里的一定是 DataStore 未就绪，值得留痕。
+                    if (readFail == null)
+                        readFail = $"相机[{CameraLabel(i)}] 拍照请求 D{_cameraCfgs[i].PlcRequestAddress}";
+                    continue;
+                }
+                if (stationNo > 0)
+                {
+                    NotePlcReadHealth(true, null);
                     BeginCameraChannel(CameraIdFor(_cameraCfgs[i], i), stationNo);
                     return;
                 }
             }
+            // 全部读成功才代表"健康"；任一路读失败即进入/维持失败态（边沿日志，见方法注释）
+            NotePlcReadHealth(readFail == null, readFail);
 
             // 【V3.0.7 件轨迹·空闲心跳】走到这里 = 本次轮询没有任何 PLC 请求，上位机处于空闲等待。
             // 排查价值（现场"整件 OK 却不放行"）：整件汇总日志之后若只剩这些行，就能证明
@@ -614,16 +644,71 @@ namespace IrisVision.Services
             {
                 _idleSinceUtc = nowUtc;
                 _lastIdleLogUtc = nowUtc;   // 起点这拍不打，满一个间隔才打（避免每拍之间的短空闲刷屏）
+                _idlePollCount = 0;         // V3.0.8 盲区B：新一轮空闲统计起点
             }
-            else if ((nowUtc - _lastIdleLogUtc).TotalSeconds >= IdleLogIntervalSec)
+            else
             {
-                _lastIdleLogUtc = nowUtc;
-                double idleSec = (nowUtc - _idleSinceUtc).TotalSeconds;
-                LogHelper.Info($"【件轨迹】#{_pieceSeq} 空闲等待中：已连续 {idleSec:F0}s 未收到任何 PLC 请求"
-                    + "（上位机轮询正常，PLC 未发扫码/拍照请求）"
-                    + (_pieceSummaryLogged
-                        ? $"，本件 {_pieceExpectedKeys.Count} 点位已全部完成，等 PLC 侧放行/发下一件"
-                        : "，本件尚未完成，等 PLC 继续发拍照请求"));
+                _idlePollCount++;           // V3.0.8 盲区B：本拍确实执行到了"无请求"分支
+                if ((nowUtc - _lastIdleLogUtc).TotalSeconds >= IdleLogIntervalSec)
+                {
+                    _lastIdleLogUtc = nowUtc;
+                    double idleSec = (nowUtc - _idleSinceUtc).TotalSeconds;
+                    long polls = _idlePollCount;
+                    _idlePollCount = 0;     // 本条报的是"上一段"的轮询次数，报完重新统计
+                    // 理论轮询次数 = idleSec / PollMs。正常应接近 1.0；明显偏低说明轮询被降频
+                    // （PLC 断线时 PositionTimer 会切 SlowPollMs=1000ms）或某次回调执行超时被跳过。
+                    LogHelper.Info($"【件轨迹】#{_pieceSeq} 空闲等待中：已连续 {idleSec:F0}s 未收到任何 PLC 请求"
+                        + $"（本段轮询 {polls} 拍，约 {polls / Math.Max(1.0, idleSec):F1} 次/秒；"
+                        + "上位机轮询正常，PLC 未发扫码/拍照请求）"
+                        + (_pieceSummaryLogged
+                            ? $"，本件 {_pieceExpectedKeys.Count} 点位已全部完成，等 PLC 侧放行/发下一件"
+                            : "，本件尚未完成，等 PLC 继续发拍照请求"));
+                }
+            }
+        }
+
+        /// <summary>
+        /// 【V3.0.8 盲区A，纯日志】记录"本拍 PLC 数据区读取是否成功"的状态边沿。
+        ///
+        /// 【为什么需要】旧实现里 `if (ok &amp;&amp; stationNo &gt; 0)` 不成立就静默跳过：PLC 从站还没建站
+        /// （PlcService 的 `_dataStore` 为 null，典型场景 = 上位机刚启动尚未建站、PLC 主站断线重连中、
+        /// 热更后从站重建）时读请求返回 false，日志里一行都不留，现场看起来与"PLC 根本没发请求"
+        /// 完全一样，极易把"上位机读不到"误判成"PLC 没发"或反过来把责任推错边。
+        ///
+        /// 【不刷屏】轮询周期 PollMs=100ms，失败态下每拍都打会瞬间刷爆日志，故只打两个边沿
+        /// （进入失败态一条 Warn / 恢复一条 Info），失败态持续期间每满 IdleLogIntervalSec 再补一条
+        /// "仍读不到"（带已持续秒数，证明上位机一直在重试而不是放弃）。
+        /// 【线程】只由轮询线程调用，字段无需加锁。
+        /// </summary>
+        private void NotePlcReadHealth(bool allOk, string failDetail)
+        {
+            var now = DateTime.UtcNow;
+            if (allOk)
+            {
+                if (_plcReadFailSinceUtc != default(DateTime))
+                {
+                    LogHelper.Info($"【件轨迹】#{_pieceSeq} PLC 数据区读取已恢复"
+                        + $"（此前 {(now - _plcReadFailSinceUtc).TotalSeconds:F1}s 读不到 {_plcReadFailWhat}）");
+                    _plcReadFailSinceUtc = default(DateTime);
+                    _plcReadFailWhat = null;
+                }
+                return;
+            }
+
+            if (_plcReadFailSinceUtc == default(DateTime))
+            {
+                _plcReadFailSinceUtc = now;
+                _lastPlcReadFailLogUtc = now;
+                _plcReadFailWhat = failDetail;
+                LogHelper.Warn($"【件轨迹】#{_pieceSeq} 读不到 PLC 数据区：{failDetail}"
+                    + "（从站未建站/正在重建，典型于启动初期或 PLC 断线）。此期间 PLC 发来的请求上位机"
+                    + "看不到，请不要据此判断 PLC 没发请求；恢复后会补一条『已恢复』");
+            }
+            else if ((now - _lastPlcReadFailLogUtc).TotalSeconds >= IdleLogIntervalSec)
+            {
+                _lastPlcReadFailLogUtc = now;
+                LogHelper.Warn($"【件轨迹】#{_pieceSeq} 仍读不到 PLC 数据区：{_plcReadFailWhat}"
+                    + $"（已持续 {(now - _plcReadFailSinceUtc).TotalSeconds:F0}s，上位机持续重试中）");
             }
         }
 

@@ -210,7 +210,7 @@ internal static class TestRunner
         if (Want("TestDateTimePickerReuse")) TestDateTimePickerReuse(); // ㉞ V3.0.1 日期时间选择复用库控件（纯逻辑 + 源码防回退）
         if (Want("TestLogAndDisplaySeq"))   TestLogAndDisplaySeq();     // ㉟ V3.0.5 日志 BOM/写完即释放 + 窗口补发序号守卫（真实写入 + 源码防回退）
         if (Want("TestTopBarThemeContracts")) TestTopBarThemeContracts(); // ㊱ V3.0.6 顶栏渐变/图标按钮垫底/页签自绘/源码防回退（离屏绘制，结尾还原浅色）
-        if (Want("TestPieceTraceLog"))      TestPieceTraceLog();        // ㊲ V3.0.7 件轨迹日志（判据=应检集合全覆盖/汇总一次性/件号守卫/空闲心跳）
+        if (Want("TestPieceTraceLog"))      TestPieceTraceLog();        // ㊲ V3.0.7 件轨迹日志 + V3.0.8 盲区 A/B/C（判据=应检集合全覆盖/汇总一次性/件号守卫/空闲心跳/读失败边沿/排空残留）
         if (Want("TestI18n"))               TestI18n();               // ⑧ 放最后（改全局语言状态）
     }
 
@@ -5642,7 +5642,7 @@ internal static class TestRunner
 
     // ───────────── ㊲ V3.0.7 件轨迹日志族（现场"检测完不放行"排查用）─────────────
     /// <summary>
-    /// 件轨迹日志族（V3.0.7）：把"一件从扫码到整件完成"打成一条可 grep 的时间线，
+    /// 件轨迹日志族（V3.0.7 打底 + V3.0.8 补盲区 A/B/C）：把"一件从扫码到整件完成"打成一条可 grep 的时间线，
     /// 现场出现"软件显示 OK、产品不放行"时，靠它回答"上位机到底做完了没有"。
     ///
     /// 【为什么必须用测试钉住】这一族是纯观测代码：写错了不报错、不影响生产，
@@ -5654,11 +5654,16 @@ internal static class TestRunner
     ///   ③ 判定即写之后 PLC 就能读走结果并发下一件，取图/归档可能拖到下一件开始——finally
     ///      里的记账必须用"件号快照"挡掉上一件的遗留拍，否则新件进度被污染（源码锚点）。
     ///   ④ 空闲期每 60s 一条"仍空闲"，用来区分"上位机在正常等 PLC"与"上位机轮询已死"。
+    ///
+    /// 【V3.0.8 三个盲区（用户点名补 A/B/C）】A = PLC 数据区读失败（从站未建站）旧代码完全静默，
+    /// 日志与"PLC 没发请求"无法区分；B = 空闲心跳不含轮询拍数，分不清"真没请求"与"轮询降频/被拖慢"；
+    /// C = 相机发送前排空残留应答的动作用点是查"应答串位"最直接的证据，旧代码静默吞掉。
+    /// 三条都是纯日志：不改变任何受理条件、握手时序与写结果动作（源码锚点钉住）。
     /// 用内存协调器（Timer 不启动、不连设备）+ LogAction 捕获日志，跑完复位，不污染当天日志。
     /// </summary>
     private static void TestPieceTraceLog()
     {
-        Group("㊲ V3.0.7 件轨迹日志（判据=应检集合全覆盖 / 汇总只打一次 / 件号守卫 / 空闲心跳）");
+        Group("㊲ V3.0.7/V3.0.8 件轨迹日志（判据=应检集合全覆盖 / 汇总只打一次 / 件号守卫 / 空闲心跳 / 盲区 A·B·C）");
 
         // ══ ① DescribeCode 文案口径（结果码 → 日志文字，全族统一）════════════════
         var coordType = typeof(ProductionCoordinator);
@@ -5735,6 +5740,45 @@ internal static class TestRunner
                 InvokePrivateInstance(coord, "LogPieceProgress", 7, 0, "上相机", 2, 2);
                 Eq("整件完成汇总只打一次（同拍重发不重复刷）",
                     summaries, captured.Count(s => s.Contains("整件检测完成")));
+
+                // ══ ②-b V3.0.8 补盲区 A（PLC 读失败边沿日志，真实调 NotePlcReadHealth）══════════
+                // 旧代码 `if (ok && stationNo > 0)` 不成立就静默跳过：PLC 从站未建站（_dataStore 为 null）
+                // 时读请求返回 false，日志与"PLC 根本没发请求"完全一样——本次现场排查最容易误判的点。
+                // 四个行为契约：首条 Warn（带通道 + 提示别误判）/ 失败态不刷屏 / 每 60s 补一条 / 恢复补一条且只一次。
+                var fFailSince = coordType.GetField("_plcReadFailSinceUtc", NF);
+                var fFailLogAt = coordType.GetField("_lastPlcReadFailLogUtc", NF);
+                Check("盲区A：读健康边沿字段齐备（首次失败时刻/节流时刻）",
+                    fFailSince != null && fFailLogAt != null);
+                if (fFailSince != null && fFailLogAt != null)
+                {
+                    captured.Clear();
+                    InvokePrivateInstance(coord, "NotePlcReadHealth", false, "相机[上相机] 拍照请求 D2");
+                    Check("盲区A：首次读不到 PLC 数据区 → Warn 带通道，并提示不要据此判断 PLC 没发请求",
+                        captured.Any(s => s.Contains("读不到 PLC 数据区")
+                            && s.Contains("相机[上相机] 拍照请求 D2")
+                            && s.Contains("请不要据此判断 PLC 没发请求")));
+
+                    int failLogs = captured.Count(s => s.Contains("读不到 PLC 数据区"));
+                    InvokePrivateInstance(coord, "NotePlcReadHealth", false, "相机[上相机] 拍照请求 D2");
+                    Eq("盲区A：失败态内连续轮询不刷屏（边沿去重）",
+                        failLogs, captured.Count(s => s.Contains("读不到 PLC 数据区")));
+
+                    // 把"上次失败日志时刻"拨到 61s 前 = 等价于失败已持续 61s（不动真实时钟、不 Sleep）
+                    fFailLogAt.SetValue(coord, DateTime.UtcNow.AddSeconds(-61));
+                    InvokePrivateInstance(coord, "NotePlcReadHealth", false, "相机[上相机] 拍照请求 D2");
+                    Check("盲区A：失败态持续每 60s 补一条（带已持续秒数，证明在重试而非放弃）",
+                        captured.Any(s => s.Contains("仍读不到 PLC 数据区")
+                            && s.Contains("已持续") && s.Contains("持续重试中")));
+
+                    captured.Clear();
+                    InvokePrivateInstance(coord, "NotePlcReadHealth", true, null);
+                    Check("盲区A：恢复时补一条已恢复（带此前持续时长与失败通道）",
+                        captured.Any(s => s.Contains("PLC 数据区读取已恢复")
+                            && s.Contains("此前") && s.Contains("相机[上相机]")));
+                    int recCount = captured.Count;
+                    InvokePrivateInstance(coord, "NotePlcReadHealth", true, null);
+                    Eq("盲区A：健康态静默（恢复日志只打一次，不每拍刷）", recCount, captured.Count);
+                }
             }
             finally
             {
@@ -5780,6 +5824,39 @@ internal static class TestRunner
             logBody.Length > 0
             && !logBody.Contains("WriteCameraResult")
             && !logBody.Contains("WriteScanResult"));
+
+        // ══ ③-b V3.0.8 补盲区 A/B/C 源码契约（现场依赖这些话，改掉=撤回证据）═════════
+        Check("盲区A：两条受理路径都做读健康边沿（NotePlcReadHealth(true,null) ≥2 处）",
+            Regex.Matches(coordSrc, @"NotePlcReadHealth\(true,\s*null\)").Count >= 2);
+        Check("盲区A：读失败留痕带通道（扫码 40001 / 相机名+请求地址），不再静默跳过",
+            coordSrc.Contains("if (!ok) readFail = \"扫码请求(40001)\";")
+            && coordSrc.Contains("拍照请求 D{_cameraCfgs[i].PlcRequestAddress}"));
+        int healthAt = coordSrc.IndexOf("private void NotePlcReadHealth", StringComparison.Ordinal);
+        int healthEnd = healthAt >= 0
+            ? coordSrc.IndexOf("// ════════════════ 通道① 扫码", healthAt, StringComparison.Ordinal) : -1;
+        string healthBody = healthAt >= 0 && healthEnd > healthAt
+            ? coordSrc.Substring(healthAt, healthEnd - healthAt) : "";
+        Check("盲区A：边沿日志方法只读不写（方法体无 PLC 写入/通道受理调用）",
+            healthBody.Length > 0
+            && !healthBody.Contains("WriteCameraResult")
+            && !healthBody.Contains("WriteScanResult")
+            && !healthBody.Contains("BeginCameraChannel")
+            && !healthBody.Contains("BeginScanChannel"));
+        Check("盲区B：空闲心跳带本段轮询拍数与频率（证明轮询线程活着且未降频）",
+            coordSrc.Contains("本段轮询 {polls} 拍，约")
+            && coordSrc.Contains("次/秒"));
+        Check("盲区B：心跳报完清零、下一段重新统计（_idlePollCount = 0 ≥2 处）",
+            Regex.Matches(coordSrc, @"_idlePollCount\s*=\s*0\s*;").Count >= 2);
+
+        string camPath = Path.Combine(repoRoot, @"IrisVision\Services\KeyenceIV4Camera.cs");
+        string camSrc = File.Exists(camPath) ? File.ReadAllText(camPath, Encoding.UTF8) : "";
+        Check("盲区C：相机源文件可读（防路径写错导致下面断言静默通过）", camSrc.Length > 0);
+        Check("盲区C：排空残留应答留痕（字节数 + 可打印摘要 + 串位提示）",
+            camSrc.Contains("int staleTotal = 0;")
+            && camSrc.Contains("排空相机残留应答")
+            && camSrc.Contains("串位迹象"));
+        Check("盲区C：只在真读到残留时才打（staleTotal > 0 守门，正常生产零噪音）",
+            camSrc.Contains("if (staleTotal > 0)"));
     }
 
     /// <summary>递归找控件树里第一个 DataGridView（㉝ 组辅助；⑩ 组已有 new DataGridView 的先例）。</summary>
