@@ -205,10 +205,17 @@ namespace IrisVision.Services
         private DateTime _lastScanRetryUtc;     // 上次重发 LON 的时刻（间隔控制）
         private bool _scanHooked;               // 是否已订阅扫码枪事件（防重复订阅）
         private DateTime _scanArriveUtc;        // 扫码请求受理时刻（判断 SN 等待超时）
-        // V2.14.33：本轮扫码结果已写入 PLC 的值（0=未写/已复位，1=OK，2=NG）。
-        // 用于"人工补录覆盖"判断：扫码失败/超时写了 2 后，PLC 死等补录（不复位请求、
-        // 不判 NG），操作员补录完成（_serialReceived 置位）时把 2 覆盖为 1，PLC 读到
-        // 1 才继续 OK 流程。仅轮询线程读写，无需加锁。
+        // 本件扫码结果已写入 PLC 40004 的值（0=未写，1=OK，2=NG）。两种用途：
+        //   ① 「人工补录覆盖」判断（V2.14.33）：扫码失败/超时写了 2 后，PLC 死等补录
+        //      （不复位请求、不判 NG），操作员补录完成（_serialReceived 置位）时把 2 覆盖为 1，
+        //      PLC 读到 1 才继续 OK 流程；
+        //   ② 记录"40004 上当前挂着哪个值"（V3.0.9 起结果保留到下一件）。
+        // 【V3.0.9 语义变化，改前必读】本字段为 1/2 时表示 40004 上确实还挂着该值——**通道释放时
+        //   不清 0、也不清寄存器**；只有 BeginScanChannel 受理下一件时才连同 40004 一起归 0。
+        //   历史教训：旧逻辑在 StepScanChannel 看到 40001=0 的同一刻就 WriteScanResult(0)，
+        //   而现场 PLC 是"先复位请求、后读结果"，上位机 100ms 内就把 1/2 抢成 0，PLC 永远读到 0
+        //   （现场症状：PLC 报"卡在扫码没拿到结果"，而上位机日志显示结果已写 1）。
+        //   仅轮询线程读写，无需加锁。
         private volatile int _scanResultWritten;
 
         // ── 件轨迹日志（V3.0.7，纯日志，不参与任何业务判定/握手）──
@@ -731,7 +738,22 @@ namespace IrisVision.Services
             _chStep = 0;                    // 步骤0：等 SN
             _scanArriveUtc = DateTime.UtcNow;   // 超时基准：本轮扫码请求到达时刻（30s 判 NG 用）
             _serialErrorSeen = false;       // V2.14.30：新一轮开始清"读码失败"标志，防上一轮残留误判
-            _scanResultWritten = 0;         // V2.14.33：新一轮开始时本轮扫码结果尚未写入
+            // 【V3.0.9 扫码结果保留到下一件——复位点搬到这里】上一件的 40004（1/2）一直留在从站，
+            // 供 PLC 在任意时刻读取（现场 PLC 是"先复位 40001、后读 40004"，旧逻辑在通道释放处就清 0，
+            // 会把结果抢掉，PLC 报"卡在扫码没拿到结果"）。
+            // 为什么在这里清最安全：PLC 已经发来新件请求（40001=1），说明上一件的判定它不再需要，
+            // 此刻归零不会丢任何"还没被读走"的结论。
+            // ⚠️ 已知边界：PLC 写 40001=1 到上位机轮询读到之间（≤PollMs，默认 100ms），40004 仍是
+            //    上一件的值；正常 PLC 刚发请求不会立刻去读结果，故可接受。若现场 PLC 真这么干，
+            //    需要在 PLC 侧改成"请求上升沿之后才读结果"。
+            int prevScanResult = _scanResultWritten;
+            // 无条件清一次：协调器重建（切型号/热更）后字段会归 0，但从站的 40004 可能还挂着
+            // 上一代协调器写的 1/2，只有无条件清才能保证"本件结果还没出时寄存器就是 0"。
+            _plc.WriteScanResult(0);
+            if (prevScanResult != 0)
+                LogHelper.Info($"新件开始：先把上一件扫码结果复位 0（上一件曾写 {prevScanResult}）");
+            _scanResultWritten = 0;         // 本件扫码结果尚未写入（上一件的值已在上方随寄存器一起复位）
+            _scanResultWriteUtc = default(DateTime);   // V3.0.9：本件写结果时刻从头记，避免沿用上一件的时刻
             _scanReqResetSeen = false;      // V2.14.41：新一轮开始时"PLC 已复位请求"尚未观察（边沿确认）
             Interlocked.Exchange(ref _scanRetryCount, 0);  // V2.15.24：重试计数器归零（Interlocked 保证跨线程可见性）
             _lastScanRetryUtc = DateTime.MinValue;  // V2.15.24：首次失败立即重试，无需等待间隔
@@ -831,7 +853,7 @@ namespace IrisVision.Services
             }
         }
 
-        /// <summary>扫码通道推进：等 SN → 写型号+结果 → 等 PLC 复位请求 → 复位结果。</summary>
+        /// <summary>扫码通道推进：等 SN → 写型号+结果 → 等 PLC 复位请求 → **保留结果**（V3.0.9 起下一件开始时才清 0）。</summary>
         private void StepScanChannel()
         {
             if (_chStep == 0)
@@ -911,7 +933,8 @@ namespace IrisVision.Services
                 return;
             }
 
-            // 步骤1：等 PLC 把请求 40001 复位为 0（说明已读走结果/型号）→ 复位结果 40004=0
+            // 步骤1：等 PLC 把请求 40001 复位为 0（说明已读走结果/型号）→ **保留结果 40004**（V3.0.9，
+            // 不再清 0——现场 PLC 是"先复位请求、后读结果"，清 0 会把结果抢掉；下一件开始时才清）。
             // 【V2.14.33 人工补录覆盖（协议配合点）】PLC 侧协议：上位机只写 1/2，PLC 拿到 2
             // 会"死等补录"——不复位请求、不判 NG，直到上位机把 40004 覆盖成 1 才走 OK 流程。
             // 因此这里必须先检查：本轮结果写了 2（扫码失败/超时）且操作员已补录（SetManualSerial
@@ -947,12 +970,19 @@ namespace IrisVision.Services
                 _scanReqResetSeen = true;         // 观察到一次"请求复位为 0"即视为已复位（边沿记忆）
             if (_scanReqResetSeen)
             {
-                _plc.WriteScanResult(0);
-                _scanResultWritten = 0;           // V2.14.33：结果已复位
+                // 【V3.0.9 不在这里清 40004，改到下一件 BeginScanChannel 才清】
+                // 旧实现这里立刻 `_plc.WriteScanResult(0)`，而现场 PLC 的动作顺序是
+                // "先复位 40001、后读 40004"——上位机 100ms 内就把 1/2 抢成 0，PLC 永远读到 0，
+                // 现场表现为"复位了扫码请求、却说卡在扫码没拿到结果"。
+                // 现在结果保留在寄存器上，PLC 任何时候来读都能读到该件的真实判定；
+                // `_scanResultWritten` 同步保留（别置 0），下一件开始时由 BeginScanChannel 一起复位。
+                int kept = _scanResultWritten;
                 _activeCh = ChNone;
                 _scanReqResetSeen = false;        // V2.14.41：通道释放，下一轮 BeginScanChannel 重新初始化
                 SetState("等待 PLC 请求", "Waiting for PLC request");
-                LogHelper.Info("PLC 已复位扫码请求，上位机复位扫码结果"
+                LogHelper.Info("PLC 已复位扫码请求，扫码结果保留 "
+                    + (kept == 0 ? "0（本件未出结果）" : kept + " 供 PLC 随时读取")
+                    + "（下一件开始时才复位 0）"
                     + (_scanResultWriteUtc == default(DateTime)
                         ? "（结果未写）"
                         : $"（{(int)(DateTime.UtcNow - _scanResultWriteUtc).TotalMilliseconds}ms 距写结果）"));

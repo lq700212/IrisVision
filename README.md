@@ -6,11 +6,11 @@
 它派两台基恩士相机切程序开拍，每张图一个 OK/NG 徽标落进大屏窗口矩阵，
 判定立刻写回 PLC 放行，图片按 SN 全量归档。**
 
-![version](https://img.shields.io/badge/version-V3.0.8-blue)
+![version](https://img.shields.io/badge/version-V3.0.9-blue)
 ![framework](https://img.shields.io/badge/-.NET%20Framework%204.7.2%20WinForms-5C2D91?logo=dotnet)
 ![language](https://img.shields.io/badge/language-C%23%207.3-239120?logo=csharp)
 ![platform](https://img.shields.io/badge/platform-Windows-0078D6?logo=windows)
-![tests](https://img.shields.io/badge/tests-1450%20regression%20%2B%20788%20UI-passing)
+![tests](https://img.shields.io/badge/tests-1467%20regression%20%2B%20788%20UI-passing)
 
 Windows 桌面程序，第三方 DLL 随仓库 `libs/` 与 `ThirdParty/kaleidoscope` 子模块拷贝——
 **离线可编译，不依赖 NuGet**（首次拉代码先执行 `git submodule update --init`）。
@@ -121,7 +121,7 @@ PLC 一发拍照请求，窗口逐格出图、右下角 OK/NG 徽标变色：
 & "D:\Program Files\Microsoft Visual Studio\18\Enterprise\MSBuild\Current\Bin\MSBuild.exe" `
   IrisVision/IrisVision.csproj /p:Configuration=Debug /p:Platform=AnyCPU /t:Build /nologo /v:m /m
 
-# ② 自动化验证（构建 → 1450 条回归用例 → 788 条 UI 探针 → 两轮进程冒烟，一条命令全绿）
+# ② 自动化验证（构建 → 1467 条回归用例 → 788 条 UI 探针 → 两轮进程冒烟，一条命令全绿）
 powershell -ExecutionPolicy Bypass -File ".opencode\skills\irisvision-test\scripts\run-all.ps1"
 
 # ②' 小改动只跑相关组（按模块别名 / 按方法名 / 查清单；几秒到几十秒出结果）
@@ -151,7 +151,7 @@ PLC 写 40001=1（扫码请求）
 按"型号 + 点位"查程序表 → 发 PW,nnn 切相机程序 → 发 T2 拍照 + 读 OK/NG
    ▼  判定一出结果立刻写回 PLC（40005/40006=1 OK / 2 NG / 3 点位禁用跳过），PLC 不等取图
 并行异步：相机 FTP 推图 → 上位机取最新 jpeg+iv4p → 归档 + 删源 → 窗口矩阵显示
-   ▼  等 PLC 复位请求 → 上位机复位结果 → 进入下一件
+   ▼  等 PLC 复位请求 → 扫码结果保留（下一件开始才复位）/ 相机结果立即复位 → 进入下一件
 ```
 
 三拍握手（PLC 主站 ↔ 上位机从站，一进一出对账，防残值误当新结果）：
@@ -165,8 +165,14 @@ PLC 写 40001=1（扫码请求）
      ◀── 40004 扫码 / 40005/40006 相机 ─────┤
      │    （1=OK  2=NG  3=点位禁用跳过）      │
      │ ③ 读到结果后复位请求 = 0              │
-     ├──────────────────────────────────→  │ 看到请求清零 → 复位结果 → 下一拍
+     ├──────────────────────────────────→  │ 扫码：保留结果（下一件才清，V3.0.9）
+     │                                      │ 相机：立即复位（防下一拍读到残留）
 ```
+
+> **V3.0.9 扫码结果保留（现场事故修复）**：PLC 的动作顺序是"先复位 40001、后读 40004"，
+> 旧实现一看到 40001=0 就在 100ms 内把 40004 清 0，PLC 永远读到 0（现场"卡在扫码没拿到结果"）。
+> 现在 40004 一直留着本件判定，**下一件 40001=1 受理时才复位**；相机结果仍立即清 0
+> （同件多次拍照，不清会被下一拍读到上一拍残留，V2.14.42 定案）。
 
 ## 现场设备对表
 
@@ -332,7 +338,7 @@ docs/                          文档中心（见下）
 ## 给接手的开发者
 
 - 文件一律 **UTF-8**；`Config/*.json`、`Logs/`、`bin/`、`obj/`、`MainSetting\LicenseState.ini` 不入库。
-- **改动后必须构建验证**，并跑 `run-all.ps1`（构建 → 1450 条回归 → 788 条 UI 探针 → 两轮冒烟）；
+- **改动后必须构建验证**，并跑 `run-all.ps1`（构建 → 1467 条回归 → 788 条 UI 探针 → 两轮冒烟）；
   小改动可用 `-Module <别名>` / `-Only <方法名>` 只跑相关组（`-List` 查名字），**交付前仍须全量**；
   任一失败先分清"产品 bug"还是"约定变更"，再改。
 - 通讯 / 握手 / 映射类改动必须同步 `docs/IrisVision.md` 对应章节与 `CHANGELOG.md`；

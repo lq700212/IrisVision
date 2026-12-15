@@ -211,6 +211,7 @@ internal static class TestRunner
         if (Want("TestLogAndDisplaySeq"))   TestLogAndDisplaySeq();     // ㉟ V3.0.5 日志 BOM/写完即释放 + 窗口补发序号守卫（真实写入 + 源码防回退）
         if (Want("TestTopBarThemeContracts")) TestTopBarThemeContracts(); // ㊱ V3.0.6 顶栏渐变/图标按钮垫底/页签自绘/源码防回退（离屏绘制，结尾还原浅色）
         if (Want("TestPieceTraceLog"))      TestPieceTraceLog();        // ㊲ V3.0.7 件轨迹日志 + V3.0.8 盲区 A/B/C（判据=应检集合全覆盖/汇总一次性/件号守卫/空闲心跳/读失败边沿/排空残留）
+        if (Want("TestScanResultHold"))     TestScanResultHold();       // ㊳ V3.0.9 扫码结果保留到下一件（释放不清 0 / 新件无条件清 0）
         if (Want("TestI18n"))               TestI18n();               // ⑧ 放最后（改全局语言状态）
     }
 
@@ -5857,6 +5858,133 @@ internal static class TestRunner
             && camSrc.Contains("串位迹象"));
         Check("盲区C：只在真读到残留时才打（staleTotal > 0 守门，正常生产零噪音）",
             camSrc.Contains("if (staleTotal > 0)"));
+    }
+
+    // ───────── ㊳ V3.0.9 扫码结果保留到下一件（现场"PLC 卡在扫码"根因）─────────
+    /// <summary>
+    /// 扫码结果 40004 的保留语义（V3.0.9，现场事故 2026-12-15）：
+    /// 现场 PLC 的动作顺序是"先复位 40001=0、后读 40004"，旧实现在 `StepScanChannel` 一看到
+    /// 40001=0 就在同一轮（≤PollMs ≈100ms）`WriteScanResult(0)` 抢清 → PLC 无论何时读都是 0，
+    /// 现场症状即"卡在扫码没拿到结果"（而上位机日志显示 40520ms 前就写了 1）。
+    /// PLC 侧已明确"不会清扫码结果寄存器"，所以 40004 上 1→0 只能是上位机自己写的。
+    /// 现约定：结果保留到下一件开始——`BeginScanChannel`（受理 40001=1）**无条件**复位 0，
+    /// `StepScanChannel` 释放分支不写任何寄存器。本组两头都钉：
+    ///   ① 行为（注入 DataStore 真实调私有方法，验"释放不清 / 新件必清"）；
+    ///   ② 源码锚点（防有人把清 0 加回释放分支，或把新件清 0 改成有条件的）。
+    /// 相机结果不受影响：判定即写 + 收到复位回执立即清 0（V2.14.42，同件多次拍照防丢 NG）。
+    /// </summary>
+    private static void TestScanResultHold()
+    {
+        Group("㊳ V3.0.9 扫码结果保留到下一件（释放分支不清 0 / BeginScanChannel 无条件清 0）");
+
+        var plcCfg = new PlcConfig();
+        NModbus.Data.PointSource<ushort> regs;
+        var plc = NewPlcWithStore(plcCfg, out regs);
+        var cams = CameraConfig.DefaultCameras();
+        var coord = new ProductionCoordinator(plc, null, cams, null, null, "U171-A", null, 21);
+        var captured = new List<string>();
+        ushort scanResult = 0;
+        try
+        {
+            const BindingFlags NF = BindingFlags.NonPublic | BindingFlags.Instance;
+            var t = typeof(ProductionCoordinator);
+            var fWritten = t.GetField("_scanResultWritten", NF);
+            var fWriteUtc = t.GetField("_scanResultWriteUtc", NF);
+            var fStep = t.GetField("_chStep", NF);
+            var fActive = t.GetField("_activeCh", NF);
+            var fReset = t.GetField("_scanReqResetSeen", NF);
+            var fSerial = t.GetField("_serialReceived", NF);
+            Check("扫码保留：反射字段齐备（结果值/写时刻/步骤/通道/复位边沿/SN标志）",
+                fWritten != null && fWriteUtc != null && fStep != null
+                && fActive != null && fReset != null && fSerial != null);
+            if (fWritten == null || fWriteUtc == null || fStep == null
+                || fActive == null || fReset == null || fSerial == null) return;
+
+            ushort resultAddr = (ushort)plcCfg.ScanResultAddress;
+            ushort requestAddr = (ushort)plcCfg.ScanRequestAddress;
+
+            Kaleidoscope.Utils.LogHelper.LogAction = (lv, msg) => captured.Add(msg);
+
+            // ══ ① 行为：通道释放（40001 已复位为 0）→ 40004 必须原样保留 ══════════
+            // 模拟现场"扫码 OK 写了 1、PLC 40 秒后才复位请求"的中间态。
+            plc.WriteRegister(resultAddr, 1);
+            fWritten.SetValue(coord, 1);
+            fWriteUtc.SetValue(coord, DateTime.UtcNow.AddMilliseconds(-40520));  // 与现场日志同量级
+            fStep.SetValue(coord, 1);              // 步骤1 = 等 PLC 复位请求
+            fActive.SetValue(coord, 0);            // ChScan
+            fReset.SetValue(coord, true);          // 已观察到 40001=0（边沿记忆）
+            fSerial.SetValue(coord, false);        // 无待消费的码/补录
+            plc.WriteRegister(requestAddr, 0);     // PLC 已复位扫码请求
+            captured.Clear();
+            InvokePrivateInstance(coord, "StepScanChannel");
+
+            plc.ReadRegister(resultAddr, out scanResult);
+            Eq("释放分支：40004 仍保留本件结果 1（V3.0.9 现场事故根因，绝不在这里清 0）", 1, (int)scanResult);
+            Eq("释放分支：_scanResultWritten 同步保留 1（供日志与补录判据）", 1, (int)fWritten.GetValue(coord));
+            Eq("释放分支：通道已释放（_activeCh = ChNone = -1）", -1, (int)fActive.GetValue(coord));
+            Check("释放分支：日志明确“扫码结果保留 1 …（下一件开始时才复位 0）”（现场可 grep）",
+                captured.Any(s => s.Contains("扫码结果保留 1") && s.Contains("下一件开始时才复位 0")));
+
+            // ══ ② 行为：新件开始（40001=1）→ 无条件复位 0 ═══════════════════════
+            // 场景 A：同一协调器，字段与寄存器都挂着 1（正常"一件一结"）。
+            captured.Clear();
+            InvokePrivateInstance(coord, "BeginScanChannel");
+            plc.ReadRegister(resultAddr, out scanResult);
+            Eq("新件开始(场景A)：BeginScanChannel 把 40004 复位 0", 0, (int)scanResult);
+            Eq("新件开始(场景A)：_scanResultWritten 归 0", 0, (int)fWritten.GetValue(coord));
+            Check("新件开始(场景A)：日志说明上一件结果已被复位（带曾写值）",
+                captured.Any(s => s.Contains("新件开始") && s.Contains("上一件扫码结果复位 0") && s.Contains("曾写 1")));
+
+            // 场景 B：协调器重建（切型号/热更）——字段已归 0，但从站里还挂着上一代协调器写的 1。
+            // 只有"无条件清"才能保证本件结果没出时寄存器就是 0（有条件的清会漏掉这一格）。
+            plc.WriteRegister(resultAddr, 1);
+            fWritten.SetValue(coord, 0);
+            captured.Clear();
+            InvokePrivateInstance(coord, "BeginScanChannel");
+            plc.ReadRegister(resultAddr, out scanResult);
+            Eq("新件开始(场景B 重建后字段归0)：40004 仍被无条件清 0", 0, (int)scanResult);
+
+            // ══ ③ 源码契约（防回退：现场依赖这些动作，改掉就等于撤回本次修复）═══
+            string repoRoot = Path.GetFullPath(Path.Combine(
+                AppDomain.CurrentDomain.BaseDirectory, @"..\..\.."));
+            string coordPath = Path.Combine(repoRoot, @"IrisVision\Services\ProductionCoordinator.cs");
+            string coordSrc = File.Exists(coordPath) ? File.ReadAllText(coordPath, Encoding.UTF8) : "";
+            Check("扫码保留：源文件可读（防本组在错误工作目录下静默通过）", coordSrc.Length > 0);
+
+            int beginAt = coordSrc.IndexOf("private void BeginScanChannel()", StringComparison.Ordinal);
+            int stepAt = coordSrc.IndexOf("private void StepScanChannel()", StringComparison.Ordinal);
+            int camAt = coordSrc.IndexOf("// ════════════════ 相机通道", StringComparison.Ordinal);
+            string beginBody = beginAt >= 0 && stepAt > beginAt
+                ? coordSrc.Substring(beginAt, stepAt - beginAt) : "";
+            string stepBody = stepAt >= 0 && camAt > stepAt
+                ? coordSrc.Substring(stepAt, camAt - stepAt) : "";
+            Check("扫码保留：两个方法体都能切出来（防源码结构改名导致下面断言假绿）",
+                beginBody.Length > 0 && stepBody.Length > 0);
+            Check("源码：BeginScanChannel 无条件写 40004=0（不得包在任何 if 里）",
+                beginBody.Contains("_plc.WriteScanResult(0);"));
+            Check("源码：BeginScanChannel 同步清本件状态（_scanResultWritten=0 + 写时刻重置）",
+                beginBody.Contains("_scanResultWritten = 0;")
+                && beginBody.Contains("_scanResultWriteUtc = default(DateTime);"));
+            Check("源码：StepScanChannel 方法体绝不执行 WriteScanResult(0)（注释讲解历史实现允许出现）",
+                !stepBody.Contains("_plc.WriteScanResult(0);"));
+            Check("源码：StepScanChannel 释放分支不把 _scanResultWritten 置 0（保留供观察/补录）",
+                !stepBody.Contains("_scanResultWritten = 0"));
+            Check("源码：释放日志保留“扫码结果保留 …（下一件开始时才复位 0）”文案",
+                stepBody.Contains("扫码结果保留") && stepBody.Contains("下一件开始时才复位 0"));
+
+            int fieldAt = coordSrc.IndexOf("private volatile int _scanResultWritten;", StringComparison.Ordinal);
+            int fieldDocAt = fieldAt > 400 ? coordSrc.LastIndexOf("// 本件扫码结果已写入 PLC 40004", fieldAt, StringComparison.Ordinal) : -1;
+            string fieldDoc = fieldAt > 0 && fieldDocAt >= 0
+                ? coordSrc.Substring(fieldDocAt, fieldAt - fieldDocAt) : "";
+            Check("源码：_scanResultWritten 字段注释写明 V3.0.9“保留到下一件”语义（防后人按旧语义改回）",
+                fieldDoc.Contains("V3.0.9") && fieldDoc.Contains("下一件"));
+        }
+        finally
+        {
+            Kaleidoscope.Utils.LogHelper.LogAction = null;   // 必须复位：后续用例还要落盘
+            try { coord.Dispose(); } catch { }
+            try { plc.Dispose(); } catch { }
+        }
     }
 
     /// <summary>递归找控件树里第一个 DataGridView（㉝ 组辅助；⑩ 组已有 new DataGridView 的先例）。</summary>

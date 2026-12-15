@@ -82,7 +82,7 @@ $Modules = [ordered]@{
     }
     'plc' = @{
         Desc   = 'PLC 协议：ASCII 打包 / 从站往返 / 协调器 / S7 中转'
-        Runner = @('TestAsciiPacking', 'TestPlcSlaveRoundTrip', 'TestCoordPure', 'TestCoordDeliver', 'TestS7Relay', 'TestPieceTraceLog')
+        Runner = @('TestAsciiPacking', 'TestPlcSlaveRoundTrip', 'TestCoordPure', 'TestCoordDeliver', 'TestS7Relay', 'TestPieceTraceLog', 'TestScanResultHold')
         Ui     = @()
     }
     'scan' = @{

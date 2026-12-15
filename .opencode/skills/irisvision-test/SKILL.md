@@ -40,7 +40,7 @@ powershell -File ".opencode\skills\irisvision-test\scripts\smoke.ps1"
 
 ### 按需分模块跑（V3.0.2，小改动不必全量）
 
-全量一轮要几分钟（1450 条用例 + 788 条探针 + 两轮真实 exe 冒烟）。改一个按钮、一个纯函数时，
+全量一轮要几分钟（1467 条用例 + 788 条探针 + 两轮真实 exe 冒烟）。改一个按钮、一个纯函数时，
 只跑相关组通常 **5~20 秒**出结果：
 
 ```powershell
@@ -100,7 +100,7 @@ powershell -ExecutionPolicy Bypass -File "...\run-all.ps1" -Layers build,tests
 | 层 | 脚本 | 验什么 | 依赖 |
 | --- | --- | --- | --- |
 | 构建 | build.ps1 + check-branding.ps1 | MSBuild Debug 编译零 error，产出 bin/Debug/IrisVision.exe；check-branding 品牌检查（V2.16.5：app.ico 七层齐全 + csproj ApplicationIcon 接线 + exe 产品名 IrisVision/中文说明 + 内嵌图标可提取） | MSBuild |
-| 用例集 | tests.ps1 + TestRunner.cs | 纯逻辑回归（**1450 条**）：SN/型号 ASCII 打包、PLC 从站读写往返、配置默认值与新旧 json 兼容、扫码错误文本过滤、窗口布局统一模型、点位→程序号映射、密码哈希与 DPAPI、**S7-300 中转（偏移/按位写/条码 String/新件清零）**、**本地报表与 XLSX 导出**、**软件授权 ECDsa**、**用户系统**、I18n、**屏幕适配 UiLayout**、**KxIconButton 角色文字与动效内核**、**登录框下拉箭头几何 `InputDropdownArrow.ComputeBounds`**、**弹窗窗口策略 `KxDialogWindowPolicy`（任务栏/owner/覆盖矩形/离场哨兵，两栈共享）**、**混淆安全（V2.18.71：点位表窗体真实构造 + 下拉 DataTable 契约 + 源码白名单防回退）**、**齿轮几何单源与 `KxSettingsButton` 预设契约（V3.0.3：描边齿轮九项常量 / path=2 子路径 / 字体字形 E713·`Segoe MDL2 Assets`·16px / 32px 壳 / 悬停 45°）**、**顶栏渐变与深色可读性契约（V3.0.6：`ResolveForeColor` 五档换算与幂等 / `PaintGradientSlice` 方向性 / **自动垫底三级优先级**〔`KxTitleBar` 实现 `IKxBackdropProvider`、`KxBackdrop.FindProvider` 跨 `HostArea` 找到标题栏、`HostArea` 恒透明、不设 `PadPainter` 的离屏 `OnPaint` 圆外像素 = 该位置渐变〕 / `PadPainter` 显式路径仍可覆盖 / `StyleTabControls` 幂等 / 源码防回退：宿主不再出现 `PadPainter =` 接线与透明守卫）**、**件轨迹日志（V3.0.7 打底 + V3.0.8 补盲区，共 35 条：`DescribeCode` 四档 / 真实调 `LogPieceProgress` 验"1/2 不报完成 → 跳过(3) 已收拍数=应检数仍缺点位时告警且不报完成（数个数必误判）→ 凑满才报完成 → 汇总只打一次" / 源码锚点：判据 `expectedNow > 0 && doneNow > 0` + `ContainsKey`、件号快照守卫、空闲心跳 60s + 两处复位、汇总方法体内无任何 PLC 写调用 / V3.0.8 盲区 A 行为 6 条〔反射调 `NotePlcReadHealth` 边沿仅一次 / 60s 补一条 / 恢复一条 / 健康静默〕+ 源码契约 8 条〔读失败带通道 / 心跳带拍数频率 / 排空残留留痕 / `staleTotal > 0` 守门〕）** 等 | 无设备（离线可跑；反射调用 private 成员，走真实代码路径；文件链路用临时目录 harness 自删） |
+| 用例集 | tests.ps1 + TestRunner.cs | 纯逻辑回归（**1467 条**）：SN/型号 ASCII 打包、PLC 从站读写往返、配置默认值与新旧 json 兼容、扫码错误文本过滤、窗口布局统一模型、点位→程序号映射、密码哈希与 DPAPI、**S7-300 中转（偏移/按位写/条码 String/新件清零）**、**本地报表与 XLSX 导出**、**软件授权 ECDsa**、**用户系统**、I18n、**屏幕适配 UiLayout**、**KxIconButton 角色文字与动效内核**、**登录框下拉箭头几何 `InputDropdownArrow.ComputeBounds`**、**弹窗窗口策略 `KxDialogWindowPolicy`（任务栏/owner/覆盖矩形/离场哨兵，两栈共享）**、**混淆安全（V2.18.71：点位表窗体真实构造 + 下拉 DataTable 契约 + 源码白名单防回退）**、**齿轮几何单源与 `KxSettingsButton` 预设契约（V3.0.3：描边齿轮九项常量 / path=2 子路径 / 字体字形 E713·`Segoe MDL2 Assets`·16px / 32px 壳 / 悬停 45°）**、**顶栏渐变与深色可读性契约（V3.0.6：`ResolveForeColor` 五档换算与幂等 / `PaintGradientSlice` 方向性 / **自动垫底三级优先级**〔`KxTitleBar` 实现 `IKxBackdropProvider`、`KxBackdrop.FindProvider` 跨 `HostArea` 找到标题栏、`HostArea` 恒透明、不设 `PadPainter` 的离屏 `OnPaint` 圆外像素 = 该位置渐变〕 / `PadPainter` 显式路径仍可覆盖 / `StyleTabControls` 幂等 / 源码防回退：宿主不再出现 `PadPainter =` 接线与透明守卫）**、**件轨迹日志（V3.0.7 打底 + V3.0.8 补盲区，共 35 条：`DescribeCode` 四档 / 真实调 `LogPieceProgress` 验"1/2 不报完成 → 跳过(3) 已收拍数=应检数仍缺点位时告警且不报完成（数个数必误判）→ 凑满才报完成 → 汇总只打一次" / 源码锚点：判据 `expectedNow > 0 && doneNow > 0` + `ContainsKey`、件号快照守卫、空闲心跳 60s + 两处复位、汇总方法体内无任何 PLC 写调用 / V3.0.8 盲区 A 行为 6 条〔反射调 `NotePlcReadHealth` 边沿仅一次 / 60s 补一条 / 恢复一条 / 健康静默〕+ 源码契约 8 条〔读失败带通道 / 心跳带拍数频率 / 排空残留留痕 / `staleTotal > 0` 守门〕）** 等 | 无设备（离线可跑；反射调用 private 成员，走真实代码路径；文件链路用临时目录 harness 自删） |
 | UI 交互 | uitests.ps1 + UiProbe.cs | 真实窗体行为（**788 条**）：点位矩阵/光环转盘/毛玻璃遮罩（含 V2.18.69 应用区域收窄 `CoverOwner`/`CoverBounds`/`ResolveCoverBounds`、V2.18.70 弹窗不进任务栏与 owner 挂载源码防回退）/圆角控件族/自绘标题栏与图标按钮/屏幕适配 9 弹窗×4 档/报表窗布局/数字框不套壳/表格 Fill 列宽/圆角路径包围盒/登录框历史账号箭头与菜单锚点/库预设 `KxSettingsButton` 与宿主源码防回退（V3.0.2） 等 | 无设备（窗体放屏幕外，不打断用户） |
 | 冒烟 | smoke.ps1 | 启动真实 exe → 进程存活 ≥8s → 当日日志含"PLC 从站建站/上电初始化"关键字 → **主窗体自绘标题栏 4 组检查（无 WS_CAPTION/铺满工作区/最大化↔窗口化双向）** → 强制关闭再启动一轮防"二次启动崩" | 无设备（相机/扫码枪连不上只出 WARN，不影响判定） |
 
@@ -134,12 +134,18 @@ opens 都不 open 时 e2e 35 条全 PASS，现场一点按钮就崩——"协议
 
 | mock 件 | 模拟什么 | 断言 |
 | --- | --- | --- |
-| 手写 Modbus TCP 主站（MBAP + FC3/FC6） | 汇川 PLC 主站 | 40001→40004、40002→40005、40003→40006 三通道握手往返与复位 |
+| 手写 Modbus TCP 主站（MBAP + FC3/FC6） | 汇川 PLC 主站 | 40001→40004、40002→40005、40003→40006 三通道握手往返与复位（**扫码结果保留到下一件**，V3.0.9） |
 | Mock 扫码枪 TCP 服务端 | 基恩士 SR 无协议 | 连上收 LON、每次触发推码；第 2 次起的**每次** LON 都推（真实枪每次触发都重读） |
 | 两台 Mock 基恩士相机 | IV4 无协议 | `PW`/`T2`/`OF`/`PR`/`T1` 应答；T2 时把真实 JPEG + iv4p 落 FTP |
 | 真实 SQLite + 归档目录 | 本地报表 / 存图 | 件级 1 条（SN/型号/总结果/OK/NG/点位数）+ 点位明细 2 条（图片路径真实存在）+ FTP 源已删 |
 
-默认 35 条断言、`-S7` 38 条；任一条失败非零退出。整轮约 50 秒（前面另有约 0.5 秒的探针）。
+默认 40 条断言、`-S7` 43 条；任一条失败非零退出。整轮约 25 秒（前面另有约 0.5 秒的探针）。
+
+**V3.0.9 口径（改 e2e 扫码断言前必读）**：扫码结果 40004 **不再一复位请求就清 0**，而是保留到
+下一件 `40001=1` 受理时才复位。所以：① 第一件复位 `40001=0` 后要断言 **40004 仍为 1**（给旧实现
+留 1.5s 抢清窗口）；② **第二件的受理判据不能用 `40004==1`**——它还挂着上一件的 1，`wait_until`
+会立即满足、脚本随即撤掉请求 → 第二件永不落地、件级报表 0 条（实测踩过）；要用
+`scanner.sn_count`（扫码枪被重新触发推码）作受理信号，并保持请求到读到结果（真实 PLC 行为）。
 
 **安全设计**：只写被测产物目录下的 `Config/Logs/MainSetting`，测试前把这三个目录**备份到工作目录、
 测试后恢复**（现场机器上跑也不会丢授权状态/报表库）；配置模板（`bin\Debug\Config\appconfig.json`）
