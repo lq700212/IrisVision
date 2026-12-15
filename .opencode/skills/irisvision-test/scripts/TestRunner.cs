@@ -209,6 +209,7 @@ internal static class TestRunner
         if (Want("TestObfuscationSafety"))  TestObfuscationSafety();    // ㉝ V2.18.71 混淆安全（下拉绑定不得依赖类型成员反射）
         if (Want("TestDateTimePickerReuse")) TestDateTimePickerReuse(); // ㉞ V3.0.1 日期时间选择复用库控件（纯逻辑 + 源码防回退）
         if (Want("TestLogAndDisplaySeq"))   TestLogAndDisplaySeq();     // ㉟ V3.0.5 日志 BOM/写完即释放 + 窗口补发序号守卫（真实写入 + 源码防回退）
+        if (Want("TestTopBarThemeContracts")) TestTopBarThemeContracts(); // ㊱ V3.0.6 顶栏渐变/图标按钮垫底/页签自绘/源码防回退（离屏绘制，结尾还原浅色）
         if (Want("TestI18n"))               TestI18n();               // ⑧ 放最后（改全局语言状态）
     }
 
@@ -1903,6 +1904,108 @@ internal static class TestRunner
         Eq("表格底跟随主题", AppTheme.Surface.ToArgb(), grid.BackgroundColor.ToArgb());
         Eq("表格单元格底跟随主题", AppTheme.InputBackground.ToArgb(), grid.DefaultCellStyle.BackColor.ToArgb());
         grid.Dispose();
+
+        // ── V3.0.6 深色可读性：ResolveForeColor 统一换算 ───────────────────
+        // 【为什么单测】深色下写死的 Gray(128)/Red/OK 绿/NG 红在 37~51 深底上对比度只有
+        // 3.1~3.9（WCAG 正文要求 4.5），现场"状态字看不清"。修法不是逐个窗体改颜色，而是
+        // 一个换算入口：只改 ForeColor、实心色块 BackColor 绝不参与，浅色原样返回。
+        // 这组断言锁三件事：浅色零变化 / 深色五档精确值 / 反复调用幂等且能还原。
+        AppTheme.Theme = "Light";
+        var okGreen = Color.FromArgb(46, 158, 107);
+        var ngRed = Color.FromArgb(229, 72, 77);
+        var plcYellow = Color.FromArgb(240, 173, 78);
+        Eq("浅色 ResolveForeColor(Gray) 原样",
+            Color.Gray.ToArgb(), AppTheme.ResolveForeColor(Color.Gray).ToArgb());
+        Eq("浅色 ResolveForeColor(Red) 原样",
+            Color.Red.ToArgb(), AppTheme.ResolveForeColor(Color.Red).ToArgb());
+        Eq("浅色 ResolveForeColor(OK绿) 原样",
+            okGreen.ToArgb(), AppTheme.ResolveForeColor(okGreen).ToArgb());
+        Eq("浅色非语义色→主题文字色",
+            AppTheme.TextPrimary.ToArgb(),
+            AppTheme.ResolveForeColor(Color.FromArgb(52, 73, 94)).ToArgb());
+
+        AppTheme.Theme = "Dark";
+        Eq("深色 Gray→170（未连接/占位灰抬亮）",
+            Color.FromArgb(170, 170, 170).ToArgb(), AppTheme.ResolveForeColor(Color.Gray).ToArgb());
+        Eq("深色 Red→255,120,120",
+            Color.FromArgb(255, 120, 120).ToArgb(), AppTheme.ResolveForeColor(Color.Red).ToArgb());
+        Eq("深色 Green→110,210,130",
+            Color.FromArgb(110, 210, 130).ToArgb(), AppTheme.ResolveForeColor(Color.Green).ToArgb());
+        Eq("深色 OK绿→95,205,150",
+            Color.FromArgb(95, 205, 150).ToArgb(), AppTheme.ResolveForeColor(okGreen).ToArgb());
+        Eq("深色 NG红→255,125,130",
+            Color.FromArgb(255, 125, 130).ToArgb(), AppTheme.ResolveForeColor(ngRed).ToArgb());
+        Eq("深色白字保留（品牌蓝底/横幅）",
+            Color.White.ToArgb(), AppTheme.ResolveForeColor(Color.White).ToArgb());
+        Eq("深色品牌蓝保留（PL 状态字语义色）",
+            AppTheme.PrimaryBlue.ToArgb(), AppTheme.ResolveForeColor(AppTheme.PrimaryBlue).ToArgb());
+        Eq("深色 PLC 黄保留（本来够亮）",
+            plcYellow.ToArgb(), AppTheme.ResolveForeColor(plcYellow).ToArgb());
+        Eq("深色非语义色→主题文字色(220)",
+            AppTheme.TextPrimary.ToArgb(),
+            AppTheme.ResolveForeColor(Color.FromArgb(52, 73, 94)).ToArgb());
+
+        // 幂等：深色档值必须"先认"——ApplyTheme 会随换肤反复跑，
+        // 第二次若把 170 当普通文字刷成 220，语义灰就丢了。
+        Color once = AppTheme.ResolveForeColor(Color.Gray);
+        Color twice = AppTheme.ResolveForeColor(once);
+        Eq("深色档值二次调用幂等（Gray 仍 170）", once.ToArgb(), twice.ToArgb());
+        // 切回浅色要把 170 认回 Gray（否则浅色下变成一团浅灰、对比度不够）
+        AppTheme.Theme = "Light";
+        Eq("浅色下 170 还原为 Gray",
+            Color.Gray.ToArgb(), AppTheme.ResolveForeColor(once).ToArgb());
+
+        // ── V3.0.6 原生主题（SetWindowTheme）白名单与去重 ──────────────────
+        // 【红线】NumericUpDown 永远不许进白名单：实测对它 SetWindowTheme("","") 会抛
+        // InvalidOperationException「视觉样式句柄创建操作失败」，整个窗体崩掉。
+        var pendingField = typeof(AppTheme).GetField(
+            "NativeThemePending", BindingFlags.NonPublic | BindingFlags.Static);
+        Check("原生主题去重表 NativeThemePending 存在（不抢用 Tag）", pendingField != null);
+        object pending = pendingField == null ? null : pendingField.GetValue(null);
+        var tryGet = pending == null ? null : pending.GetType().GetMethod(
+            "TryGetValue", new[] { typeof(Control), typeof(object).MakeByRefType() });
+        Check("去重表可反射查询（ConditionalWeakTable.TryGetValue）", tryGet != null);
+        Func<Control, bool> isPending = c =>
+        {
+            if (tryGet == null) return false;
+            var argv = new object[] { c, null };
+            return (bool)tryGet.Invoke(pending, argv);
+        };
+
+        using (var plain = new Button())
+        {
+            AppTheme.ApplyNativeTheme(plain);
+            Check("普通按钮不进白名单（不登记、不乱设视觉样式）", !isPending(plain));
+        }
+        using (var nud = new NumericUpDown())
+        {
+            AppTheme.ApplyNativeTheme(nud);
+            Check("数字框绝不登记（SetWindowTheme 会崩窗，V3.0.6 红线）", !isPending(nud));
+        }
+        using (var lb = new ListBox())
+        {
+            AppTheme.ApplyNativeTheme(lb);
+            Check("列表未建句柄→登记一次性补设", isPending(lb));
+        }
+        using (var lbHandled = new ListBox())
+        {
+            IntPtr listHandle = lbHandled.Handle;   // 强制建句柄，走"立即设置"分支
+            Check("列表句柄已创建", listHandle != IntPtr.Zero);
+            bool threw = false;
+            try
+            {
+                AppTheme.ApplyNativeTheme(lbHandled);   // 第一次
+                AppTheme.ApplyNativeTheme(lbHandled);   // 换肤会重复调，必须幂等不抛
+            }
+            catch { threw = true; }
+            Check("已建句柄的列表连调两次不抛（幂等）", !threw);
+            Check("已建句柄不再登记延后表", !isPending(lbHandled));
+        }
+        using (var lbViaApply = new ListBox())
+        {
+            AppTheme.ApplyOne(lbViaApply);
+            Check("ApplyOne 已接入原生主题（列表被登记）", isPending(lbViaApply));
+        }
 
         AppTheme.Theme = "Light";   // 还原默认（防污染冒烟/后续用例）
     }
@@ -5245,6 +5348,295 @@ internal static class TestRunner
             mainSrc.Contains("data.SeqNo < shownSeq"));
         Check("主窗体：OnDisplayImageAvailable 有旧拍晚到守卫（seqNo < shownSeq）",
             mainSrc.Contains("seqNo < shownSeq"));
+    }
+
+    // ───────────── ㊱ V3.0.6 顶栏渐变与深色可读性契约 ─────────────
+    /// <summary>
+    /// 顶栏渐变 / 页签自绘 / 图标按钮垫底的契约（V3.0.6，库 V1.14.5）。
+    /// <para>【为什么单列一组】这一轮改的全是"看一眼才知道对不对"的观感问题，
+    /// 但背后有四个可以被机械判定的契约，任何一个回退都会重现现场症状：</para>
+    /// <para>① <b>顶栏必须有渐变</b>——两端色差太小就是纯色（用户明确否掉）；色差太大或
+    /// 业务条与背景色差太大，又会在底边形成新的硬分割线。<br/>
+    /// ② <b>渐变绘制必须单源</b>——<c>KxTitleBar.PaintGradientSlice</c> 是标题栏与
+    /// 图标按钮垫底共用的同一段渐变；各写一套一定会漂移（按钮背后出现色差方板）。<br/>
+    /// ③ <b>垫底三级优先级</b>——① 宿主 <c>PadPainter</c> → ② 父链最近
+    /// <c>IKxBackdropProvider</c>（<c>KxTitleBar</c> 自带，宿主零配置）→ ③ 纯色兜底。
+    /// 坐标系必须先把画布平移到容器坐标；写反就画到裁剪区外，双缓冲未初始化区实测是
+    /// <b>严格纯黑</b>（V1.14.5 踩过）。<br/>
+    /// ④ <b>页签自绘</b>——<c>TabControl</c> 系统绘制在深色下必错，方案是 OwnerDrawFixed +
+    /// 只填页签外空白带；高度公式与 Padding 必须幂等（换肤会反复调）。</para>
+    /// <para>全部离屏/纯内存，不弹窗、不连设备；宿主源码只读不写。</para>
+    /// </summary>
+    private static void TestTopBarThemeContracts()
+    {
+        Group("㊱ V3.0.6 顶栏渐变与深色可读性契约（PaintGradientSlice/自动垫底/页签自绘/源码防回退）");
+
+        // ── ① 配色口径：渐变要看得见，接缝要看不见 ─────────────────────
+        // 同一套断言跑两遍主题：浅色历史外观、深色新档都不能退化。
+        // 【判据来源】V3.0.6 实拍：浅色 255,255,255 → 236,242,249（R 差 19）、
+        // 深色 56,56,60 → 38,38,40（R 差 18）；而末色与 Background 的深色只差 1 级，
+        // 正是"顶栏到底没有硬分割线"的物理原因。色差改小/改大都要在这里先想清楚。
+        foreach (string theme in new[] { "Light", "Dark" })
+        {
+            AppTheme.Theme = theme;
+            int gradDelta = Math.Abs(AppTheme.TitleBarGradientTop.R - AppTheme.TitleBar.R);
+            Check(theme + "：顶栏渐变两端色差 ≥12 级（太小＝看着像纯色，用户已明确否掉）",
+                gradDelta >= 12);
+            int seam = Math.Max(
+                Math.Abs(AppTheme.TitleBar.R - AppTheme.Background.R),
+                Math.Max(
+                    Math.Abs(AppTheme.TitleBar.G - AppTheme.Background.G),
+                    Math.Abs(AppTheme.TitleBar.B - AppTheme.Background.B)));
+            Check(theme + "：业务条与显示区背景色差 ≤6（再大就是一条硬分割线）",
+                seam <= 6);
+        }
+        AppTheme.Theme = "Light";   // 后续用例按浅色基线跑，结尾统一还原
+
+        // ── ② KxTitleBar.PaintGradientSlice：同一段渐变开放给子控件垫底 ──
+        // 断言"上红下蓝"的方向性而不是具体像素值：GDI+ 插值细节会随版本微变，
+        // 方向 + 过渡才是契约（也是"按钮背后色板消失"的根因防线）。
+        using (var bar = new KxTitleBar())
+        {
+            bar.Size = new Size(120, 60);
+            bar.GradientFrom = Color.FromArgb(255, 0, 0);
+            bar.GradientTo = Color.FromArgb(0, 0, 255);
+            bar.GradientAngle = 90f;   // 90° = 从上到下
+            using (var bmp = new Bitmap(120, 60))
+            using (var g = Graphics.FromImage(bmp))
+            {
+                g.Clear(Color.White);
+                bar.PaintGradientSlice(g, new Rectangle(0, 0, 120, 60));
+                Color top = bmp.GetPixel(60, 2);
+                Color mid = bmp.GetPixel(60, 30);
+                Color bottom = bmp.GetPixel(60, 57);
+                Check("渐变切片：顶部偏红（R > B）", top.R > top.B);
+                Check("渐变切片：底部偏蓝（B > R）", bottom.B > bottom.R);
+                Check("渐变切片：中部是过渡色（不是纯色块）",
+                    mid.R > 0 && mid.B > 0 && mid.R < 255 && mid.B < 255);
+                Check("渐变切片：上→中 R 递减", top.R >= mid.R);
+                Check("渐变切片：中→下 B 递增", mid.B <= bottom.B);
+            }
+
+            // null 画布必须安全返回（宿主绘制器异常不能拖垮按钮/宿主绘制）
+            bool sliceSafe = true;
+            try { bar.PaintGradientSlice(null, new Rectangle(0, 0, 10, 10)); }
+            catch { sliceSafe = false; }
+            Check("渐变切片：null 画布安全返回", sliceSafe);
+        }
+        // 控件尺寸为 0 时不落笔（构造期/布局未完成时 OnPaint 仍可能被调）
+        using (var tiny = new KxTitleBar())
+        {
+            tiny.Size = Size.Empty;
+            using (var bmp = new Bitmap(10, 10))
+            using (var g = Graphics.FromImage(bmp))
+            {
+                g.Clear(Color.White);
+                tiny.PaintGradientSlice(g, new Rectangle(0, 0, 10, 10));
+                Check("渐变切片：控件零尺寸时保持底色（不画半截）",
+                    bmp.GetPixel(5, 5).ToArgb() == Color.White.ToArgb());
+            }
+        }
+
+        // ── ③ KxIconButton.PadPainter：离屏跑真实 OnPaint，验证垫底落笔 ──
+        // 【为什么必须离屏调 OnPaint】KxIconButton 开了 OptimizedDoubleBuffer 且
+        // OnPaintBackground 是空实现：垫底没画 = DIB 未初始化 = 严格纯黑。
+        // 这是 V1.14.5 坐标系写反时的真实症状（"按钮区纯黑但图标正常"）。
+        var onPaint = typeof(KxIconButton).GetMethod(
+            "OnPaint", BindingFlags.NonPublic | BindingFlags.Instance);
+        Check("KxIconButton.OnPaint 可反射调用（离屏验证垫底）", onPaint != null);
+        if (onPaint != null)
+        {
+            using (var btn = new KxIconButton())
+            {
+                btn.Size = new Size(32, 32);
+                int padCalls = 0;
+                Rectangle padRect = Rectangle.Empty;
+                btn.PadPainter = (pg, rect) =>
+                {
+                    padCalls++;
+                    padRect = rect;
+                    using (var b = new SolidBrush(Color.FromArgb(1, 2, 3)))
+                        pg.FillRectangle(b, rect);
+                };
+                using (var bmp = new Bitmap(32, 32))
+                using (var g = Graphics.FromImage(bmp))
+                {
+                    g.Clear(Color.White);
+                    onPaint.Invoke(btn, new object[] {
+                        new PaintEventArgs(g, new Rectangle(0, 0, 32, 32)) });
+                    Eq("PadPainter 被调用一次", 1, padCalls);
+                    Eq("PadPainter 收到控件完整 ClientRectangle",
+                        new Rectangle(0, 0, 32, 32), padRect);
+                    // 圆壳圆心 (16,16)、半径 15：左上角 (1,1) 距圆心 21.2 在圆外，
+                    // 必须还是垫底色。若是纯黑(0,0,0) 说明 PadPainter 没落笔
+                    // （坐标系写反/被裁剪），正是 V1.14.5 的现场症状。
+                    Eq("PadPainter 的绘制真落到画布（左上角=垫底色，非纯黑）",
+                        Color.FromArgb(1, 2, 3).ToArgb(), bmp.GetPixel(1, 1).ToArgb());
+                }
+
+                // 绘制器抛异常必须被吞掉：垫底画坏不能拖垮圆壳/图标
+                btn.PadPainter = (pg, rect) => { throw new InvalidOperationException("pad-boom"); };
+                bool padThrew = false;
+                using (var bmp = new Bitmap(32, 32))
+                using (var g = Graphics.FromImage(bmp))
+                {
+                    try
+                    {
+                        onPaint.Invoke(btn, new object[] {
+                            new PaintEventArgs(g, new Rectangle(0, 0, 32, 32)) });
+                    }
+                    catch { padThrew = true; }
+                }
+                Check("PadPainter 抛异常被吞掉（不影响按钮其余绘制）", !padThrew);
+            }
+
+            // ── ③-b 自动垫底（V1.14.5 定稿口径：能力在库内，宿主零配置）──
+            // 【为什么这条比 ③-a 更重要】定稿不是"每个宿主给每个按钮接 PadPainter"，
+            // 而是：容器声明实现 IKxBackdropProvider，自绘控件沿父链自动找到它、
+            // 用容器**自己那份**绘制算法重画背景（渐变单源 → 改主题不会漂移）。
+            // 其它项目用 KxTitleBar + KxIconButton 时不写任何代码就正确。
+            // 【判据】离屏跑真实 OnPaint（不改 PadPainter），按钮圆外像素必须等于
+            // 标题栏渐变在"按钮所在位置"的颜色——若走了纯色兜底会是纯色块，
+            // 坐标系写反会是严格纯黑（0,0,0）。
+            Check("KxTitleBar 实现 IKxBackdropProvider（渐变容器声明自己能垫底）",
+                typeof(IKxBackdropProvider).IsAssignableFrom(typeof(KxTitleBar)));
+            using (var bar = new KxTitleBar())
+            using (var btn = new KxIconButton())
+            {
+                bar.Size = new Size(160, 44);
+                bar.GradientFrom = Color.FromArgb(255, 0, 0);
+                bar.GradientTo = Color.FromArgb(0, 0, 255);
+                bar.GradientAngle = 90f;
+                btn.Size = new Size(32, 32);
+                // 显式摆位：不走 LayoutHostArea 的 DPI 计算，测试要可复现。
+                bar.HostArea.Location = new Point(60, 6);
+                bar.HostArea.Controls.Add(btn);
+
+                Check("KxBackdrop.FindProvider 沿父链找到标题栏（跨过 HostArea 这层）",
+                    ReferenceEquals(bar, KxBackdrop.FindProvider(btn)));
+                Eq("HostArea 恒为透明（靠父自绘渐变透出，不用同色模拟）",
+                    0, bar.HostArea.BackColor.A);
+
+                // 按钮在"标题栏坐标系"里的位置：纯 Left/Top 累加（无滚动时等价于屏幕换算）。
+                Point inBar = Point.Empty;
+                for (Control c = btn; c != null && c != bar; c = c.Parent)
+                    inBar.Offset(c.Left, c.Top);
+
+                using (var whole = new Bitmap(160, 44))
+                using (var gw = Graphics.FromImage(whole))
+                using (var shot = new Bitmap(160, 44))
+                using (var gs = Graphics.FromImage(shot))
+                {
+                    // 参考：同一段渐变画满整个标题栏
+                    gw.Clear(Color.White);
+                    bar.PaintGradientSlice(gw, new Rectangle(0, 0, 160, 44));
+                    // 实测：按钮自己跑 OnPaint（不设 PadPainter，走自动发现）
+                    gs.Clear(Color.White);
+                    onPaint.Invoke(btn, new object[] {
+                        new PaintEventArgs(gs, new Rectangle(0, 0, 32, 32)) });
+
+                    // (1,1) 距圆心 21.2 > 半径 15，是圆外 → 只有垫底。
+                    Color expect = whole.GetPixel(inBar.X + 1, inBar.Y + 1);
+                    Color actual = shot.GetPixel(1, 1);
+                    Check("自动垫底：按钮圆外像素 = 该位置的标题栏渐变（逐像素连续，无色板/黑块）",
+                        Math.Abs(expect.R - actual.R) <= 3
+                        && Math.Abs(expect.G - actual.G) <= 3
+                        && Math.Abs(expect.B - actual.B) <= 3);
+                    // 反向锚点：如果垫的是"父链第一个不透明纯色"，这里会是单色（R≈B 或纯白），
+                    // 渐变在该位置必然是红远大于蓝。
+                    Check("自动垫底：落笔颜色确实带方向性（红 > 蓝，排除纯色兜底）",
+                        actual.R > actual.B + 20);
+                }
+            }
+        }
+
+        // ── ④ UiRound.StyleTabControls：深色页签方案 + 幂等 ─────────────
+        using (var host = new Panel())
+        using (var tab = new TabControl())
+        {
+            tab.TabPages.Add(new TabPage("A"));
+            tab.TabPages.Add(new TabPage("B"));
+            host.Controls.Add(tab);
+
+            UiRound.StyleTabControls(host);
+            Eq("页签自绘模式 = OwnerDrawFixed", TabDrawMode.OwnerDrawFixed, tab.DrawMode);
+            Eq("页签左内边距 = 12（文字不贴边）", 12, tab.Padding.X);
+            Eq("页签宽度交给系统按文字算（ItemSize.Width=0）", 0, tab.ItemSize.Width);
+            int expectHeight = Math.Max(26, tab.Font.Height + 12);
+            Eq("页签高度 = 字高 + 12（下限 26）", expectHeight, tab.ItemSize.Height);
+
+            // 换肤链路会反复调：第二次必须幂等（DrawItem 不能叠加、Padding 不能翻倍）
+            UiRound.StyleTabControls(host);
+            Eq("二次调用：高度不变", expectHeight, tab.ItemSize.Height);
+            Eq("二次调用：内边距不叠加", 12, tab.Padding.X);
+
+            // 字体变化（换语言/DPI）自动重算：靠 FontChanged 处理器
+            using (var bigger = new Font(tab.Font.FontFamily, tab.Font.Size + 4f))
+            {
+                tab.Font = bigger;
+                Eq("字体变大后页签自动增高（FontChanged 已挂）",
+                    Math.Max(26, tab.Font.Height + 12), tab.ItemSize.Height);
+            }
+            tab.Font = Control.DefaultFont;   // 先还回去，避免 Dispose 期间引用已释放字体
+        }
+
+        // ── ⑤ 宿主源码防回退：用户明确否掉的方案不能再回来 ─────────────
+        string repoRoot = Path.GetFullPath(Path.Combine(
+            AppDomain.CurrentDomain.BaseDirectory, @"..\..\.."));
+        string mainPath = Path.Combine(repoRoot, @"IrisVision\Views\MainForm.cs");
+        string mainSrc = File.Exists(mainPath)
+            ? File.ReadAllText(mainPath, Encoding.UTF8) : "";
+        Check("主窗体源文件可读（防回退断言的前置）", mainSrc.Length > 0);
+        Check("主窗体：顶栏渐变三属性齐备（From/To/Angle=90）",
+            Regex.IsMatch(mainSrc, @"_appTitleBar\.GradientFrom\s*=")
+            && Regex.IsMatch(mainSrc, @"_appTitleBar\.GradientTo\s*=")
+            && Regex.IsMatch(mainSrc, @"_appTitleBar\.GradientAngle\s*=\s*90f?"));
+        Check("主窗体：顶部到底部 = 渐变，绝不打开 1px 分割线",
+            Regex.IsMatch(mainSrc, @"_appTitleBar\.ShowBottomDivider\s*=\s*false")
+            && !Regex.IsMatch(mainSrc, @"_appTitleBar\.ShowBottomDivider\s*=\s*true"));
+        // 【V1.14.5 定稿：垫底能力已下沉到库】宿主只保留渐变配色，不再有
+        // PadPainter 赋值 / HostArea 透明守卫 / 自绘切片三处手工接线。
+        // 这三条断言防"把老方案加回来"——加回来会与库内自动垫底叠加绘制
+        // （坐标系各一套、双重落笔），且其它宿主仍要各接一遍，正是这次要消灭的。
+        // 只禁"赋值/接线"，不禁注释里解释"不需要 PadPainter"——那几句正是新口径的说明。
+        Check("主窗体：不再手工接 PadPainter（能力在库内，其它宿主零配置）",
+            !Regex.IsMatch(mainSrc, @"PadPainter\s*="));
+        Check("主窗体：不再自写 HostArea 透明守卫 / 渐变切片（KxTitleBar 自带）",
+            !mainSrc.Contains("GuardHostAreaTransparent")
+            && !mainSrc.Contains("OnAppTitleBarHostAreaPaint")
+            && !mainSrc.Contains("BuildTitleBarGradientPadPainter"));
+
+        // 库侧防回退：自动垫底链路的两个关键实现不能被删/改回纯色
+        string libBtnPath = Path.Combine(repoRoot,
+            @"ThirdParty\kaleidoscope\Kaleidoscope.UI\WinForms\KxIconButton.cs");
+        string libBarPath = Path.Combine(repoRoot,
+            @"ThirdParty\kaleidoscope\Kaleidoscope.UI\WinForms\KxTitleBar.cs");
+        string libBtnSrc = File.Exists(libBtnPath) ? File.ReadAllText(libBtnPath, Encoding.UTF8) : "";
+        string libBarSrc = File.Exists(libBarPath) ? File.ReadAllText(libBarPath, Encoding.UTF8) : "";
+        Check("库 KxIconButton 源文件可读（防回退断言的前置）", libBtnSrc.Length > 0);
+        Check("库 KxIconButton：垫底走 KxBackdrop.FindProvider 自动找容器",
+            libBtnSrc.Contains("KxBackdrop.FindProvider(this)"));
+        Check("库 KxTitleBar：HostArea 恒 Transparent（不要改回渐变尾色纯色）",
+            libBarSrc.Contains("BackColor = Color.Transparent"));
+
+        string appThemePath = Path.Combine(repoRoot, @"IrisVision\Utils\AppTheme.cs");
+        string appThemeSrc = File.Exists(appThemePath)
+            ? File.ReadAllText(appThemePath, Encoding.UTF8) : "";
+        Check("AppTheme 源文件可读（防回退断言的前置）", appThemeSrc.Length > 0);
+        Check("AppTheme：数字框排除原因已写进注释（防后人加回）",
+            appThemeSrc.Contains("NumericUpDown 必须排除在外"));
+        // 【口径】不能全文搜 "c is NumericUpDown"——输入框上色分支里有一处
+        // （L501，给数字框设底色/字色，合法且必要）。只锁"原生主题白名单"那行。
+        int whitelistAt = appThemeSrc.IndexOf("bool needed", StringComparison.Ordinal);
+        string whitelistBody = "";
+        if (whitelistAt >= 0)
+        {
+            int semi = appThemeSrc.IndexOf(';', whitelistAt);
+            if (semi > whitelistAt)
+                whitelistBody = appThemeSrc.Substring(whitelistAt, semi - whitelistAt);
+        }
+        Check("AppTheme：原生主题白名单里没有数字框（SetWindowTheme 会崩窗）",
+            whitelistBody.Length > 0 && !whitelistBody.Contains("NumericUpDown"));
     }
 
     /// <summary>递归找控件树里第一个 DataGridView（㉝ 组辅助；⑩ 组已有 new DataGridView 的先例）。</summary>

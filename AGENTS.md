@@ -28,9 +28,13 @@
   `IrisVision/Utils/UiRound.cs`（**唯一入口，宿主代码不直接调库**，杜绝"各窗体各写一套"），
   控件本体在 `ThirdParty/kaleidoscope/Kaleidoscope.UI/WinForms`（**V1.6.0 起库按平台重构**：
   旧 `Kaleidoscope.UI.WinForms/` 移入 `Kaleidoscope.UI/WinForms/`，程序集名/命名空间不变，
-  引用方只改 csproj 路径；**当前子模块 = V1.14.4**（`Kaleidoscope.UI.WinForms` 1.13.1、
-  WPF `Kaleidoscope.UI` 2.10.1，2026-12-14 由 V1.10.5 快进；**V1.14.4 只改 `Utils/LogHelper.cs`
-  写入策略〔每条写完即关 + UTF-8 BOM〕，UI 程序集版本不变**；含跨栈 **`KxDateTimePicker` 日期时间选择控件**——日历 +
+  引用方只改 csproj 路径；**当前子模块 = V1.14.5**（`Kaleidoscope.UI.WinForms` 1.13.2、
+  WPF `Kaleidoscope.UI` 2.10.1，2026-12-14 由 V1.10.5 快进；V1.14.4 只改 `Utils/LogHelper.cs`
+  写入策略〔每条写完即关 + UTF-8 BOM〕、UI 程序集版本未变；**V1.14.5 新增自动垫底机制
+  `IKxBackdropProvider` / `KxBackdrop.FindProvider`（`KxTitleBar` 自带实现）+ 开放渐变切片
+  `KxTitleBar.PaintGradientSlice`**〔放在渐变背景上的图标按钮**零配置**就与背景逐像素连续，
+  见下方"顶栏渐变"红线〕，
+  UI 程序集 1.13.1 → 1.13.2；含跨栈 **`KxDateTimePicker` 日期时间选择控件**——日历 +
   真实双针时钟表盘，点整框弹出、选择即生效，见下方"日期时间选择"红线；
   **V1.14.0 起另含设置按钮预设 `KxSettingsButton`**，V1.14.1 定稿为
   **Segoe MDL2 Assets E713 字体齿轮（16px）+ Spin + 32px 壳 / 图标占比 0.6 + 悬停预转 45°**，
@@ -298,6 +302,64 @@
   `MaximizeToggle`/`IsMaximizedProvider`（宿主接管"全屏"——无边框主窗体必须用 `Bounds=工作区`，
   由 `MainForm.MaximizeToWorkArea` 实现）。**新增自绘按钮/标题栏一律先看库内这两个类，
   不要在窗体里手写 GDI 圆形按钮或另写一套最大化逻辑。**
+
+- **顶栏渐变 + 深色可读性（V3.0.6，库 V1.14.5；改主界面顶栏/主题/弹窗外观先读）**：
+  主界面顶部 = **垂直渐变的一条标题栏**（`_appTitleBar`）+ 纯色业务条（`pnlTitleBar`）+
+  纯色状态栏（`pnlStatusBar`）。**九条红线**：
+  ① **渐变走库属性、禁止自己画**：`GradientFrom/GradientTo`（`AppTheme.TitleBarGradientTop` →
+  `AppTheme.TitleBar`）+ `GradientAngle = 90` + `ShowBottomDivider = false`
+  （浅色 `#FFFFFF → (236,242,249)`、深色 `(56,56,60) → (38,38,40)`，深色末色与
+  `AppTheme.Background` 的 `(37,37,38)` 只差 1 级）。**绝不在标题栏与显示区之间加分割线/
+  渐变遮罩**——无缝靠"末色 ≈ 底色"实现，加线就是本条要修的"硬分割"。
+  ② **业务条/状态栏取渐变末色纯色、自身不做渐变**：条上 `KxPillComboBox`、Label 都是不透明方块，
+  放渐变上会露出一个个块边界。
+  ③ **`HostArea` 恒 `Color.Transparent`，由库自己维护**：`KxTitleBar.EnsureHostArea` 每次重建都
+  设透明并挂 `Paint` 兜底（`OnHostAreaPaintBackdrop` 重画切片），`SyncBackColorToGradientTail`
+  只在它被外部改脏时拨回透明。**宿主不要再挂透明守卫/自绘切片**（`MainForm.GuardHostAreaTransparent`、
+  `OnAppTitleBarHostAreaPaint` 已删）——只有 `Transparent` 能触发 WinForms 向父控件发
+  `WM_PRINTCLIENT`（设渐变中段纯色会让 HostArea 宽 0、只剩按钮间隙 10px 有片段，实测坐实）。
+  ④ **渐变/图片背景上的 `KxIconButton` 零配置**：垫底走库内三级优先级——① 宿主显式 `PadPainter`
+  → ② 沿父链找最近的 `IKxBackdropProvider`（`KxTitleBar` 已实现，用**同一份** `PaintGradientSlice`
+  重画背景）→ ③ 父链第一个不透明纯色（旧行为）。**宿主不要再设 `PadPainter`、不要自己算中间色/套
+  Region**（`MainForm.BuildTitleBarGradientPadPainter` 已删）；`PadPainter` 保留给"容器背景是图片/
+  第三方绘制、库不认识"的宿主。**坐标系红线（改库或写 `PadPainter` 时必读）**：`Graphics` 是按钮
+  局部坐标（裁剪区 `(0,0,w,h)`），必须 `TranslateTransform(-origin.X, -origin.Y)` 把世界坐标变成
+  容器坐标，再传 `new Rectangle(origin.X, origin.Y, w, h)`；写反（`+origin` + 画 `(0,0,w,h)`）一个
+  像素都不画 → 双缓冲未初始化 = **纯黑按钮**（已实拍坐实）。**`origin` 用父链累加 `Left/Top`，
+  不要用 `PointToScreen`**——后者依赖窗口句柄，控件未显示时返回伪值（离屏探针实测恒 `(0,0)`），
+  而 WinForms 的 `AutoScroll` 本就靠移动子控件实现，累加在滚动容器里同样正确。
+  渐变算法唯一来源 = `KxTitleBar.PaintGradientSlice`，**不要在宿主重算渐变参数**（颜色/角度/
+  `Inflate(1,1)` 会漂移）。**不要改回"给按钮套 Region"或"靠 BackColor 对齐"**：Region 只裁形状
+  不能换色、1px 抗锯齿变硬边、hover 柔光/涟漪被裁掉。
+  ⑤ **深色文字抬亮唯一入口 = `AppTheme.ResolveForeColor`**：写死的 `Gray(128)` / 纯红 / 纯绿 /
+  OK 绿 / NG 红在深色下统一换算（灰→170、纯红→`255,120,120`、纯绿→`110,210,130`、
+  OK 绿→`95,205,150`、NG 红→`255,125,130`；白 / 品牌蓝 / PLC 黄原样）。
+  **只改 `ForeColor`、实心色块 `BackColor` 绝不参与**（OK 绿 / NG 红 / 主按钮蓝是语义色）；
+  深色档值先比后返回、**反复调用幂等**，浅色分支原样返回（浅色零变化）。
+  新增写死颜色的状态文字一律先过它，别在窗体里各写一套 `IsDark ? A : B`。
+  ⑥ **`AppTheme.ApplyOne` 会跳过 `Kaleidoscope.UI.WinForms` 命名空间**（库控件自管配色）——
+  业务条上这类控件（`KxPillComboBox` 等）的颜色是设计器写死的浅色，**必须由宿主显式上色**
+  （`MainForm.ApplyTitleBarStripTheme`）：紧邻输入框的取 `AppTheme.KxInputBackground/KxInputFore/
+  KxInputBorder`，普通文字取 `TextPrimary`，`cmbModel` 只设 `Accent`。**不要改库控件内部去读主题。**
+  ⑦ **所有 `TabControl` 必须走 `UiRound.StyleTabControls`**（`DrawMode=OwnerDrawFixed` +
+  `DrawItem` **只填页签矩形之外的空白带**，页签本体仍系统绘制；`ItemSize=(0, Font.Height+12)`
+  ——宽度必须传 0，否则文字被裁断）。实测 `Appearance=FlatButtons` 不染头带、
+  `SetWindowTheme` 对 TabControl 无效、OwnerDraw 模式下 `TabControl.Paint` 不触发，**只有这一条路**。
+  ⑧ **系统壳深色走 `AppTheme.ApplyNativeTheme`**（`SetWindowTheme(hwnd,"DarkMode_Explorer",null)`，
+  浅色传 null 恢复；白名单实测生效：`ScrollBar / DataGridView / ListBox / CheckedListBox /
+  TreeView / RichTextBox`，滚动条 `240,240,240 → 23,23,23`）。**`NumericUpDown` 永远不在白名单**：
+  `SetWindowTheme(nud,"","")` 会抛 `InvalidOperationException: 视觉样式句柄创建操作失败` **崩窗**，
+  数字框白块箭头属 WinForms 无解项（三种主题名截图 MD5 一致、`UpDownButtons.BackColor` 无效）。
+  窗体自身 `AutoScroll` 的 NC 滚动条（`SetWindowTheme` 与 DWM `attr20` 都无效）不处理。
+  ⑨ **目检口径**：`DrawToBitmap` 在浅色主题下画不出 TextBox 文字、且不走 `Region` 裁剪，
+  缩略图更不可靠——**以真实屏幕截图 + 像素采样为准**；融合验证用"同一 y 上五点采样
+  （左外侧|左按钮内|间隙|右按钮内|右外侧）逐行 maxdiff"判定。**自动垫底同理必须逐行取基准**：
+  垂直渐变下每一行的背景色都不同，把多行混成一个众数基准会误报差 12 级（实测踩过）——
+  正确做法是"每个采样点各自与该 y 行的众数色比较"，按钮壳矩形四角（圆外）6 点 maxdiff 应为 0。
+  对比度按 WCAG 正文 4.5，蓝横幅白字 3.15 合规（大字号粗体只要求 ≥3.0，且品牌蓝是用户定的语义色）。
+  回归锚点 = TestRunner `ResolveForeColor` / `ApplyNativeTheme` 幂等 / TabControl 自绘 /
+  自动垫底契约组（`PadPainter` 显式路径 + `KxBackdrop.FindProvider` 自动路径 + `HostArea` 恒透明）
+  + UiProbe ⑯ 组。
 
 - **弹窗窗口策略：不进任务栏 + 切回应用回前台（V2.18.70，库 V1.10.4 / WPF V2.7.4；改弹窗显示方式先读）**：
   这两条口径在两栈是同一套语义，**唯一事实来源 = `Kaleidoscope.UI/Shared/KxDialogWindowPolicy.cs`**
@@ -1123,7 +1185,7 @@ powershell -ExecutionPolicy Bypass -File ".opencode\skills\irisvision-test\scrip
   （`--only=` 一个都没命中 → 退出码 2），**绝不产出"0 条用例 + 全绿"的假象**；
   ④ **新增测试方法必须写 `if (Want("名字")) ...` 那一行**（否则按需模式永远选不到），
   并按模块加进 `$Modules`；`-List` 与模块校验都靠这个格式，**别改写成 foreach/数组遍历**。
-- **三层验证一条命令跑完**：① 构建（MSBuild Debug 零 error）→ ② 回归用例集（**1352 条**，
+- **三层验证一条命令跑完**：① 构建（MSBuild Debug 零 error）→ ② 回归用例集（**1415 条**，
   `TestRunner.cs` 经 Roslyn csc 编译到 `bin\Debug` 运行，覆盖 SN/型号 ASCII 打包、PLC 从站读写往返、
   配置默认值与旧 json 兼容、扫码错误文本过滤、窗口布局统一模型、点位→程序号映射、密码哈希/DPAPI、
   **S7-300 中转（配置/偏移/Boolean 写法/条码截断/新件清零状态机）**、**本地数据报表（建库/件级汇总/
@@ -1140,7 +1202,14 @@ powershell -ExecutionPolicy Bypass -File ".opencode\skills\irisvision-test\scrip
   只含 ASCII / 无全角标点〔必须 `InvariantCulture`〕/ 预设常量 32·0.6·E713·`Segoe MDL2 Assets`·16px /
   `KxSettingsButton` 壳·字体字形·动效·悬停 45°·占比·无障碍名契约）**、
   **日志写入与显示序号（V3.0.5：库 BOM / 写完立即读回 / `LogAction` 能力仍在 /
-  宿主不再自建写盘 / 协调器补发事件带 seqNo / 主窗体 null 不投递 + 旧拍序号丢弃）**；
+  宿主不再自建写盘 / 协调器补发事件带 seqNo / 主窗体 null 不投递 + 旧拍序号丢弃）**、
+  **顶栏渐变与深色可读性（V3.0.6：`ResolveForeColor` 深浅五档换算与幂等 / 渐变两端色差 ≥12 级
+  且业务条与背景 ≤6 / `PaintGradientSlice` 上红下蓝方向性 + null 画布 + 零尺寸不落笔 /
+  `PadPainter` 离屏真落笔〔非纯黑〕且异常被吞 / **自动垫底：`KxTitleBar` 实现 `IKxBackdropProvider`、
+  `KxBackdrop.FindProvider` 跨 `HostArea` 找到标题栏、`HostArea` 恒透明、离屏 `OnPaint`〔不设
+  `PadPainter`〕的圆外像素 = 该位置渐变且带方向性** / `StyleTabControls` 幂等 + 字体增大自动增高 /
+  源码防回退：`ShowBottomDivider` 恒 false、宿主不再出现 `PadPainter =`/透明守卫/自绘切片、
+  库仍走自动发现、NumericUpDown 不在原生主题白名单）**；
   离线可跑不需要现场设备）→ ③ UI 交互回归（**788 条**，真实窗体探针；V2.18.36 起含
   "新型号从零建点位"一组、**V2.18.37 起含"光环转盘弹窗"一组（双环候选/手输边界/布局/绘制）**、
   **V2.18.41 起该组反射锚点改库基类 `KxFrostForm`、并含最小化跟随 7 条断言**、

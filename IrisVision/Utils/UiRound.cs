@@ -186,6 +186,10 @@ namespace IrisVision.Utils
             // （设 Height 无效，实测设 34 仍是 25），而设计器里它们普遍是 25px，
             // 与加高后的输入框（32~42px）和按钮并排明显偏小。
             StyleNumericUpDowns(form);
+            // 页签自绘（V3.0.6）：TabControl 页签头是**系统绘制**，深色主题下是
+            // 一整排惨白页签 + 浅灰头带（开发者模式窗体实拍），必须自己画。
+            // 放在最后：此时控件树已成型（页签文本/字体都能读到）。
+            StyleTabControls(form);
         }
 
         /// <summary>
@@ -383,6 +387,165 @@ namespace IrisVision.Utils
             return c.R > 150 && c.R - c.G > 40 && c.R - c.B > 40;
         }
 
+        // ==================================================================
+        // TabControl 页签自绘（V3.0.6 深色主题收尾）
+        // ==================================================================
+
+        /// <summary>
+        /// 把窗体内所有 <see cref="TabControl"/> 的页签改成<b>跟随主题自绘</b>（V3.0.6）。
+        ///
+        /// <para><b>为什么必须自绘</b>：WinForms 的 TabControl 页签头由<b>系统</b>绘制，
+        /// 深色主题下就是一整排惨白页签 + 浅灰空白带（开发者模式窗体实拍坐实），
+        /// 是全站最扎眼的"深色没做全"。三条试过的死路：① <c>Appearance=FlatButtons</c>
+        /// 不染头带色；② 给 TabControl 自身 <c>SetWindowTheme("DarkMode_Explorer")</c>
+        /// 对页签无效；③ <c>TabControl.Paint</c> 在 OwnerDraw 模式下<b>根本不触发</b>
+        /// （实测填完空白带仍是系统色 240,240,240）。唯一可行的是
+        /// <c>DrawMode=OwnerDrawFixed</c> + 自己把页签与头带全部画掉。</para>
+        ///
+        /// <para><b>头带的画法（关键，改之前先读）</b>：系统先铺自身底色、再逐个触发
+        /// <c>DrawItem</c>，而 <c>DrawItem</c> 的 Graphics <b>不被裁剪</b>到 <c>e.Bounds</c>
+        /// （实验坐实）。所以每次 <c>DrawItem</c> 里都可以顺手把<b>页签矩形之外</b>的
+        /// 空白带一并涂成主题底色：① 第一行页签左侧空白；② 最后一行页签右侧剩余；
+        /// ③ 页签行下方到 <c>DisplayRectangle.Top</c> 之间。三块<b>都不与任何页签矩形重叠</b>，
+        /// 因此与系统触发 DrawItem 的顺序无关（若改成"整条全填"就必须赌它按索引升序，
+        /// 顺序一乱后画的空白会把已画好的页签整块盖掉——实验 I/J 两组对照坐实）。</para>
+        ///
+        /// <para><b>尺寸</b>：<c>ItemSize = new Size(0, Font.Height + 12)</c>。
+        /// 宽度给 0 = 系统按文字自动算（实测 106/163px）；高度必须显式给，
+        /// 否则 <c>e.Bounds</c> 只有 ~20px，10pt 中文会被裁掉半截（实测踩过）。
+        /// 字体变化时由 <c>FontChanged</c> 重算一次，<c>UiLayout.FitDialog</c> 缩放后也正确。</para>
+        ///
+        /// <para><b>配色</b>：选中页签 = <see cref="AppTheme.Surface"/>（与页面正文同色、
+        /// 底边不画线，视觉上"页签与内容连成一片"）；未选中 = 正文暗一档；
+        /// 头带空白 = <see cref="AppTheme.Background"/>；边框 = <see cref="AppTheme.Border"/>。
+        /// 浅色主题同样自绘，保持"白页签 + 淡蓝头带"的历史观感。</para>
+        ///
+        /// <para><b>幂等</b>：可重复调用（换肤会重跑）。事件用 <c>-=</c> 再 <c>+=</c>
+        /// 保证只订阅一次，不会随换肤次数叠加多个绘制处理器。</para>
+        /// </summary>
+        /// <param name="root">根控件（窗体或面板，会递归查找全部 TabControl）。</param>
+        public static void StyleTabControls(Control root)
+        {
+            foreach (Control c in WalkControls(root))
+            {
+                TabControl tab = c as TabControl;
+                if (tab == null || tab.IsDisposed) continue;
+
+                // 自绘模式只在没设过时改一次（宿主若故意用 Normal 就不碰？——这里统一接管，
+                // 因为系统绘制在深色主题下必错，没有"保留原样"的合理场景）。
+                if (tab.DrawMode != TabDrawMode.OwnerDrawFixed)
+                    tab.DrawMode = TabDrawMode.OwnerDrawFixed;
+
+                // 页签内边距：ItemSize.Width=0 时系统按文字全宽算页签宽度，不给 Pad
+                // 文字会紧贴边框（实验实测"汇川 PLC / 设备"页签宽 106px、文字约 104px）。
+                // Padding.X=12 让系统在左右各留 6px；Y 保持系统默认值即可。
+                if (tab.Padding.X != 12)
+                    tab.Padding = new Point(12, tab.Padding.Y);
+
+                tab.DrawItem -= TabControl_DrawItem;
+                tab.DrawItem += TabControl_DrawItem;
+                tab.FontChanged -= TabControl_FontChanged;
+                tab.FontChanged += TabControl_FontChanged;
+
+                ApplyTabItemSize(tab);
+            }
+        }
+
+        /// <summary>
+        /// 按当前字体重算页签高度（<see cref="StyleTabControls"/> 的内部细节）。
+        /// 高度 = 字体行高 + 12（上下各 6px 呼吸），宽度 0 = 系统按文字自动算。
+        /// </summary>
+        private static void ApplyTabItemSize(TabControl tab)
+        {
+            if (tab == null || tab.IsDisposed) return;
+            int height = Math.Max(26, tab.Font.Height + 12);
+            if (tab.ItemSize.Height != height)
+                tab.ItemSize = new Size(0, height);
+        }
+
+        /// <summary>字体变化（换语言/DPI 变化）后重算页签高度。</summary>
+        private static void TabControl_FontChanged(object sender, EventArgs e)
+        {
+            ApplyTabItemSize(sender as TabControl);
+        }
+
+        /// <summary>
+        /// TabControl 的页签绘制（<see cref="StyleTabControls"/> 挂上的唯一处理器）。
+        /// 绘制顺序：① 页签之外的空白带 → ② 页签底色 → ③ 边框 → ④ 文字。
+        /// </summary>
+        private static void TabControl_DrawItem(object sender, DrawItemEventArgs e)
+        {
+            TabControl tab = sender as TabControl;
+            if (tab == null || tab.IsDisposed) return;
+            if (e.Index < 0 || e.Index >= tab.TabCount) return;
+
+            Graphics g = e.Graphics;
+            bool dark = AppTheme.IsDark;
+
+            // ── 配色 ──
+            // 头带空白：用窗体主背景，与 TabPage 正文（Surface）形成一层"槽"的层次感。
+            Color bandColor = AppTheme.Background;
+            // 选中页签：与正文同色（底边不画线 = 连成一片）。
+            Color selectedBack = AppTheme.Surface;
+            // 未选中页签：正文暗一档（深色 26,26,28 / 浅色 226,233,240）。
+            Color idleBack = dark ? Color.FromArgb(26, 26, 28) : Color.FromArgb(226, 233, 240);
+            Color borderColor = AppTheme.Border;
+            Color selectedFore = AppTheme.TextPrimary;
+            Color idleFore = AppTheme.TextSecondary;
+
+            Rectangle bounds = e.Bounds;
+            bool selected = e.Index == tab.SelectedIndex;
+            int stripHeight = tab.DisplayRectangle.Top;
+
+            // ── ① 头带空白（只涂页签矩形之外，与绘制顺序无关）──
+            // 系统的头带空白带恒为主题色 240,240,240，深色下是一整条惨白横杠，必须盖掉。
+            if (stripHeight > 0)
+            {
+                Rectangle firstRect = tab.GetTabRect(0);
+                Rectangle lastRect = tab.GetTabRect(tab.TabCount - 1);
+                using (var band = new SolidBrush(bandColor))
+                {
+                    // 第一行页签左侧空白（垂直范围严格夹在该行内，多行页签不会盖到下一行）
+                    if (firstRect.Left > 0)
+                        g.FillRectangle(band, 0, firstRect.Top,
+                            firstRect.Left, Math.Max(1, firstRect.Height));
+                    // 最后一行页签右侧剩余空白
+                    if (lastRect.Right < tab.Width)
+                        g.FillRectangle(band, lastRect.Right, lastRect.Top,
+                            tab.Width - lastRect.Right, Math.Max(1, lastRect.Height));
+                    // 页签行下方到内容区之间（含页签行底边的系统残留线）
+                    if (lastRect.Bottom < stripHeight)
+                        g.FillRectangle(band, 0, lastRect.Bottom,
+                            tab.Width, stripHeight - lastRect.Bottom);
+                }
+            }
+
+            // ── ② 页签底色 ──
+            using (var back = new SolidBrush(selected ? selectedBack : idleBack))
+                g.FillRectangle(back, bounds);
+
+            // ── ③ 边框：选中页签不画底边（与正文连通），未选中画全框 ──
+            using (var pen = new Pen(borderColor))
+            {
+                g.DrawLine(pen, bounds.Left, bounds.Top, bounds.Right - 1, bounds.Top);
+                g.DrawLine(pen, bounds.Left, bounds.Top, bounds.Left, bounds.Bottom - 1);
+                g.DrawLine(pen, bounds.Right - 1, bounds.Top, bounds.Right - 1, bounds.Bottom - 1);
+                if (!selected)
+                    g.DrawLine(pen, bounds.Left, bounds.Bottom - 1, bounds.Right - 1, bounds.Bottom - 1);
+            }
+
+            // ── ④ 文字：垂直居中、水平居中、真超长才省略 ──
+            // 用 TextRenderer 而不是 Graphics.DrawString：中文在 GDI（TextRenderer）
+            // 下的字形与系统原生控件一致，DrawString 会偏细偏淡（全站其它自绘同此约定）。
+            // 【不要额外扣左右内边距】ItemSize.Width=0 时系统是按文字全宽算的（实测
+            // "汇川 PLC / 设备" 只有 106px），再扣 16px 就被 EndEllipsis 截成
+            // "汇川 PLC / ..."（实拍踩过）；系统本身已留够边距。
+            TextRenderer.DrawText(g, tab.TabPages[e.Index].Text, tab.Font, bounds,
+                selected ? selectedFore : idleFore,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter
+                | TextFormatFlags.EndEllipsis);
+        }
+
         /// <summary>深度优先遍历控件树（含根自身之外的子控件）。</summary>
         private static System.Collections.Generic.IEnumerable<Control> WalkControls(Control root)
         {
@@ -426,6 +589,9 @@ namespace IrisVision.Utils
             // 自绘按钮的颜色不随 AppTheme 递归换肤（AppTheme 跳过库内控件），
             // 换肤后必须在这里按新主题重刷底/字/描边（V2.18.16）。
             StyleButtons(root);
+            // 页签自绘的配色是**运行时读 AppTheme**，换肤后只需让 TabControl 重画一次
+            // （StyleTabControls 幂等：重复调用不会叠加事件，只会 Invalidate）。
+            StyleTabControls(root);
         }
 
         // ────────────────────────────────────────────────────────────────────

@@ -92,7 +92,7 @@ namespace IrisVision.Views
             // 
             // pnlTitleBar
             // 
-            this.pnlTitleBar.BackColor = System.Drawing.Color.FromArgb(((int)(((byte)(235)))), ((int)(((byte)(242)))), ((int)(((byte)(250)))));
+            this.pnlTitleBar.BackColor = System.Drawing.Color.FromArgb(((int)(((byte)(236)))), ((int)(((byte)(242)))), ((int)(((byte)(249)))));
             this.pnlTitleBar.Controls.Add(this.lblPlcStatus);
             // 扫码枪状态灯（V1.12.6）：紧跟 PLC 灯 Add（Dock.Right 先 Add 靠左）→ 位于 PLC 右侧、
             // 相机灯左侧；运行时相机灯最后 Add 排最右。未连接红色/已连接绿色由
@@ -298,7 +298,6 @@ namespace IrisVision.Views
             this.lblSerial.Size = new System.Drawing.Size(220, 26);
             this.lblSerial.TabIndex = 3;
             this.lblSerial.Text = "";
-            this.lblSerial.BackColor = System.Drawing.Color.White;
             this.lblSerial.DisplayTextAlign = System.Drawing.ContentAlignment.MiddleLeft;
             this.lblSerial.PillShape = Kaleidoscope.UI.WinForms.KxPillShape.Capsule;
             // 
@@ -346,11 +345,10 @@ namespace IrisVision.Views
             this.cmbModel.Name = "cmbModel";
             this.cmbModel.Size = new System.Drawing.Size(110, 28);
             this.cmbModel.TabIndex = 24;
-            this.cmbModel.BackColor = System.Drawing.Color.White;
             // 
             // pnlStatusBar
             // 
-            this.pnlStatusBar.BackColor = System.Drawing.Color.FromArgb(((int)(((byte)(235)))), ((int)(((byte)(242)))), ((int)(((byte)(250)))));
+            this.pnlStatusBar.BackColor = System.Drawing.Color.FromArgb(((int)(((byte)(236)))), ((int)(((byte)(242)))), ((int)(((byte)(249)))));
             this.pnlStatusBar.Controls.Add(this.lblStatus);
             this.pnlStatusBar.Dock = System.Windows.Forms.DockStyle.Bottom;
             this.pnlStatusBar.Location = new System.Drawing.Point(0, 766);

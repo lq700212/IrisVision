@@ -52,12 +52,12 @@ $probeAll  = @(Get-TestNames $probeCs)
 $Modules = [ordered]@{
     'lib-ui' = @{
         Desc   = '库 UI 控件族：圆角/胶囊/图标按钮/标题栏/下拉菜单/主题桥接'
-        Runner = @('TestRoundUi', 'TestIconGlyphPaths', 'TestInputDropArrow', 'TestDialogWindowPolicy', 'TestAppTheme')
+        Runner = @('TestRoundUi', 'TestIconGlyphPaths', 'TestInputDropArrow', 'TestDialogWindowPolicy', 'TestAppTheme', 'TestTopBarThemeContracts')
         Ui     = @('TestPillButtonFontOwnership', 'TestRoundPathDoubleShift', 'TestPillEdgeAndShellHeight', 'TestAppTitleBarAndIconButton', 'TestMainFormWindowCorners', 'TestDropdownMenu', 'TestScreenFit')
     }
     'titlebar' = @{
         Desc   = '主窗体自绘标题栏 / 图标按钮 / 屏幕适配'
-        Runner = @('TestIconGlyphPaths', 'TestUiLayout')
+        Runner = @('TestIconGlyphPaths', 'TestUiLayout', 'TestTopBarThemeContracts')
         Ui     = @('TestAppTitleBarAndIconButton', 'TestMainFormWindowCorners', 'TestScreenFit')
     }
     'frost-dialog' = @{
@@ -107,7 +107,7 @@ $Modules = [ordered]@{
     }
     'theme-i18n' = @{
         Desc   = '深浅色主题 / 中英切换 / 杂项默认值'
-        Runner = @('TestAppTheme', 'TestI18n', 'TestMisc2')
+        Runner = @('TestAppTheme', 'TestTopBarThemeContracts', 'TestI18n', 'TestMisc2')
         Ui     = @()
     }
 }

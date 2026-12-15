@@ -2103,6 +2103,36 @@ SubDirs 为空时用模型默认含 `{相机}` 的四层 `{年月日}/{SN}/{相�
 
 > 本部分保留原 `通讯接入.md` 的版本演进记录，最新在前。
 
+- V3.0.6（2026-12-15，顶栏垂直渐变 + 深色全站文字可读性 + 系统壳深色，库 V1.14.5）：
+  ① **顶栏渐变**：`KxTitleBar` 改用 `GradientFrom/GradientTo`（`GradientAngle=90`）做**垂直渐变**，
+  `ShowBottomDivider=false` 去掉底部 1px 分割线；浅色 `#FFFFFF → (236,242,249)`、
+  深色 `(56,56,60) → (38,38,40)`（与深色背景 `37,37,38` 只差 1 级）。
+  业务条 `pnlTitleBar` / 状态栏 `pnlStatusBar` 取渐变**末色纯色**、自身不做渐变
+  （条上的 `KxPillComboBox`、Label 都是不透明方块，放渐变上会露出块边界）。
+  ② **图标按钮与渐变融合（库 V1.14.5，宿主零配置）**：`KxIconButton` 的"垫底色"旧实现只能取
+  父容器**不透明纯色**，在渐变上必然出现色差方板；库内改为**三级垫底优先级**——
+  ① 宿主显式 `PadPainter` → ② 沿父链自动找最近的 `IKxBackdropProvider`（`KxTitleBar` 已实现，
+  用**同一份** `PaintGradientSlice` 重画背景）→ ③ 父链第一个不透明纯色（旧行为），任一级抛异常
+  吞掉并继续降级。`HostArea` 的"恒 `Color.Transparent` + `Paint` 兜底切片"也收进 `KxTitleBar`
+  自身，宿主不再需要写 `PadPainter`、透明守卫或自绘切片。**坐标系红线**：`Graphics` 是按钮局部坐标，
+  必须把世界坐标平移回容器坐标；**原点用父链累加 `Left/Top`，不要用 `PointToScreen`**
+  （后者依赖窗口句柄，控件未显示时返回伪值），写反即纯黑按钮（实拍坐实）。
+  ③ **深色文字可读性**：`AppTheme` 新增 `ResolveForeColor`——把写死的 `Gray(128)` / 纯红 / 纯绿 /
+  OK 绿 / NG 红在深色下统一抬亮（灰→170、纯红→`255,120,120`、OK 绿→`95,205,150`、
+  NG 红→`255,125,130`），**只改 ForeColor、不动实心色块 BackColor**，幂等且切回浅色原样返回；
+  业务条库控件（`ApplyTo` 会跳过 `Kaleidoscope.UI.WinForms`）改由 `ApplyTitleBarStripTheme` 显式上色。
+  ④ **系统壳深色**：`AppTheme.ApplyNativeTheme` 对 `ScrollBar / DataGridView / ListBox /
+  CheckedListBox / TreeView / RichTextBox` 设 `SetWindowTheme(hwnd,"DarkMode_Explorer",null)`
+  （实测滚动条 `240,240,240 → 23,23,23`）；**`NumericUpDown` 不在白名单**——
+  `SetWindowTheme(nud,"","")` 会抛 `InvalidOperationException: 视觉样式句柄创建操作失败` 崩窗，
+  数字框白块箭头属 WinForms 无解项。
+  ⑤ **TabControl 页签自绘**：`UiRound.StyleTabControls` 用 `DrawMode=OwnerDrawFixed` +
+  `DrawItem` 只填**页签矩形之外的空白带**（页签本体仍系统绘制），`ItemSize=(0, Font.Height+12)`
+  ——宽度必须传 0 让系统按文字量宽，否则文字被裁断。
+  ⑥ **验证**：真实截屏五点采样（左外侧|左按钮内|间隙|右按钮内|右外侧）`y=8~44` 逐行
+  `maxdiff=0`，浅深两套均无色差方板；对比度探针（阈值 4.5）深色组每窗只剩蓝横幅白字 3.15
+  （大字号粗体合规）、状态灯黄 7.76 / 红 6.12；12 个窗体弹窗逐张目检通过。
+
 - V3.0.5（2026-12-15，修复"窗口有拍照、有归档却不显示图" + 日志改 UTF-8 BOM、库唯一写入者）：
   ① **窗口不显示图（真实缺陷）**：`OnInspectionFinished` 回退分支在预览图解码失败时仍
   `BeginInvoke(ApplyResultImage, …, null)`，而 `ApplyResultImage` 无条件 `SetImage(null)`，

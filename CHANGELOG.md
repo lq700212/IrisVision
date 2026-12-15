@@ -1,5 +1,111 @@
 # 版本改动记录
 
+## V3.0.6（2026-12-15）顶栏重做垂直渐变 + 深色全站文字可读性 + 系统壳深色（库 V1.14.5）
+
+> **来源**：① 用户要求主界面顶栏"要有明显的渐变"，且与下方显示区**平滑过渡、不能出现一条硬分割线**；
+> ② 深色主题下大量文字看不清（灰字、红字、"今日不再提醒"等），要求**逐个目检所有页面与弹窗**后修改；
+> ③ 收尾目检时发现右上角【登录】【设置】两个图标按钮背后各有一块**色差方板**，与渐变顶栏格格不入。
+>
+> **定案口径**：渐变只做在标题栏一条上（`KxTitleBar` 自绘），业务条/状态栏取渐变**末色纯色**；
+> 顶栏与显示区之间**坚决不加分割线**（`ShowBottomDivider=false`），靠"末色 ≈ 显示区底色"实现无缝；
+> 深色文字问题**只抬亮 ForeColor**，绝不动实心色块 `BackColor`（OK 绿 / NG 红 / 主按钮蓝的语义不能被改掉）。
+
+### 改动范围
+
+1. **顶栏垂直渐变（`Utils/AppTheme.cs`、`Views/MainForm.cs`）**
+   - `AppTheme` 新增 `TitleBarGradientTop`（渐变起点色），`TitleBar` 改为**渐变末色**
+     —— 末色即业务条/状态栏底色，保证"标题栏→业务条→显示区"三段连续。
+   - 浅色 `#FFFFFF → (236,242,249)`；深色 `(56,56,60) → (38,38,40)`
+     （与深色 `Background` 的 `(37,37,38)` 只差 1 级，交界处肉眼看不出边）。
+   - `ApplyAppTitleBarTheme` 设 `GradientFrom/GradientTo`、`GradientAngle = 90`、`ShowBottomDivider = false`。
+   - **业务条 `pnlTitleBar` / 状态栏 `pnlStatusBar` 不做渐变**：条上的 `KxPillComboBox`、Label
+     都是不透明方块，放在渐变上会露出一个个色块边界，反而更脏。
+2. **图标按钮与渐变顶栏融合（能力下沉到库 V1.14.5，宿主零配置）**
+   - 根因：`KxIconButton.OnPaint` 第 1 步必须先把整块矩形"垫掉"（否则圆边抗锯齿会混入双缓冲位图
+     的未初始化像素 → 端头一圈脏色），而旧实现只能取"父容器第一个**不透明纯色**"
+     （`KxThemeTokens.ResolveOpaqueBackColor`），在渐变背景上必然与周边不一致。
+   - **两条被否决的方案**：① `HostArea.BackColor = Transparent` 只让按钮间隙透出渐变，
+     按钮自身覆盖区仍被垫成纯色（实测间隙 `250,252,254` 正确、按钮区仍是尾色方板）；
+     ② 给按钮套 `Region` 只能裁形状不能换色，且 1px 抗锯齿变硬边、hover 柔光/涟漪会被裁掉。
+   - 定案 = **库内三级垫底优先级**（`KxIconButton.OnPaint`）：
+     ① 宿主显式 `PadPainter` → ② 沿父链自动找最近的 `IKxBackdropProvider`
+     （`KxTitleBar` 已实现，`PaintBackdropBehind` 用**同一份** `PaintGradientSlice` 重画背景）
+     → ③ 父链第一个不透明纯色（旧行为）；任一级抛异常吞掉并继续降级（`padHandled` 串联）。
+   - **为什么用接口而不是 `is KxTitleBar`**：任何"自绘渐变/图片"的容器都能实现一次、
+     容器内所有控件通吃；宿主侧零代码（`MainForm` 的 `PadPainter` 接线、`HostArea` 透明守卫、
+     自绘切片全部删除）。
+   - `HostArea` 的"恒 `Color.Transparent` + `Paint` 兜底切片"收进 `KxTitleBar` 自身
+     （`EnsureHostArea` / `OnHostAreaPaintBackdrop`），`SyncBackColorToGradientTail`
+     只在其被外部改脏时拨回透明，不再污染它。
+3. **深色文字可读性（`Utils/AppTheme.cs` 新增 `ResolveForeColor`）**
+   - 根因一：`ApplyOne` 对 `Kaleidoscope.UI.WinForms` 命名空间整体 `return`（库控件自管配色），
+     而业务条上这些控件的颜色是在 `MainForm.Designer.cs` 里写死的浅色，**从未被主题覆盖过**
+     → 新增 `MainForm.ApplyTitleBarStripTheme()` 显式设色（紧邻输入框的取 `AppTheme.KxInput*`，
+     普通文字取 `TextPrimary`，`cmbModel` 只设 `Accent`），不去改库控件内部逻辑。
+   - 根因二：大量状态文字写死 `Color.Gray(128)`、`Color.Red`、OK 绿、NG 红，
+     在深色 `37~51` 底色上对比度只有 **3.1~3.9**（低于 WCAG 正文阈值 4.5）。
+   - `ResolveForeColor` 深色抬亮档：灰 128 → `170,170,170`、纯红 → `255,120,120`、
+     纯绿 → `110,210,130`、OK 绿 → `95,205,150`、NG 红 → `255,125,130`；白 / 品牌蓝 / PLC 黄原样。
+     接入 4 处（次按钮文字 / `CheckBox`+`RadioButton` / `Label` / 未知控件兜底）；
+     **只改 `ForeColor`、实心色块 `BackColor` 绝不参与**；深色档值先比后返回，**反复调用幂等**，
+     切回浅色原值原样返回。浅色分支**零变化**（原样返回入参）。
+4. **系统壳深色（`AppTheme.ApplyNativeTheme` 系列）**
+   - `SetWindowTheme(hwnd, "DarkMode_Explorer", null)`（P/Invoke 显式 `EntryPoint`，混淆安全），
+     浅色传 `null` 恢复；白名单实测生效：`ScrollBar / DataGridView / ListBox / CheckedListBox /
+     TreeView / RichTextBox`（滚动条 `240,240,240 → 23,23,23`）。
+   - **`NumericUpDown` 已从白名单移除**：`UpDownButtons.BackColor` 无效、三种主题名截图 MD5 一致、
+     `SetWindowTheme(nud,"","")` 会抛 `InvalidOperationException: 视觉样式句柄创建操作失败` 崩窗
+     ——白块箭头属于 WinForms 无解项，不处理。`ConditionalWeakTable` 去重避免重复设置。
+5. **TabControl 页签自绘（`Utils/UiRound.cs` 新增 `StyleTabControls`）**
+   - 系统 `TabControl` 头带在深色下是白条。实测 `Appearance=FlatButtons` 不染头带、
+     `SetWindowTheme` 对 TabControl 无效、`TabControl.Paint` 在 OwnerDraw 模式下不触发；
+     唯一可行方案 = `DrawMode=OwnerDrawFixed` + 每次 `DrawItem` **只填页签矩形之外的空白带**
+     （页签本体仍由系统画，避免自绘丢圆角/焦点框），`ItemSize = (0, Font.Height + 12)`
+     ——宽度传 0 让系统按文字量宽，否则文字被裁断（已实拍坐实）。
+6. **`Views/MainForm.Designer.cs`**：删掉 `lblSerial.BackColor = White`、`cmbModel.BackColor = White`
+   （白底改由主题桥接色接管，否则深色下两块死白）。
+7. **库（V1.14.5）**：新增 `KxBackdropProvider.cs`（`IKxBackdropProvider` + `KxBackdrop.FindProvider`
+   / `KxBackdrop.ComputeOrigin`），`KxIconButton` 改三级垫底，`KxTitleBar` 实现该接口 +
+   `HostArea` 恒透明 + `PaintGradientSlice` 开放；`Kaleidoscope.UI.WinForms` 版本 1.13.1 → 1.13.2。
+   详见库 `CHANGELOG.md` V1.14.5。
+
+### 优化点 / 踩过的坑
+
+- **垫底坐标系必须写对**：`Graphics` 是按钮局部坐标（裁剪区只有 `(0,0,w,h)`），
+  必须把世界坐标平移回容器坐标才能画对位置。**原点用父链累加 `Left/Top`，不要用 `PointToScreen`**
+  ——后者依赖窗口句柄，控件未显示时返回伪值（离屏探针实测恒 `(0,0)`，整组断言误报 FAIL），
+  而 WinForms 的 `AutoScroll` 本就靠移动子控件实现，累加在滚动容器里同样正确。
+  写反（`+origin` 平移 + 画 `(0,0,w,h)`）一个像素都不画，双缓冲未初始化内容就是
+  **纯黑按钮**（实拍坐实，排查花了一轮）。
+- **"融合"验证必须逐行取基准**：垂直渐变下每一行的背景色都不同，把多行混成一个众数基准
+  会误报差 12 级（本轮实测踩过）；正确做法是"每个采样点各自与该 y 行的众数色比较"。
+- **不要靠 `CopyFromScreen` 验证毛玻璃/渐变外的自绘控件**：本工程已有多处"截图假象"教训；
+  本次融合验证用**真实屏幕截图 + 同一 y 上五点采样**，逐行 `maxdiff` 判定。
+- **对比度判定阈值**：深色组按 WCAG 正文 4.5；蓝横幅白字 **3.15 判合规**
+  （大字号粗体标题 WCAG 只要求 ≥3.0，且品牌蓝是用户定的语义色），不改。
+- **`DrawToBitmap` 在浅色主题下画不出 TextBox 文字**，且不走 `Region` 裁剪 —— 目检以真实截屏为准。
+
+### 验证
+
+- Debug 构建零 error。
+- **运行时复验（深色，坐标算法改成父链累加后重跑）**：从真实屏幕截图自动找两个图标按钮的
+  品牌蓝墨迹包围盒（`x 2367..2423`、`y 14..29`）→ 反推 32px 壳矩形 → **按行**取背景基准
+  （`y=8/22/36` 分别是 `53,53,56 / 47,47,50 / 41,41,44`）→ 圆外 6 点 `maxdiff = 0`，无纯黑块；
+  纵向 `x=500` 渐变跨度 **53** 且单调；顶栏/显示区接缝 `d1=d2=d3=0`。
+- 真实屏幕截图（2560×1400）五点采样（`左外侧 | 左按钮内 | 按钮间隙 | 右按钮内 | 右外侧`），
+  `y = 8~44` 逐行 **maxdiff = 0**：浅色 `251,253,254 → 236,242,249`、深色 `55,55,59 → 38,38,40`，
+  按钮区与标题栏完全连续，无色差方板、无黑块。
+- 纵向渐变本体：深色顶栏 `y=4 → 54,54,58`、`y=44 → 38,38,40`（16 级），
+  接业务条 `38,38,40`、再接 `37,37,38` 背景，三段无硬边；浅色同样成立。
+- 回归：TestRunner ㊱ 组（顶栏渐变与深色可读性契约，含"自动垫底"子组）**39 通过 / 0 失败**；
+  其中自动垫底子组断言 `KxTitleBar` 实现 `IKxBackdropProvider`、`KxBackdrop.FindProvider`
+  跨 `HostArea` 找到标题栏、`HostArea.BackColor.A == 0`、**不设 `PadPainter`** 的离屏 `OnPaint`
+  圆外像素等于该位置渐变且带方向性，并锁死宿主源码不再出现 `PadPainter =` 接线。
+- 对比度探针（阈值 4.5）复跑：深色组每窗只剩蓝横幅白字 1 条（3.15，合规）；
+  右上角状态灯 黄字 **7.76** / 红字 **6.12**；浅色组剩余均为既有历史外观（按"浅色零变化"口径保留）。
+- 真实截图目检 12 个窗体/弹窗（设置 / 开发者模式 / 报表 / 点位表 / 目录树 / 窗口点位 /
+  登录 / 授权 / 转盘 / S7 配置 / 补录 / 扫码提醒），除数字框白块箭头（WinForms 无解，已定案）外无残留。
+
 ## V3.0.5（2026-12-15）修复"窗口有拍照、有归档却不显示图" + 日志改 UTF-8 BOM（库唯一写入者）
 
 > **来源**：① 用户查 12 月 14 日生产记录（型号 U171-A），发现 **1 号窗口没有图像**，

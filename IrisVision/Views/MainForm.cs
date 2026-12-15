@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
@@ -460,34 +461,68 @@ namespace IrisVision.Views
             btnAbout.Margin = new Padding(gap, 0, 0, 0);
 
             _appTitleBar.PerformLayout();
+
+            // 【V3.0.6 保留】HostArea 的宽度/位置刚由 0 变成实际值，强制它**整块**重绘一次。
+            // 库 V1.14.5 起 HostArea 恒为 Color.Transparent、按钮垫底也改由库自动完成，
+            // 但"控件宽度在构造期为 0、稍后才变成实际值"这件事没变——这类尺寸跳变下
+            // Windows 只会让新暴露的窄条失效（实测 Paint 的 clip 曾只有 {32,0,10,32}），
+            // 透明背景要用父控件像素补齐，整块重绘能保证一次到位、不留下半块旧像素。
+            // Refresh() = Invalidate + Update（同步画）；构造期无句柄时调用无副作用。
+            FlowLayoutPanel hostArea = _appTitleBar.HostArea;
+            if (hostArea != null) hostArea.Refresh();
         }
 
         /// <summary>
         /// 标题栏配色（V2.18.64）：跟随 AppTheme 的浅/深主题。
-        /// <para>浅色 = 与业务条同色（235,242,250），深色 = 45,45,48；系统三钮用正文色墨
-        /// （浅色栏上白色墨看不见——KxTitleBar 为此新增了 SystemButtonForeColor）。</para>
+        /// <para><b>V3.0.6 定稿：44px 自绘标题栏画<b>垂直渐变</b></b>——顶部
+        /// <see cref="AppTheme.TitleBarGradientTop"/>（浅色纯白 / 深色亮石墨灰）→ 底部
+        /// <see cref="AppTheme.TitleBar"/>（= 业务条底色），标题栏底边与业务条同色收尾，
+        /// 看不见接缝；业务条(48px)继续用同一个尾色，再往下是 <see cref="AppTheme.Background"/>
+        /// 显示区，只差 4 级亮度——整条顶栏像"从白渐渐融进淡蓝背景"。</para>
+        /// <para><b>三条不能改回去的红线</b>：</para>
+        /// <para>① <b>不画底部分割线</b>（<c>ShowBottomDivider=false</c>）——那条 1px Border 线
+        /// 正是用户实拍"顶栏和下面之间有条明晃晃的分割线、太丑"的来源；</para>
+        /// <para>② <b>业务条/状态栏不能跟着渐变</b>——上面 8 个 Label 与胶囊下拉/输入框都按
+        /// "父容器底色"铺底（纯色），父面板画渐变会让每个控件露出方块。它们只取渐变<b>尾色</b>；</para>
+        /// <para>③ <b>HostArea（登录/设置两个圆钮的容器）必须是透明 + 按钮自动垫渐变</b>——
+        /// 库 V1.14.5 起这套已在库内闭环：<c>KxTitleBar</c> 实现 <c>IKxBackdropProvider</c>，
+        /// <c>KxIconButton</c> 沿父链自动找到它、用同一份 <c>PaintGradientSlice</c> 重画按钮位置的渐变；
+        /// <c>HostArea</c> 在库内恒为 <c>Color.Transparent</c>（透明背景向父自绘要像素）。
+        /// <b>宿主不再需要设 <c>PadPainter</c>、不再需要手工画切片/拨回透明</b>——那样做只会
+        /// 在库升级后变成第二套重复逻辑（V3.0.6 首版曾在宿主手接，现已收回库层）。</para>
         /// </summary>
         private void ApplyAppTitleBarTheme()
         {
             if (_appTitleBar == null) return;
             try
             {
-                Color barBg = AppTheme.TitleBar;
-                _appTitleBar.GradientFrom = barBg;     // 同色渐变 = 纯色底（KxTitleBar 只有渐变画笔）
-                _appTitleBar.GradientTo = barBg;
+                Color barTop = AppTheme.TitleBarGradientTop;
+                Color barBottom = AppTheme.TitleBar;
+                _appTitleBar.GradientFrom = barTop;    // 顶部：浅色纯白 / 深色亮石墨
+                _appTitleBar.GradientTo = barBottom;   // 底部 = 业务条底色（无缝衔接）
+                _appTitleBar.GradientAngle = 90f;      // 90° = 从上到下（0° 是水平，看着像纯色）
                 _appTitleBar.TitleColor = AppTheme.TextPrimary;
-                _appTitleBar.ShowBottomDivider = true;
-                _appTitleBar.DividerColor = AppTheme.Border;
+                // 【V3.0.6 红线】绝不打开：1px 纯色线正是用户实拍"明晃晃的分割线、太丑"的来源。
+                // 想让层次更分明请调 TitleBarGradientTop/TitleBar 的色差，不要加回这里。
+                _appTitleBar.ShowBottomDivider = false;
                 _appTitleBar.SystemButtonForeColor = AppTheme.TextPrimary;
                 _appTitleBar.SystemButtonHoverColor = AppTheme.IsDark
                     ? Color.FromArgb(38, 255, 255, 255)
                     : Color.FromArgb(24, 52, 152, 219);      // 品牌蓝 9% 淡底
                 _appTitleBar.SystemButtonCloseHoverColor = Color.FromArgb(229, 72, 77);
 
+                // 【V3.0.6 图标按钮垫底：零配置，库内自动完成】
+                // KxIconButton.OnPaint 第 1 步必须先把整块矩形铺掉（不然圆壳/图标的抗锯齿
+                // 会混进双缓冲位图的未初始化像素 → 端头脏色），库 V1.14.5 起垫底按三级兜底：
+                //   ① 宿主显式 PadPainter → ② 沿父链自动找到 IKxBackdropProvider（本标题栏
+                //   即实现者，用同一份 PaintGradientSlice 重画按钮位置的渐变）→ ③ 父链纯色。
+                // 所以这里**不需要**再设 PadPainter / 算中间色 / 挂透明守卫：那套是库尚未
+                // 自动垫底时的手工兜底，现在接反而成了第二套重复逻辑（改渐变只改库一处）。
+                // HostArea 在库内恒为 Color.Transparent，按钮矩形里是"同一次渐变绘制"的
+                // 同一段，与左右两侧逐像素连续——这就是"两个圆钮背后不再有色差方板"的成因。
                 foreach (var btn in new[] { btnLogin, btnAbout })
                 {
                     if (btn == null) continue;
-                    btn.BackColor = barBg;                    // 铺父色兜底（圆边不脏）
                     // V2.18.65："更醒目"的关键一步——常态图标用品牌蓝（正文深灰太"安静"，
                     // 34px 的第一版仍像装饰）；蓝 = 可点操作，且与业务按钮同色系。
                     // 悬停换"浅色主题更深 / 深色主题更亮"的一档，保证两种底色上都看得出状态变化。
@@ -501,23 +536,73 @@ namespace IrisVision.Views
                     btn.Invalidate();
                 }
 
-                // HostArea（FlowLayoutPanel）自成一层实色底：按钮只负责铺"父色"，
-                // 而父色就是 HostArea.BackColor（KxThemeTokens 沿父链取第一个不透明底）。
-                // 库只在创建时把它同步成 bar.BackColor，宿主换肤后不会自己跟——
-                // 不手动同步的话，按钮圆外四角与两钮之间的缝隙会露出系统灰（浅蓝栏上的脏块）。
-                if (_appTitleBar.HostArea != null)
-                    _appTitleBar.HostArea.BackColor = barBg;
-
                 // 登录按钮右侧的角色等级文字也要跟着换肤（V2.18.66）：
                 // 库默认色是 kaleidoscope 自己的 Token，与本工程品牌色不是一套，
                 // 这里显式对齐 AppTheme（橙/蓝/灰三档，深浅主题各取可读的一档）。
                 ApplyLoginRoleTextColor();
+
+                // 【V3.0.6 红线】业务条的"库内自绘控件 + 普通 Label"必须在这里显式按主题上色。
+                // 原因：AppTheme.ApplyOne 对 Kaleidoscope.UI.WinForms 命名空间整体 return（库控件自管外观），
+                // 而业务条这批控件在 MainForm.Designer.cs 里写死了浅色值——
+                //   lblSerial / cmbModel 底 = Color.White、lblTotal/lblSerial 字 = 52,73,94，
+                // 深色主题下就成了"白底框 + 深蓝灰字压在 38,38,40 上"（实测"总数:"几乎看不见）。
+                // 所以深色可读性修复必须落在这里，不要指望 ApplyOne。
+                ApplyTitleBarStripTheme();
 
                 _appTitleBar.Invalidate();
             }
             catch (Exception ex)
             {
                 LogHelper.Warn("标题栏配色刷新失败（不影响功能）：" + ex.Message);
+            }
+        }
+
+        /// <summary>
+        /// 业务条（<c>pnlTitleBar</c>）按主题上色（V3.0.6 深色可读性修复）。
+        ///
+        /// <para><b>为什么单独一个方法</b>：业务条里混了四类控件，取色通道各不相同——</para>
+        /// <list type="number">
+        /// <item>普通 Label（"产品型号:"/"序列号:"/两条分隔线）：<see cref="AppTheme.ApplyOne"/> 会刷，
+        ///   但这里再刷一次，保证"首次构造"与"切主题"两条路径色值一致（不依赖遍历顺序）；</item>
+        /// <item>库自绘色块标签 <c>KxPillLabel</c>（总数）：ApplyOne 整体跳过库命名空间，
+        ///   设计器写死 52,73,94，深色下几乎不可见 → 必须宿主显式设 ForeColor
+        ///   （它自绘底取 BackColor=父容器色，所以只换字色即可融合）；</item>
+        /// <item>库自绘只读框 <c>KxPillDisplay</c>（序列号框）：**完全不读库色板**、构造默认白底深字，
+        ///   必须宿主把底/字/描边一起设成库色板值——与紧挨着的型号下拉同色，避免色差；</item>
+        /// <item>库自绘下拉 <c>KxPillComboBox</c>（型号）：底/字由库跟随 <c>KxThemeTokens</c> 自动换肤，
+        ///   宿主只把 Accent 对齐品牌蓝（库默认靛青与全站蓝不是一个色）。</item>
+        /// </list>
+        ///
+        /// <para><b>改这里之前先想</b>：业务条新增控件若是库内自绘件，多半也要在这里补一行——
+        /// <see cref="AppTheme.ApplyOne"/> 管不到库命名空间，设计器里设的浅色值会原样留到深色主题。</para>
+        /// </summary>
+        private void ApplyTitleBarStripTheme()
+        {
+            Color text = AppTheme.TextPrimary;
+
+            // ① 普通 Label：型号前缀 / 序列号前缀 / 两条分隔线。
+            if (lblProductPrefix != null) lblProductPrefix.ForeColor = text;
+            if (lblSerialTitle != null) lblSerialTitle.ForeColor = text;
+            if (lblSep1 != null) lblSep1.ForeColor = text;
+            if (lblSep2 != null) lblSep2.ForeColor = text;
+
+            // ② KxPillLabel（自绘胶囊，底色取父容器色）：只换字色。
+            //    OK/NG 两个实心色块**不碰**——绿/红底白字是语义色，由 StyleCountBadge 设定。
+            if (lblTotal != null) lblTotal.ForeColor = text;
+
+            // ③ KxPillDisplay 只读框：白色底是设计器遗留的浅色值，深色主题必须"深底亮字"。
+            if (lblSerial != null)
+            {
+                lblSerial.BackColor = AppTheme.KxInputBackground;
+                lblSerial.ForeColor = AppTheme.KxInputFore;
+                lblSerial.BorderColor = AppTheme.KxInputBorder;
+            }
+
+            // ④ KxPillComboBox：底/字/描边跟随库色板（库自己换肤），这里只统一强调色。
+            if (cmbModel != null)
+            {
+                cmbModel.Accent = AppTheme.PrimaryBlue;
+                cmbModel.Invalidate();
             }
         }
 
