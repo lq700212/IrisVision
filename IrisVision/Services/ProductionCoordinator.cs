@@ -183,13 +183,20 @@ namespace IrisVision.Services
 
         // ── 扫码通道 ──
         private readonly List<IScanner> _scanners = new List<IScanner>();
-        private volatile bool _serialReceived;  // 是否已收到 SN（扫码枪事件/手动输入置位）。
+        private volatile bool _serialReceived;  // 是否已收到本件有效 SN（扫码枪事件/手动输入置位）。
         //   V2.14.9 语义调整："已收到但尚未消费本轮"的码。扫码枪持续读码时码可能先于
         //   PLC 扫码请求到达，务必保留到本轮消费（BeginScanChannel 不再无条件清零）；
         //   消费后（StepScanChannel 写扫码 OK）即清，防残留污染下一轮。
         //   V2.14.9 加"码时间窗"：收到码时记录到达时刻 _serialArrivedUtc，BeginScanChannel 判断
         //   该码是否在"请求到达前 ScanCodeKeepMs 内"扫到——是→本件提前扫到，保留直接消费；
         //   否→上一件残留（重复扫/产品未离开/旧手动输入），丢弃重新等新码，杜绝串号/误 OK。
+        //   【V3.0.10 清码时机修正】以上"请求前 2s 内保留"只对人工输入（SetManualSerial）生效；
+        //   扫码枪来源的码只在"本件正在等码"（IsWaitingForSerial）期间才被 OnScannerCode 接收，
+        //   BeginScanChannel 对扫码枪残留一律作废（现场读码器 TCP 重连自动 LON 会吐旧码，曾被当本件 SN 上报）。
+        private bool _serialFromScanner;        // V3.0.10：_serialReceived 的来源（true=扫码枪事件，false=人工输入）。
+                                                //   只用来区分"是否在本件请求前收到的旧码"：扫码枪来源进
+                                                //   BeginScanChannel 必清，人工来源走 2s 码时间窗保留。
+                                                //   扫码枪读线程写、轮询线程读，值与 _serialReceived 同步更新。
         private DateTime _serialArrivedUtc;     // 最近一次收到码/手动输入的时刻（码时间窗判断用；
                                                 //   扫码枪工作线程写、轮询线程读，毫秒级偏差可接受）
         // V2.14.30：扫码枪"读码失败"标志（协调器感知 ScanFailed 事件）。
@@ -205,6 +212,7 @@ namespace IrisVision.Services
         private DateTime _lastScanRetryUtc;     // 上次重发 LON 的时刻（间隔控制）
         private bool _scanHooked;               // 是否已订阅扫码枪事件（防重复订阅）
         private DateTime _scanArriveUtc;        // 扫码请求受理时刻（判断 SN 等待超时）
+        private long _scanAcceptedUtcTicks;     // V3.0.10：最近一次受理 40001=1 的 UTC Ticks（Interlocked 读写，供 UI 展示"空闲期收码距上次受理多久"）
         // 本件扫码结果已写入 PLC 40004 的值（0=未写，1=OK，2=NG）。两种用途：
         //   ① 「人工补录覆盖」判断（V2.14.33）：扫码失败/超时写了 2 后，PLC 死等补录
         //      （不复位请求、不判 NG），操作员补录完成（_serialReceived 置位）时把 2 覆盖为 1，
@@ -279,11 +287,12 @@ namespace IrisVision.Services
         /// 超时写结果 2（扫码 NG）上报 PLC，避免流程卡死。</summary>
         private const int ScanWaitMs = 30000;
 
-        /// <summary>扫码码时间窗（毫秒，V2.14.9）：PLC 扫码请求到达前，该窗口内扫到的码视为
-        /// "本件提前扫到"予以保留（产品在枪前扫过、请求后到位）；窗口之外更早到达的码一律视为
-        /// 上一件残留（同件重复扫/产品未走开/操作员提前输的旧 SN）直接丢弃，防止串号、防止误 OK。
-        /// 取值权衡：过小会把"枪离到位远、间隔大"的本件码也当残留丢掉（复现 NG）；过大又防不住
-        /// 残留。现场若"过枪→PLC 请求"间隔明显大于 2s，请调大此值并同步注释。</summary>
+        /// <summary>扫码码时间窗（毫秒，V2.14.9；V3.0.10 起仅用于人工输入）：PLC 扫码请求到达前，该窗口内
+        /// 人工输入（SetManualSerial）的码视为"本件提前录入"予以保留；窗口之外更早的码丢弃防止串号。
+        /// 【V3.0.10 为什么不再对扫码枪码生效】现场读码器 TCP 重连会自动发 LON 读回上一件的旧码
+        /// （日志多次实锤），若还按 2s 窗保留，请求前一瞬吐出的旧码会被当成本件 SN 上界面/报 MES；
+        /// 扫码枪码改为只在 IsWaitingForSerial 期间由 OnScannerCode 接收（请求后触发 LON 新读到的码才认）。
+        /// 取值权衡：过小会把"先手输、后请求"的本件码当残留丢掉；过大又防不住手输残留。</summary>
         private const int ScanCodeKeepMs = 2000;
 
         /// <summary>扫码失败最大重试次数（V2.15.24）：首次 ERROR 后自动重发 LON 重试，
@@ -336,6 +345,38 @@ namespace IrisVision.Services
         public string LatestSerialNumber { get; set; } = "";
 
         /// <summary>
+        /// 当前是否处于扫码通道（`_activeCh == ChScan`，V3.0.10）。注意：通道在"已出结果、等 PLC 复位"
+        /// 步骤（`_chStep == 1`）里仍是 ChScan；若要判断"收到的码是不是本件有效码"，
+        /// 请用 <see cref="IsWaitingForSerial"/>（UI 收码受理快照与协调器收码门控都用它）。
+        /// `_activeCh` 由轮询线程写、volatile 保证可见。
+        /// </summary>
+        public bool IsScanChannelActive => _activeCh == ChScan;
+
+        /// <summary>
+        /// 当前是否正在等待本件有效 SN（V3.0.10，读码器码的受理门控）：
+        ///   ① 步骤 0：已收到 PLC 扫码请求（40001=1）、正在等 SN；
+        ///   ② 步骤 1 且已写结果 2：扫码失败/超时等人工补录期间，读码器若恢复吐出真码仍可拿来覆盖 2→1。
+        /// 其余时段（空闲、相机拍照中、步骤1 已写结果 1）读码器推来的码一律不是本件 SN——
+        /// 现场读码器 TCP 重连会自动发 LON 读回旧码/缓存重发，绝不能串进本件（会污染界面与 MES）。
+        /// 三个字段都是 volatile，跨线程读安全；只读观测，不改变任何握手动作。
+        /// </summary>
+        public bool IsWaitingForSerial =>
+            _activeCh == ChScan && (_chStep == 0 || _scanResultWritten == 2);
+
+        /// <summary>
+        /// 最近一次受理 PLC 扫码请求（40001=1）的 UTC 时刻（V3.0.10；从未受理返回 default）。
+        /// 仅供 UI/排查日志说明"空闲期收到码时距上次受理多久"；用 Interlocked 存 Ticks，跨线程读不撕裂。
+        /// </summary>
+        public DateTime ScanChannelAcceptedUtc
+        {
+            get
+            {
+                long ticks = Interlocked.Read(ref _scanAcceptedUtcTicks);
+                return ticks > 0 ? new DateTime(ticks, DateTimeKind.Utc) : default(DateTime);
+            }
+        }
+
+        /// <summary>
         /// 手动输入/更新当前产品序列号（V1.12.17，UI 线程调用）。
         /// 与扫码枪收码等效：置 _serialReceived=true，处于"扫码等 SN"通道时下一拍即完成扫码。
         /// 【V2.14.9】同步记录到达时刻 _serialArrivedUtc，纳入码时间窗判定（否则手动输入的码
@@ -344,8 +385,9 @@ namespace IrisVision.Services
         public void SetManualSerial(string code)
         {
             LatestSerialNumber = code ?? "";
-            _serialReceived = true;
+            _serialFromScanner = false;   // V3.0.10：人工来源（BeginScanChannel 只作废扫码枪残留，保留人工码的 2s 时间窗）
             _serialArrivedUtc = DateTime.UtcNow;
+            _serialReceived = true;
             LogHelper.Info("手动输入序列号：" + LatestSerialNumber);
         }
 
@@ -477,11 +519,21 @@ namespace IrisVision.Services
 
         /// <summary>扫码枪读码事件（工作线程）：置"本次 SN 已到"标志，扫码通道据此推进。
         /// 【V2.14.9】同步记录码到达时刻 _serialArrivedUtc——BeginScanChannel 靠它判断该码
-        /// 是否在"请求前 ScanCodeKeepMs 窗口内"（本件提前扫到）还是"更早的残留"（丢弃防串号）。</summary>
+        /// 是否在"请求前 ScanCodeKeepMs 窗口内"（本件提前扫到）还是"更早的残留"（丢弃防串号）。
+        /// 【V3.0.10 门控与同步写码】只在"本件正在等码"（IsWaitingForSerial）时受理：
+        ///   ① 空闲期/已出结果后读码器推来的码（TCP 重连自动 LON 读回旧码、缓存重发）一律忽略，
+        ///      不再置 _serialReceived，更不改 LatestSerialNumber/界面（现场"界面显示旧码"根因之一）；
+        ///   ② 受理时先同步写 LatestSerialNumber，最后再置 volatile 的 _serialReceived=true——
+        ///      旧实现 LatestSerialNumber 要等 UI 线程异步 OnSerialScannedUi 才改，轮询线程可能抢先
+        ///      读到旧值完成"扫码 OK"，把旧码上报给 S7/MES（竞态串号）。
+        /// </summary>
         private void OnScannerCode(object sender, string code)
         {
-            _serialReceived = true;
+            if (!IsWaitingForSerial) return;
+            LatestSerialNumber = code ?? "";
+            _serialFromScanner = true;
             _serialArrivedUtc = DateTime.UtcNow;
+            _serialReceived = true;   // 必须最后写（volatile 释放语义：轮询线程看到 true 时上面字段已可见）
         }
 
         /// <summary>
@@ -498,6 +550,10 @@ namespace IrisVision.Services
         /// </summary>
         private void OnScannerFail(object sender, string text)
         {
+            // V3.0.10：只在"本件正在等码"时处理读码失败（重发 LON 重试 / 置失败标志）。
+            // 空闲期读码器无码/重连状态推来的 ERROR 不是本件扫码结果——旧实现空闲期会自动重发 LON 重试
+            // （反过来又触发读码器吐旧码/错误）并把计数留到下一件；收码层日志照打，这里直接忽略。
+            if (!IsWaitingForSerial) return;
             int count = Interlocked.Increment(ref _scanRetryCount);
             if (count <= ScanRetryMaxCount)
             {
@@ -730,10 +786,16 @@ namespace IrisVision.Services
         ///      输的旧 SN），直接保留会造成串号或误 OK。故引入**码时间窗**——只保留"请求到达前
         ///      ScanCodeKeepMs(2s) 内"扫到的码（视为本件提前扫到，下一步轮询立即消费出 OK）；
         ///      窗口之外更早的码一律丢弃，重新等本件新码。
-        ///   ③ 真正的清零改到"码已消费后"（StepScanChannel OK 分支写结果 1 时），消费即清。</summary>
+        ///   ③ 真正的清零改到"码已消费后"（StepScanChannel OK 分支写结果 1 时），消费即清。
+        /// 【V3.0.10 清码时机修正】现场读码器 TCP 重连后会自动发 LON 并读回旧码，旧语义的
+        ///   "请求前 2s 内的码都算本件"会把空闲期旧码当本件 SN（上界面、上报 S7/MES）。现在：
+        ///   - 扫码枪来源的码只在 IsWaitingForSerial（本件等码/等补录）期间由 OnScannerCode 接收，
+        ///     BeginScanChannel 对扫码枪残留一律作废；
+        ///   - 人工输入（SetManualSerial）保留"请求前 ScanCodeKeepMs 内提前输入"的老能力。</summary>
         private void BeginScanChannel()
         {
             _activeCh = ChScan;
+            Interlocked.Exchange(ref _scanAcceptedUtcTicks, DateTime.UtcNow.Ticks);   // V3.0.10：记受理时刻（UI 区分"本件码/空闲期码"用）
             _idleSinceUtc = default(DateTime);   // V3.0.7：收到请求 = 空闲结束（空闲心跳起点复位）
             _chStep = 0;                    // 步骤0：等 SN
             _scanArriveUtc = DateTime.UtcNow;   // 超时基准：本轮扫码请求到达时刻（30s 判 NG 用）
@@ -747,11 +809,21 @@ namespace IrisVision.Services
             //    上一件的值；正常 PLC 刚发请求不会立刻去读结果，故可接受。若现场 PLC 真这么干，
             //    需要在 PLC 侧改成"请求上升沿之后才读结果"。
             int prevScanResult = _scanResultWritten;
+            // V3.0.10 审计原因：区分"上一件残留"与"协调器重建后从站里还挂着上一代的 1/2"，
+            // 写 0 的审计日志里一眼看出这次清 0 是在清谁（只读观测，下面的无条件写 0 语义不变）。
+            int plcRawScanResult = _plc.ReadScanResult();
+            _plc.SetNextScanResultReason(prevScanResult != 0
+                ? $"新件开始（上一件曾写 {prevScanResult}）"
+                : (plcRawScanResult != 0
+                    ? $"协调器重建后清残留（从站原有 {plcRawScanResult}）"
+                    : "新件开始（上一件未写结果/已为 0）"));
             // 无条件清一次：协调器重建（切型号/热更）后字段会归 0，但从站的 40004 可能还挂着
             // 上一代协调器写的 1/2，只有无条件清才能保证"本件结果还没出时寄存器就是 0"。
             _plc.WriteScanResult(0);
             if (prevScanResult != 0)
                 LogHelper.Info($"新件开始：先把上一件扫码结果复位 0（上一件曾写 {prevScanResult}）");
+            else if (plcRawScanResult != 0)
+                LogHelper.Info($"新件开始：协调器重建后清掉从站残留的扫码结果 {plcRawScanResult}（40004 复位 0）");
             _scanResultWritten = 0;         // 本件扫码结果尚未写入（上一件的值已在上方随寄存器一起复位）
             _scanResultWriteUtc = default(DateTime);   // V3.0.9：本件写结果时刻从头记，避免沿用上一件的时刻
             _scanReqResetSeen = false;      // V2.14.41：新一轮开始时"PLC 已复位请求"尚未观察（边沿确认）
@@ -795,11 +867,20 @@ namespace IrisVision.Services
             try { _report?.BeginPiece(_productModel, CountActiveStations()); }
             catch (Exception ex) { LogHelper.Warn("本地报表开始新件失败（不影响生产流程）：" + ex.Message); }
 
-            // 码时间窗过滤（V2.14.9）：已有码，但太旧（超过请求前 ScanCodeKeepMs）→ 当残留丢弃。
+            // 【V3.0.10 清码时机修正】新件只认"本件请求之后新读到的码"：
+            //   ① 扫码枪来源的残留一律作废（现场读码器 TCP 重连自动 LON 会读回旧码/缓存重发；
+            //      OnScannerCode 已按 IsWaitingForSerial 门控不收空闲码，这里再兜底清一次——
+            //      例如上一件结果=2 等补录期间收到的码没被消费就复位了请求）。
+            //   ② 人工输入（SetManualSerial）保留 V2.14.9 的码时间窗（操作员明确动作，"先手输、后请求"仍可用）。
+            if (_serialFromScanner)
+            {
+                _serialReceived = false;
+                _serialFromScanner = false;
+            }
             if (_serialReceived &&
                 (DateTime.UtcNow - _serialArrivedUtc).TotalMilliseconds > ScanCodeKeepMs)
             {
-                LogHelper.Warn($"丢弃超过码时间窗({ScanCodeKeepMs}ms)的残留码（上一件残留/重复扫/旧手动输入），重新等待本件扫码");
+                LogHelper.Warn($"丢弃超过码时间窗({ScanCodeKeepMs}ms)的残留手动输入码，重新等待本件扫码/补录");
                 _serialReceived = false;
             }
 
@@ -819,7 +900,7 @@ namespace IrisVision.Services
                 // 无扫码枪：SN 走手动输入（SetManualSerial），等待期间不报超时误伤
                 SetState("PLC 请求扫码：等待手动输入 SN", "PLC scan request: waiting for manual SN input");
             }
-            LogHelper.Info("收到 PLC 扫码请求（40001=1）");
+            LogHelper.Info($"收到 PLC 扫码请求（40001=1）：件 #{_pieceSeq}，受理时刻 {_scanArriveUtc.ToLocalTime():HH:mm:ss.fff}");
         }
 
         /// <summary>
@@ -864,25 +945,27 @@ namespace IrisVision.Services
                 // （请求前枪已扫到码），这里立即走 OK——不丢已到手的码。
                 if (_serialReceived)
                 {
+                    // V3.0.10：本拍 SN 只取一次快照，后续上报 S7 / 本地报表 / 日志全部用同一个局部变量，
+                    // 避免中途被别的线程改写 LatestSerialNumber 造成"日志/界面新码、上报旧码"的串号。
+                    string sn = LatestSerialNumber ?? "";
                     _plc.WriteProductModel(_productModel);
                     // V2.18.22：SN 只交给 S7-300 中转（MES 从 DB1 读），汇川 PLC 不再有 SN 区。
                     // DeliverSerialNumber 内部只更新 S7 缓存 + 本地报表，微秒级不阻塞扫码通道。
                     // 【V2.18.5 顺序红线】先 BeginS7Piece（重置本批 _resultReady/_result）再
                     // DeliverSerialNumber（改 _serial）——反过来的话，后台写线程可能在两者之间
                     // 读到"新 SN + 上一批旧判定（_resultReady 仍为 true）"，把错配数据发给 MES。
-                    BeginS7Piece(LatestSerialNumber);
-                    DeliverSerialNumber(LatestSerialNumber);
-                    _plc.WriteScanResult(1);      // 扫码 OK
+                    BeginS7Piece(sn);
+                    DeliverSerialNumber(sn);
+                    _plc.WriteScanResult(1, "扫码OK");   // 扫码 OK（V3.0.10 带原因进审计日志）
                     _scanResultWriteUtc = DateTime.UtcNow;   // V2.14.43：记扫码结果写时刻（排查日志）
                     _scanResultWritten = 1;       // V2.14.33：记录本轮已写入的结果值（供补录覆盖判断）
                     _serialReceived = false;      // V2.14.9：码已消费即清零，防止残留 true 污染下一轮
-                                                 // （否则下一轮 BeginScanChannel 不清，会把上一轮的码
-                                                 //  当成新一轮的 SN 误报 OK——见 BeginScanChannel 注释）
+                    _serialFromScanner = false;   // V3.0.10：来源标记同步清
                     _chStep = 1;
                     SetState("扫码完成，等待 PLC 复位请求", "Scan complete, waiting for PLC reset");
-                    LogHelper.Info($"扫码 OK：SN={LatestSerialNumber}，已上报型号[{_productModel}]、SN 与结果(1)");
+                    LogHelper.Info($"扫码 OK：SN={sn}，已上报型号[{_productModel}]、SN 与结果(1)");
                     // 【V3.0.7 件轨迹】扫码结果落点（四条扫码分支各一条，便于件级时间线 grep）
-                    LogHelper.Info($"【件轨迹】#{_pieceSeq} 扫码 OK：SN={LatestSerialNumber}，扫码结果已写 1（等待 PLC 读走）");
+                    LogHelper.Info($"【件轨迹】#{_pieceSeq} 扫码 OK：SN={sn}，扫码结果已写 1（等待 PLC 读走）");
                 }
                 else if (_serialErrorSeen)
                 {
@@ -898,10 +981,11 @@ namespace IrisVision.Services
                     // 后续人工补录拿到 SN 时会再 BeginPiece 一次（此时上一批已无未结算数据，无副作用）。
                     BeginS7Piece("");
                     DeliverSerialNumber("");      // 本件无有效 SN
-                    _plc.WriteScanResult(2);      // 扫码结果=2（通知 PLC：扫码失败，等待人工补录）
+                    _plc.WriteScanResult(2, "扫码失败（读码失败）");      // 扫码结果=2（通知 PLC：扫码失败，等待人工补录）
                     _scanResultWriteUtc = DateTime.UtcNow;   // V2.14.43：记扫码结果写时刻（排查日志）
                     _scanResultWritten = 2;       // V2.14.33：记录本轮已写入的结果值（供补录覆盖判断）
                     _serialErrorSeen = false;     // 已消费，清理失败标志
+                    _serialFromScanner = false;   // V3.0.10：无有效 SN，来源标记同步清
                     _chStep = 1;
                     LogHelper.Warn("扫码枪读码失败，结果已写 2 通知 PLC（PLC 死等人工补录）");
                     // 【V3.0.7 件轨迹】无 SN 分支也要留痕——现场若「21 点位全 OK 却不放行」，
@@ -919,9 +1003,10 @@ namespace IrisVision.Services
                     // V2.18.5：同上——按"下一批（无 SN）"结算上一批并重置。
                     BeginS7Piece("");
                     DeliverSerialNumber("");      // 超时无码
-                    _plc.WriteScanResult(2);      // 扫码结果=2（通知 PLC：超时无码，等待人工补录）
+                    _plc.WriteScanResult(2, "扫码失败（等码超时）");      // 扫码结果=2（通知 PLC：超时无码，等待人工补录）
                     _scanResultWriteUtc = DateTime.UtcNow;   // V2.14.43：记扫码结果写时刻（排查日志）
                     _scanResultWritten = 2;       // V2.14.33：记录本轮已写入的结果值（供补录覆盖判断）
+                    _serialFromScanner = false;   // V3.0.10：超时无有效 SN，来源标记同步清
                     _chStep = 1;
                     LogHelper.Warn($"扫码等待 SN 超时（{ScanWaitMs}ms），结果已写 2 通知 PLC（等待人工补录）");
                     // 【V3.0.7 件轨迹】同上：超时丢码路径也必须出现在件级时间线里。
@@ -949,16 +1034,18 @@ namespace IrisVision.Services
                 // target=Mes 不写本区、补录 SN 改走 MES 上传（后台异步）。
                 // V2.18.5：补录=拿到本件真实 SN，重新开启 S7 批次（扫码失败时那次是空 SN 批次，
                 // 还没拍任何点位，故不会结算/丢数据），让 MES 侧拿到正确条码。
-                BeginS7Piece(LatestSerialNumber);
-                DeliverSerialNumber(LatestSerialNumber);
-                _plc.WriteScanResult(1);          // 覆盖：2(NG) → 1(OK)
+                string sn = LatestSerialNumber ?? "";   // V3.0.10：本拍 SN 一次快照，全程同一值
+                BeginS7Piece(sn);
+                DeliverSerialNumber(sn);
+                _plc.WriteScanResult(1, "人工补录 2→1");          // 覆盖：2(NG) → 1(OK)（V3.0.10 带原因进审计日志）
                 _scanResultWriteUtc = DateTime.UtcNow;   // V2.14.43：记扫码结果写时刻（排查日志，补录覆盖也算一次写）
                 _scanResultWritten = 1;
                 _serialReceived = false;          // 补录的码已消费，防残留污染下一轮
+                _serialFromScanner = false;       // V3.0.10：来源标记同步清
                 SetState("扫码 OK（人工补录），等待 PLC 复位请求", "Scan OK (manual entry), waiting for PLC reset");
-                LogHelper.Info($"人工补录完成：SN={LatestSerialNumber} 已写入 PLC，扫码结果已由 2 覆盖为 1");
+                LogHelper.Info($"人工补录完成：SN={sn} 已写入 PLC，扫码结果已由 2 覆盖为 1");
                 // 【V3.0.7 件轨迹】补录是"卡住的件被救活"的关键节点，件级时间线必须有。
-                LogHelper.Info($"【件轨迹】#{_pieceSeq} 人工补录接管：SN={LatestSerialNumber}，"
+                LogHelper.Info($"【件轨迹】#{_pieceSeq} 人工补录接管：SN={sn}，"
                     + "扫码结果已由 2 覆盖为 1（本件流程继续）");
             }
             // 【V2.14.41 复位确认改"边沿记忆"】PLC 扫描加快后，"请求=0"可能只保持极短窗口、
@@ -967,7 +1054,19 @@ namespace IrisVision.Services
             // PLC 改成 1 与否都在这里执行"复位结果+释放通道"（下一拍请求由 PollNewRequest 受理）。
             bool scanOk = _plc.ReadScanRequest(out bool still);
             if (scanOk && !still)
+            {
+                if (!_scanReqResetSeen)
+                {
+                    // V3.0.10：首次观察到 PLC 复位请求边沿（40001=0）留一条明确回执日志（含件号/结果/距写结果毫秒），
+                    // 现场排查"PLC 读不到结果"时不用再从多行日志里推断握手走到哪一步。
+                    LogHelper.Info($"【件轨迹】#{_pieceSeq} 观察到 PLC 复位扫码请求边沿（40001=0）："
+                        + $"本件结果={_scanResultWritten}，"
+                        + (_scanResultWriteUtc == default(DateTime)
+                            ? "尚未写结果"
+                            : $"距写结果 {(int)(DateTime.UtcNow - _scanResultWriteUtc).TotalMilliseconds}ms"));
+                }
                 _scanReqResetSeen = true;         // 观察到一次"请求复位为 0"即视为已复位（边沿记忆）
+            }
             if (_scanReqResetSeen)
             {
                 // 【V3.0.9 不在这里清 40004，改到下一件 BeginScanChannel 才清】

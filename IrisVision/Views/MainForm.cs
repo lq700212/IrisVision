@@ -115,6 +115,15 @@ namespace IrisVision.Views
         private static readonly TimeSpan ScannerFailPromptThrottle = TimeSpan.FromSeconds(30);
         private DateTime _lastScannerFailPromptUtc = DateTime.MinValue;
 
+        // 标题栏序列号框"未受理码"状态（V3.0.10）：扫码枪在无 PLC 扫码请求（40001≠1）的空闲期推来的码
+        // （常见于 TCP 重连自动重发 LON 读回旧码、读码器自行读码）不是本件上报的 SN——仅显示并加"未受理"
+        // 前缀 + 橙棕警示配色（见 OnSerialScanned / ApplyTitleBarStripTheme），避免与正常受理码混淆。
+        // 只在 UI 线程读写；OnRoundStarted / 人工补录成功 / 正常受理码 / 协调器重建 / 标题栏重建时复位。
+        private bool _serialUnaccepted;
+        // V3.0.10：最近一次"空闲期收到的未受理码"文本（只用于「未受理 · xxx」显示与切换语言时重拼前缀；
+        // 它绝不是本件 SN，不会进 LatestSerialNumber/S7/MES/报表）。已受理码/人工补录/新一轮开始/标题栏重建时清空。
+        private string _lastUnacceptedCode = "";
+
         // 扫码枪异常弹窗"今日不再提醒"（V2.14.32 增强）：操作员在 ScannerFailForm 勾选后，
         // 记录当天日期，当日后续扫码枪失败一律不弹窗（业务 NG 判定照旧、日志照记），次日自动恢复。
         private DateTime _scannerFailMuteDate = DateTime.MinValue;
@@ -591,11 +600,23 @@ namespace IrisVision.Views
             if (lblTotal != null) lblTotal.ForeColor = text;
 
             // ③ KxPillDisplay 只读框：白色底是设计器遗留的浅色值，深色主题必须"深底亮字"。
+            //    【V3.0.10 未受理码】空闲期扫码枪推来的码不是本件 SN，用橙棕警示配色区分（深/浅各一套，
+            //    可读性均满足正文对比度）；复位后回到库默认输入框配色（KxInputBackground/Fore/Border）。
             if (lblSerial != null)
             {
-                lblSerial.BackColor = AppTheme.KxInputBackground;
-                lblSerial.ForeColor = AppTheme.KxInputFore;
-                lblSerial.BorderColor = AppTheme.KxInputBorder;
+                if (_serialUnaccepted)
+                {
+                    lblSerial.BackColor = AppTheme.IsDark ? Color.FromArgb(68, 54, 32) : Color.FromArgb(255, 244, 229);
+                    lblSerial.ForeColor = AppTheme.IsDark ? Color.FromArgb(255, 204, 128) : Color.FromArgb(154, 85, 8);
+                    lblSerial.BorderColor = Color.FromArgb(240, 173, 78);   // PLC 黄（橙）描边，与警示语气一致
+                }
+                else
+                {
+                    lblSerial.BackColor = AppTheme.KxInputBackground;
+                    lblSerial.ForeColor = AppTheme.KxInputFore;
+                    lblSerial.BorderColor = AppTheme.KxInputBorder;
+                }
+                lblSerial.Invalidate();   // 自绘控件换色后立即重绘（含切主题/复位纯码时）
             }
 
             // ④ KxPillComboBox：底/字/描边跟随库色板（库自己换肤），这里只统一强调色。
@@ -819,7 +840,10 @@ namespace IrisVision.Views
                 string code = dlg.SerialNumber.Trim();
                 if (string.IsNullOrEmpty(code)) return;                // 弹窗本身已拦截空输入，双保险
                 _coordinator.SetManualSerial(code);
+                _serialUnaccepted = false;      // V3.0.10：人工补录是操作员明确动作，恢复纯码 + 默认配色
+                _lastUnacceptedCode = "";
                 if (lblSerial != null) lblSerial.Text = code;
+                ApplyTitleBarStripTheme();
                 LogHelper.Info($"手动输入序列号：{code}");
             }
         }
@@ -842,6 +866,8 @@ namespace IrisVision.Views
             // 弹窗录入，V2.14.6；V2.14.7 由 TextBox 换回 Label）；有值显示值，没有则框内留空
             // （不写"待扫码"），标题+框整体由开关控制显隐
             lblSerialTitle.Text = I18n.T("序列号:", "Serial:");
+            _serialUnaccepted = false;   // V3.0.10：标题栏字段重建（构造/热更）回初始态——纯码 + 默认配色
+            _lastUnacceptedCode = "";
             lblSerial.Text = _coordinator.LatestSerialNumber;
 
             // ② 标题栏 OK/NG 计数高亮（V1.5.0 现场反馈"彩色数字不够醒目"）：
@@ -1488,6 +1514,10 @@ namespace IrisVision.Views
                 windowCount, _s7Relay, _report);   // V2.18.0/V2.18.2：切型号只重建协调器，_s7Relay/_report 复用同一实例
             _coordinator.AttachScanners(_scanners);
             _coordinator.LatestSerialNumber = serial;
+            _serialUnaccepted = false;   // V3.0.10：重建协调器后无"未受理"状态，序列号框恢复纯码 + 默认配色
+            _lastUnacceptedCode = "";
+            if (lblSerial != null) lblSerial.Text = serial;
+            ApplyTitleBarStripTheme();
             SubscribeCoordinatorEvents();
             _coordinator.Start();
 
@@ -1966,23 +1996,76 @@ namespace IrisVision.Views
             _ok = 0;
             _ng = 0;
             RefreshTitle();
+            // V3.0.10：新一轮受理（40001=1）= 新一件开始，上一件码 / 空闲期未受理码都不再代表当前件：
+            //   清掉"未受理"状态并把序列号框留空，等本件真码到来再显示（扫码枪/人工补录都会填）。
+            //   旧实现这里显示 _coordinator.LatestSerialNumber（上一件码），配合读码器空闲吐旧码，
+            //   现场看到的就是"新件开始了界面还是旧码、没更新"。
+            _serialUnaccepted = false;
+            _lastUnacceptedCode = "";
+            if (lblSerial != null) lblSerial.Text = "";
+            ApplyTitleBarStripTheme();
         }
 
         /// <summary>
         /// 扫到一条条码：更新当前产品序列号并刷新标题栏（V1.8.0 接入）。
         /// 事件来自扫码枪工作线程，统一 Invoke 回 UI 线程。
+        /// 【V3.0.10 区分"本件受理"与"空闲期未受理"】扫到码的瞬间取协调器状态（工作线程即可安全读，
+        /// IsWaitingForSerial 底层是 volatile）：处于"本件等码"（步骤0 等 SN，或已写 2 等补录）→ 纯码正常显示；
+        /// 其余（空闲/拍照中/已出结果）→ 仅提示并加"未受理"前缀 + 橙棕警示色，日志 Warn 带距上次受理时长。
+        /// 为什么不在 UI 线程再判断：BeginInvoke 排队期间通道可能已结束，瞬间快照才是收码那一刻的真相。
+        /// 业务判定不受影响：扫码枪码仅在协调器 IsWaitingForSerial 期间由 OnScannerCode 接收（见其注释），
+        /// 空闲期读码器自动吐的旧码不会成为本件 SN、也不会传给 S7/MES。
         /// </summary>
         private void OnSerialScanned(object sender, string code)
         {
             if (IsDisposed) return;
+            bool acceptedAtArrival = _coordinator != null && _coordinator.IsWaitingForSerial;
+            DateTime acceptedUtc = _coordinator != null ? _coordinator.ScanChannelAcceptedUtc : default(DateTime);
             if (InvokeRequired)
             {
-                BeginInvoke(new Action<object, string>(OnSerialScanned), sender, code);
+                BeginInvoke(new Action<object, string, bool, DateTime>(
+                    OnSerialScannedUi), sender, code, acceptedAtArrival, acceptedUtc);
                 return;
             }
-            _coordinator.LatestSerialNumber = code;
-            if (lblSerial != null) lblSerial.Text = code;
-            LogHelper.Info("当前产品序列号：" + code);
+            OnSerialScannedUi(sender, code, acceptedAtArrival, acceptedUtc);
+        }
+
+        /// <summary>OnSerialScanned 的 UI 线程落地（V3.0.10 拆出：把收码瞬间的受理快照带进来）。</summary>
+        private void OnSerialScannedUi(object sender, string code, bool acceptedAtArrival, DateTime acceptedUtc)
+        {
+            if (IsDisposed) return;
+            if (acceptedAtArrival)
+            {
+                // 本件有效码：协调器 OnScannerCode 已在收码瞬间同步写入 LatestSerialNumber（不依赖 UI 线程）；
+                // 这里同步显示与日志（同值重写兜底，防事件顺序差异）。
+                _coordinator.LatestSerialNumber = code;
+                _serialUnaccepted = false;
+                _lastUnacceptedCode = "";
+                if (lblSerial != null) lblSerial.Text = code;
+                ApplyTitleBarStripTheme();
+                LogHelper.Info("当前产品序列号：" + code);
+                return;
+            }
+            // 【V3.0.10】未受理码（空闲期 / 已出结果后读码器推来的码，常见于 TCP 重连自动 LON 读回旧码）：
+            // 只显示带"未受理 · "前缀 + 橙棕配色提示并打 Warn；绝不改协调器 LatestSerialNumber（否则
+            // 旧码会污染界面/下一件），协调器 OnScannerCode 也已按 IsWaitingForSerial 门控丢弃该码。
+            _serialUnaccepted = true;
+            _lastUnacceptedCode = code ?? "";
+            if (lblSerial != null) lblSerial.Text = UnacceptedSerialPrefix() + _lastUnacceptedCode;
+            ApplyTitleBarStripTheme();
+            string when = acceptedUtc == default(DateTime)
+                ? "尚未受理过 PLC 扫码请求（40001≠1）"
+                : $"距上次受理 PLC 扫码请求已 {(int)(DateTime.UtcNow - acceptedUtc).TotalSeconds}s（当前不在等码阶段）";
+            LogHelper.Warn($"扫码枪读到 [{code}] 但当前不在等码阶段：{when}；仅提示、未作为本件 SN 上报（空闲/重连推码不会进入本件）");
+        }
+
+        /// <summary>
+        /// 标题栏序列号框"未受理"前缀（V3.0.10，随语言切换）：空闲期扫码枪推来的码不是本件上报的 SN，
+        /// 显示时加此前缀（配色见 ApplyTitleBarStripTheme 的 _serialUnaccepted 分支）。
+        /// </summary>
+        private static string UnacceptedSerialPrefix()
+        {
+            return I18n.T("未受理 · ", "unaccepted · ");
         }
 
         /// <summary>
@@ -2004,9 +2087,25 @@ namespace IrisVision.Views
         private void OnScannerFailPrompt(object sender, string text)
         {
             if (IsDisposed) return;
+            // V3.0.10：在事件工作线程先快照"当前是否本件在等码"（协调器 IsWaitingForSerial）。
+            // 空闲期读码器无码/重连状态推来的 ERROR 不是本件失败——旧实现会弹"结果已写 2，请人工补录"，
+            // 而实际上 PLC 根本没发扫码请求，纯属误扰操作员（现场日志多次实锤）。
+            bool waiting = _coordinator != null && _coordinator.IsWaitingForSerial;
             if (InvokeRequired)
             {
-                BeginInvoke(new Action<object, string>(OnScannerFailPrompt), sender, text);
+                BeginInvoke(new Action<object, string, bool>(OnScannerFailPromptUi), sender, text, waiting);
+                return;
+            }
+            OnScannerFailPromptUi(sender, text, waiting);
+        }
+
+        /// <summary>OnScannerFailPrompt 的 UI 线程落地（V3.0.10 拆出：带收事件瞬间"是否在等码"快照）。</summary>
+        private void OnScannerFailPromptUi(object sender, string text, bool waiting)
+        {
+            if (IsDisposed) return;
+            if (!waiting)
+            {
+                LogHelper.Warn("扫码枪读码失败（当前不在等码阶段，判定为非本件失败，不弹补录提醒）：" + text);
                 return;
             }
 
@@ -2343,6 +2442,10 @@ namespace IrisVision.Views
                 string.IsNullOrWhiteSpace(_config.Display.ProductModelPrefix) ? "产品型号" : _config.Display.ProductModelPrefix,
                 "Model") + ":";
             lblSerialTitle.Text = I18n.T("序列号:", "Serial:");
+            // V3.0.10：未受理码的"未受理"前缀随语言刷新（已受理/正常码保持纯码文本）。
+            // 注意用 UI 线程保存的 _lastUnacceptedCode 重拼——未受理码不再写协调器 LatestSerialNumber。
+            if (_serialUnaccepted && lblSerial != null)
+                lblSerial.Text = UnacceptedSerialPrefix() + _lastUnacceptedCode;
             // 登录按钮（V2.18.16）：文本随会话状态——未登录"登录"，已登录显示账号名（过长截断）。
             // 单独抽方法：切语言、登录成功、退出登录三处都要刷，避免三处各写一遍。
             // 【V2.18.64】图标按钮不再显示文字，改用 ToolTip 文案表达账号与角色；

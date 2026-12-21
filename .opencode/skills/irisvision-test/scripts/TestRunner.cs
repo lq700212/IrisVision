@@ -212,6 +212,7 @@ internal static class TestRunner
         if (Want("TestTopBarThemeContracts")) TestTopBarThemeContracts(); // ㊱ V3.0.6 顶栏渐变/图标按钮垫底/页签自绘/源码防回退（离屏绘制，结尾还原浅色）
         if (Want("TestPieceTraceLog"))      TestPieceTraceLog();        // ㊲ V3.0.7 件轨迹日志 + V3.0.8 盲区 A/B/C（判据=应检集合全覆盖/汇总一次性/件号守卫/空闲心跳/读失败边沿/排空残留）
         if (Want("TestScanResultHold"))     TestScanResultHold();       // ㊳ V3.0.9 扫码结果保留到下一件（释放不清 0 / 新件无条件清 0）
+        if (Want("TestScanAuditAndDisplay")) TestScanAuditAndDisplay(); // ㊴ V3.0.10 扫码写入审计/延迟回读/未受理码显示区分（行为 + 源码锚点）
         if (Want("TestI18n"))               TestI18n();               // ⑧ 放最后（改全局语言状态）
     }
 
@@ -2493,6 +2494,13 @@ internal static class TestRunner
             {
                 scCoord.AttachScanners(new IScanner[] { fake });
                 scCoord.GetType().GetField("_scanRetryCount", BindingFlags.NonPublic | BindingFlags.Instance)
+                    .SetValue(scCoord, 0);
+                // V3.0.10：OnScannerFail 只在"本件等码"（IsWaitingForSerial）时处理（空闲期读码失败忽略、
+                // 不自动重发 LON）。本测试无 PLC，不能走 BeginScanChannel，直接置通道=扫码(0)、步骤=0
+                // 模拟"已受理 PLC 请求、正在等本件 SN"。
+                scCoord.GetType().GetField("_activeCh", BindingFlags.NonPublic | BindingFlags.Instance)
+                    .SetValue(scCoord, 0);
+                scCoord.GetType().GetField("_chStep", BindingFlags.NonPublic | BindingFlags.Instance)
                     .SetValue(scCoord, 0);
                 var fail = scCoord.GetType().GetMethod("OnScannerFail",
                     BindingFlags.NonPublic | BindingFlags.Instance);
@@ -5984,6 +5992,614 @@ internal static class TestRunner
             Kaleidoscope.Utils.LogHelper.LogAction = null;   // 必须复位：后续用例还要落盘
             try { coord.Dispose(); } catch { }
             try { plc.Dispose(); } catch { }
+        }
+    }
+
+    // ───────── ㊴ V3.0.10 扫码审计/延迟回读 + 旧码门控（清码时机）+ 未受理码显示 + 报表按钮 ─────────
+    /// <summary>
+    /// 本组分五块（全部不动 PLC 协议与握手时序）：
+    ///   ① PlcService 写 40004 的写入审计（写前→写入→立即回读 + 一次性原因 + 延迟回读确认/异常 + 取消/重建接线）；
+    ///   ② ProductionCoordinator 收码门控与清码时机修正（现场"界面/MES 还是旧码"根因）：
+    ///        - OnScannerCode 只在 IsWaitingForSerial（步骤0 等码 / 结果2 等补录）期间受理，
+    ///          并**先同步写 LatestSerialNumber 再置 volatile _serialReceived**（消除 UI 异步竞态）；
+    ///        - 空闲期/已出结果后读码器自动吐的旧码不置位、不改 SN；OnScannerFail 空闲期忽略（不自动重发 LON）；
+    ///        - BeginScanChannel 作废扫码枪来源残留，人工输入（SetManualSerial）保留 2s 码时间窗；
+    ///        - StepScanChannel 每拍取一次 SN 快照；四条写结果分支带原因 + 40001=0 边沿回执日志；
+    ///   ③ MainForm 显示与提示：未受理码加前缀/橙棕提示且不改协调器 SN、新件开始清空序列号框、
+    ///      空闲期读码失败不弹补录（源码锚点，UI 组不构造 MainForm）；
+    ///   ④ 本地数据报表查询按钮永久灰修复（ReportForm 自动查询改 Shown 后发起 + 回填不因句柄未建丢弃）源码锚点；
+    ///   ⑤ 回归锚点（㊳ 扫码结果保留 40004 等既有契约不变）。
+    /// </summary>
+    private static void TestScanAuditAndDisplay()
+    {
+        Group("㊴ V3.0.10 扫码审计/延迟回读 + 旧码门控（清码时机）+ 未受理码显示 + 报表按钮");
+
+        const BindingFlags NF = BindingFlags.NonPublic | BindingFlags.Instance;
+        var capLock = new object();
+        var captured = new List<string>();
+        Func<List<string>> snap = () => { lock (capLock) return captured.ToList(); };
+        Action<string, string> cap = (lv, msg) => { lock (capLock) captured.Add(lv + "|" + msg); };
+        Action clear = () => { lock (capLock) captured.Clear(); };
+        Func<Func<List<string>, bool>, int, bool> waitFor = (pred, timeoutMs) =>
+        {
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            while (sw.ElapsedMilliseconds < timeoutMs)
+            {
+                if (pred(snap())) return true;
+                Thread.Sleep(15);
+            }
+            return pred(snap());
+        };
+        Kaleidoscope.Utils.LogHelper.LogAction = cap;
+
+        PlcService offlinePlc = null;
+        PlcService livePlc = null;
+        PlcService zeroPlc = null;
+        PlcService coordPlc = null;
+        ProductionCoordinator coord = null;
+        try
+        {
+            // ══ ① PlcService：未建站时写审计（"没写进去"一眼可见）═══════════════
+            var tPlc = typeof(PlcService);
+            var offlineCfg = new PlcConfig();   // 默认 ScanRequestAddress=1 / ScanResultAddress=4
+            offlinePlc = new PlcService(offlineCfg);
+            var fPlcDelay = tPlc.GetField("_scanResultAuditDelayMs", NF);
+            Check("审计基础设施齐备（_nextScanResultReason/_scanAuditTimer/_scanResultAuditDelayMs/_scanAuditGen/_scanAuditExpected/_scanAuditDueUtcTicks）",
+                tPlc.GetField("_nextScanResultReason", NF) != null
+                && tPlc.GetField("_scanAuditTimer", NF) != null
+                && fPlcDelay != null
+                && tPlc.GetField("_scanAuditGen", NF) != null
+                && tPlc.GetField("_scanAuditExpected", NF) != null
+                && tPlc.GetField("_scanAuditDueUtcTicks", NF) != null);
+            if (fPlcDelay == null) return;
+            Eq("延迟回读默认延迟 2000ms", 2000, (int)fPlcDelay.GetValue(offlinePlc));
+            Eq("未建站：ReadScanResult 返回 0（不抛异常）", 0, offlinePlc.ReadScanResult());
+
+            clear();
+            offlinePlc.WriteScanResult(1);
+            var offline1 = snap();
+            Check("未建站写 1：Info 审计带 写前=0 → 写入=1 → 立即回读=0（原因=未指定）",
+                offline1.Any(s => s.StartsWith("INFO|")
+                    && s.Contains("扫码结果写入审计：D4（协议 40004）写前=0 → 写入=1 → 立即回读=0（原因=未指定）")));
+            Check("未建站写 1：Warn 告警“立即回读与写入不一致（从站未就绪/越界/未建站）”",
+                offline1.Any(s => s.StartsWith("WARN|") && s.Contains("写前=0 → 写入=1 → 立即回读=0（原因=未指定）")
+                    && s.Contains("；立即回读与写入不一致（从站未就绪/越界/未建站）")));
+
+            clear();
+            offlinePlc.WriteScanResult(1, "测试原因");
+            var offline2 = snap();
+            Check("带原因重载：写入审计记录（原因=测试原因）",
+                offline2.Any(s => s.StartsWith("INFO|") && s.Contains("写前=0 → 写入=1 → 立即回读=0（原因=测试原因）")));
+            Check("带原因重载：立即回读不一致仍告警",
+                offline2.Any(s => s.StartsWith("WARN|") && s.Contains("立即回读与写入不一致")));
+
+            offlinePlc.SetNextScanResultReason("原因甲");
+            clear();
+            offlinePlc.WriteScanResult(0);
+            Check("SetNextScanResultReason：无参 WriteScanResult 取用一次性原因",
+                snap().Any(s => s.StartsWith("INFO|") && s.Contains("写入=0") && s.Contains("（原因=原因甲）")));
+            Check("一次性原因取后即清（_nextScanResultReason == null）",
+                tPlc.GetField("_nextScanResultReason", NF).GetValue(offlinePlc) == null);
+            clear();
+            offlinePlc.WriteScanResult(0);
+            Check("一次性原因不串到下一次写（第二次记 原因=未指定）",
+                snap().Any(s => s.StartsWith("INFO|") && s.Contains("写入=0") && s.Contains("（原因=未指定）")));
+            offlinePlc.CancelScanAudit();
+
+            // ══ ② 零地址守卫（ScanResultAddress=0 跳过不写、不记审计）═══════════
+            zeroPlc = new PlcService(new PlcConfig { ScanResultAddress = 0 });
+            clear();
+            zeroPlc.SetNextScanResultReason("x");
+            zeroPlc.WriteScanResult(1);
+            Check("零地址：无参重载仍先取走一次性原因（即使写入被跳过）",
+                tPlc.GetField("_nextScanResultReason", NF).GetValue(zeroPlc) == null);
+            Check("零地址：WriteScanResult 不记审计日志（地址<=0 守卫）", snap().Count == 0);
+            zeroPlc.WriteScanResult(1, "带原因");
+            Check("零地址：带原因重载也不记审计日志", snap().Count == 0);
+            Eq("零地址：ReadScanResult 返回 0", 0, zeroPlc.ReadScanResult());
+
+            // ══ ③ 建站后：立即回读 + 延迟回读确认/异常 + 代次作废 + 取消 ═══════════
+            var liveCfg = new PlcConfig();
+            NModbus.Data.PointSource<ushort> liveRegs;
+            livePlc = NewPlcWithStore(liveCfg, out liveRegs);
+            livePlc.CancelScanAudit();
+            fPlcDelay.SetValue(livePlc, 50);   // 测试加快：延迟回读 50ms
+            ushort liveResultAddr = (ushort)liveCfg.ScanResultAddress;
+            livePlc.WriteRegister(liveResultAddr, 0);
+            clear();
+
+            livePlc.WriteScanResult(1, "延迟确认");
+            var imm = snap();
+            Check("建站后写 1：写前=0 → 写入=1 → 立即回读=1（原因=延迟确认）",
+                imm.Any(s => s.StartsWith("INFO|")
+                    && s.Contains("D4（协议 40004）写前=0 → 写入=1 → 立即回读=1（原因=延迟确认）")));
+            Check("建站后写 1：写后立即回读一致，不产生不一致告警",
+                !imm.Any(s => s.StartsWith("WARN|") && s.Contains("立即回读与写入不一致")));
+            Eq("ReadScanResult 读回 1", 1, livePlc.ReadScanResult());
+
+            bool gotConfirm = waitFor(list => list.Any(s => s.StartsWith("INFO|")
+                && s.Contains("扫码结果延迟回读确认：写入 1 后约 50ms 回读仍为 1（40004 未被改写）")), 2000);
+            Check("延迟回读（一致）：约 50ms 后打 Info 确认 40004 仍为 1", gotConfirm);
+
+            clear();
+            livePlc.WriteScanResult(1, "改写测试");
+            livePlc.WriteRegister(liveResultAddr, 0);   // 模拟"写入后被改写/清零"
+            bool gotWarn = waitFor(list => list.Any(s => s.StartsWith("WARN|")
+                && s.Contains("扫码结果延迟回读异常：写入 1 后约 50ms 回读变为 0（40004 被改写/清零）")), 2000);
+            Check("延迟回读（被改写）：40004 被清 0 时打 Warn 异常", gotWarn);
+
+            clear();
+            livePlc.WriteScanResult(1, "代次A");
+            livePlc.WriteScanResult(2, "代次B");
+            bool gotLatest = waitFor(list => list.Any(s => s.StartsWith("INFO|")
+                && s.Contains("扫码结果延迟回读确认：写入 2 后约 50ms 回读仍为 2（40004 未被改写）")), 2000);
+            Check("连续写入：只确认最后一次（写入 2 回读仍为 2）", gotLatest);
+            Thread.Sleep(150);
+            Check("连续写入：被新写入作废的旧代次（写入 1）不再打延迟确认",
+                !snap().Any(s => s.Contains("扫码结果延迟回读") && s.Contains("写入 1 后约")));
+
+            clear();
+            var fAuditGen = tPlc.GetField("_scanAuditGen", NF);
+            var fAuditDue = tPlc.GetField("_scanAuditDueUtcTicks", NF);
+            livePlc.WriteRegister(liveResultAddr, 0);
+            livePlc.WriteScanResult(1, "取消前写入");
+            int genAfterWrite = (int)fAuditGen.GetValue(livePlc);
+            livePlc.CancelScanAudit();
+            Eq("CancelScanAudit：到期时刻置 long.MaxValue（已取消）", long.MaxValue, (long)fAuditDue.GetValue(livePlc));
+            Check("CancelScanAudit：代次递增（作废在途回调）", (int)fAuditGen.GetValue(livePlc) > genAfterWrite);
+            Thread.Sleep(180);
+            Check("CancelScanAudit：等待期内不产出延迟回读日志", !snap().Any(s => s.Contains("扫码结果延迟回读")));
+            Eq("CancelScanAudit 不改写寄存器值（仍为 1）", 1, livePlc.ReadScanResult());
+
+            // ResetResultRegisters（反射）：40004 按"原因=上电/从站重建"写 0 + 相机结果寄存器清零
+            var camsForReset = CameraConfig.DefaultCameras();
+            var camAddrs = camsForReset.Select(c => (ushort)c.PlcResultAddress).Where(a => a > 0).Distinct().ToList();
+            livePlc.SetCameraResultAddresses(camsForReset);
+            livePlc.WriteRegister(liveResultAddr, 7);
+            foreach (var a in camAddrs) livePlc.WriteRegister(a, 9);
+            clear();
+            InvokePrivateInstance(livePlc, "ResetResultRegisters");
+            livePlc.CancelScanAudit();   // 阻断 50ms 延迟复查，避免干扰后续断言
+            var resetLogs = snap();
+            Check("ResetResultRegisters：扫码结果按 原因=上电/从站重建 写 0",
+                resetLogs.Any(s => s.StartsWith("INFO|") && s.Contains("写入=0 → 立即回读=0（原因=上电/从站重建）")));
+            Check("ResetResultRegisters：汇总日志带相机通道数（" + camAddrs.Count + " 个）",
+                resetLogs.Any(s => s.Contains("上电初始化：上位机结果寄存器已全部复位为 0（扫码结果 + " + camAddrs.Count
+                    + " 个相机通道；原因=上电/从站重建）")));
+            ushort rv;
+            livePlc.ReadRegister(liveResultAddr, out rv);
+            Eq("ResetResultRegisters：40004 已清 0", 0, (int)rv);
+            bool camCleared = true;
+            foreach (var a in camAddrs)
+            {
+                livePlc.ReadRegister(a, out rv);
+                if (rv != 0) camCleared = false;
+            }
+            Check("ResetResultRegisters：各相机结果寄存器已清 0", camAddrs.Count > 0 && camCleared);
+
+            livePlc.SetCameraResultAddresses(null);
+            clear();
+            InvokePrivateInstance(livePlc, "ResetResultRegisters");
+            livePlc.CancelScanAudit();
+            Check("ResetResultRegisters：SetCameraResultAddresses(null) 后汇总为 0 个相机通道",
+                snap().Any(s => s.Contains("上电初始化：上位机结果寄存器已全部复位为 0（扫码结果 + 0 个相机通道；原因=上电/从站重建）")));
+
+            try { livePlc.CancelScanAudit(); livePlc.Dispose(); } catch { }
+            livePlc = null;
+
+            // ══ ④ 协调器：收码门控（旧码不串件）+ 清码时机 + 审计原因 + 边沿回执 ═══════
+            var coordCfg = new PlcConfig();
+            NModbus.Data.PointSource<ushort> coordRegs;
+            coordPlc = NewPlcWithStore(coordCfg, out coordRegs);
+            coordPlc.CancelScanAudit();
+            fPlcDelay.SetValue(coordPlc, 600000);   // 协调器测试期间不要延迟回读日志混入（10 分钟）
+            ushort reqAddr = (ushort)coordCfg.ScanRequestAddress;
+            ushort resAddr = (ushort)coordCfg.ScanResultAddress;
+            coordPlc.WriteRegister(reqAddr, 0);
+            coordPlc.WriteRegister(resAddr, 0);
+
+            var tCoord = typeof(ProductionCoordinator);
+            var fWritten = tCoord.GetField("_scanResultWritten", NF);
+            var fWriteUtc = tCoord.GetField("_scanResultWriteUtc", NF);
+            var fStep = tCoord.GetField("_chStep", NF);
+            var fActive = tCoord.GetField("_activeCh", NF);
+            var fReset = tCoord.GetField("_scanReqResetSeen", NF);
+            var fSerial = tCoord.GetField("_serialReceived", NF);
+            var fFromScanner = tCoord.GetField("_serialFromScanner", NF);
+            var fSerialArrived = tCoord.GetField("_serialArrivedUtc", NF);
+            var fError = tCoord.GetField("_serialErrorSeen", NF);
+            var fRetry = tCoord.GetField("_scanRetryCount", NF);
+            var fArrive = tCoord.GetField("_scanArriveUtc", NF);
+            var fPiece = tCoord.GetField("_pieceSeq", NF);
+            Check("协调器反射字段齐备（结果值/写时刻/步骤/通道/复位边沿/SN标志/SN来源/失败标志/重试计数/件号）",
+                fWritten != null && fWriteUtc != null && fStep != null && fActive != null
+                && fReset != null && fSerial != null && fFromScanner != null && fSerialArrived != null
+                && fError != null && fRetry != null && fArrive != null && fPiece != null);
+            if (fWritten == null || fWriteUtc == null || fStep == null || fActive == null
+                || fReset == null || fSerial == null || fFromScanner == null || fSerialArrived == null
+                || fError == null || fRetry == null || fArrive == null || fPiece == null) return;
+
+            coord = new ProductionCoordinator(coordPlc, null, CameraConfig.DefaultCameras(), null, null, "U171-A", null, 21);
+
+            // 4.1 初始态
+            Check("初始：IsScanChannelActive == false 且 IsWaitingForSerial == false",
+                !coord.IsScanChannelActive && !coord.IsWaitingForSerial);
+            Eq("初始：ScanChannelAcceptedUtc == default(DateTime)", default(DateTime), coord.ScanChannelAcceptedUtc);
+
+            // 4.2 空闲期扫码枪码/失败一律忽略（现场读码器重连自动 LON 吐旧码的入口）
+            clear();
+            InvokePrivateInstance(coord, "OnScannerCode", (object)null, "IDLE-OLD-1");
+            Eq("空闲期收码：LatestSerialNumber 不变（不污染界面/SN 缓存）", "", coord.LatestSerialNumber);
+            Eq("空闲期收码：_serialReceived 保持 false", false, (bool)fSerial.GetValue(coord));
+            Eq("空闲期收码：_serialFromScanner 保持 false", false, (bool)fFromScanner.GetValue(coord));
+            Check("空闲期收码：无扫码 OK 日志", !snap().Any(s => s.Contains("扫码 OK")));
+
+            clear();
+            InvokePrivateInstance(coord, "OnScannerFail", (object)null, "ERROR");
+            Eq("空闲期读码失败：不累加重试计数（不自动重发 LON 反复触发读旧码）", 0, (int)fRetry.GetValue(coord));
+            Eq("空闲期读码失败：_serialErrorSeen 保持 false", false, (bool)fError.GetValue(coord));
+            Check("空闲期读码失败：无读码失败重试日志", !snap().Any(s => s.Contains("扫码枪读码失败")));
+
+            // 4.3 BeginScanChannel：受理时刻/审计原因/等码状态
+            clear();
+            InvokePrivateInstance(coord, "BeginScanChannel");
+            Check("BeginScanChannel：IsScanChannelActive == true 且 IsWaitingForSerial == true",
+                coord.IsScanChannelActive && coord.IsWaitingForSerial);
+            DateTime acc = coord.ScanChannelAcceptedUtc;
+            Check("BeginScanChannel：ScanChannelAcceptedUtc 为 UTC 且接近当前时刻（<5s）",
+                acc.Kind == DateTimeKind.Utc && Math.Abs((DateTime.UtcNow - acc).TotalSeconds) < 5.0);
+            Eq("BeginScanChannel：40004 复位 0", 0, coordPlc.ReadScanResult());
+            Eq("BeginScanChannel：_scanResultWritten 归 0", 0, (int)fWritten.GetValue(coord));
+            Eq("BeginScanChannel：_scanResultWriteUtc 重置为 default", default(DateTime), (DateTime)fWriteUtc.GetValue(coord));
+            Check("BeginScanChannel（场景C 全 0）：审计原因=新件开始（上一件未写结果/已为 0）",
+                snap().Any(s => s.StartsWith("INFO|") && s.Contains("写入=0") && s.Contains("（原因=新件开始（上一件未写结果/已为 0））")));
+
+            // 4.4 等码期间扫码枪码受理：先同步写 LatestSerialNumber 再置 _serialReceived
+            clear();
+            InvokePrivateInstance(coord, "OnScannerCode", (object)null, "SN-NEW-1");
+            Eq("等码期收码：LatestSerialNumber 同步更新为新码（不等 UI 线程）", "SN-NEW-1", coord.LatestSerialNumber);
+            Eq("等码期收码：_serialReceived == true", true, (bool)fSerial.GetValue(coord));
+            Eq("等码期收码：_serialFromScanner == true", true, (bool)fFromScanner.GetValue(coord));
+            Check("等码期收码：仍在等待本件 SN", coord.IsWaitingForSerial);
+
+            clear();
+            InvokePrivateInstance(coord, "StepScanChannel");
+            var okLogs = snap();
+            Eq("扫码OK：40004 写入 1", 1, coordPlc.ReadScanResult());
+            Check("扫码OK：审计原因=扫码OK（写前=0 → 写入=1 → 立即回读=1）",
+                okLogs.Any(s => s.StartsWith("INFO|") && s.Contains("写前=0 → 写入=1 → 立即回读=1（原因=扫码OK）")));
+            Eq("扫码OK：_scanResultWritten == 1", 1, (int)fWritten.GetValue(coord));
+            Eq("扫码OK：_chStep == 1（等 PLC 读结果/复位）", 1, (int)fStep.GetValue(coord));
+            Eq("扫码OK：_serialReceived 消费清零", false, (bool)fSerial.GetValue(coord));
+            Eq("扫码OK：_serialFromScanner 同步清零", false, (bool)fFromScanner.GetValue(coord));
+            Check("扫码OK：已出结果 1 → IsWaitingForSerial == false（仍在扫码通道）",
+                !coord.IsWaitingForSerial && coord.IsScanChannelActive);
+            Check("扫码OK：日志与件轨迹用同一 SN（SN=SN-NEW-1）",
+                okLogs.Any(s => s.Contains("扫码 OK：SN=SN-NEW-1"))
+                && okLogs.Any(s => s.Contains("扫码 OK：SN=SN-NEW-1") && s.Contains("扫码结果已写 1")));
+
+            // 4.5 结果 1 等复位期间读码器再推码（重连吐旧码）→ 必须忽略
+            clear();
+            InvokePrivateInstance(coord, "OnScannerCode", (object)null, "LATE-OLD-1");
+            Eq("结果1等复位期收码：LatestSerialNumber 不被旧码改写", "SN-NEW-1", coord.LatestSerialNumber);
+            Eq("结果1等复位期收码：_serialReceived 保持 false", false, (bool)fSerial.GetValue(coord));
+            Check("结果1等复位期收码：无扫码 OK 重入日志", !snap().Any(s => s.Contains("扫码 OK")));
+
+            // 4.6 步骤1 边沿回执 + 释放（保留 1，不清 0）
+            coordPlc.WriteRegister(reqAddr, 0);
+            clear();
+            InvokePrivateInstance(coord, "StepScanChannel");
+            var relLogs = snap();
+            int seq1 = (int)fPiece.GetValue(coord);
+            Check("复位边沿：首次观察到 40001=0 留回执日志（含件号/本件结果/距写结果 ms）",
+                relLogs.Any(s => s.Contains("【件轨迹】#" + seq1 + " 观察到 PLC 复位扫码请求边沿（40001=0）：本件结果=1，距写结果 ")));
+            Check("释放：日志=扫码结果保留 1 供 PLC 随时读取（下一件开始时才复位 0）",
+                relLogs.Any(s => s.Contains("PLC 已复位扫码请求，扫码结果保留 1 供 PLC 随时读取（下一件开始时才复位 0）")));
+            Check("释放：通道完成日志含 SN=SN-NEW-1", relLogs.Any(s => s.Contains("扫码通道已完成并释放：SN=SN-NEW-1")));
+            Check("释放后：IsScanChannelActive == false 且 IsWaitingForSerial == false",
+                !coord.IsScanChannelActive && !coord.IsWaitingForSerial);
+            Eq("释放后：_activeCh = ChNone = -1", -1, (int)fActive.GetValue(coord));
+            Eq("释放后：_scanReqResetSeen 复位 false", false, (bool)fReset.GetValue(coord));
+            Eq("释放后：40004 仍保留 1", 1, coordPlc.ReadScanResult());
+
+            // 4.7 等码期读码失败：重试 3 次后置失败；Step 写 2；补录状态 IsWaitingForSerial=true
+            clear();
+            InvokePrivateInstance(coord, "BeginScanChannel");
+            clear();
+            InvokePrivateInstance(coord, "OnScannerFail", (object)null, "ERROR");
+            Check("等码期读失败：第 1/3 次重试并重发 LON",
+                snap().Any(s => s.Contains("扫码枪读码失败（第 1/3 次重试，已重发 LON）：ERROR")));
+            Eq("等码期读失败：重试计数 1、失败标志 false", 1, (int)fRetry.GetValue(coord));
+            Eq("等码期读失败：重试未耗尽暂不置失败标志", false, (bool)fError.GetValue(coord));
+            InvokePrivateInstance(coord, "OnScannerFail", (object)null, "ERROR");
+            InvokePrivateInstance(coord, "OnScannerFail", (object)null, "ERROR");
+            clear();
+            InvokePrivateInstance(coord, "OnScannerFail", (object)null, "ERROR");
+            Check("等码期读失败：第 4 次重试耗尽 → 置 _serialErrorSeen",
+                (bool)fError.GetValue(coord) && snap().Any(s => s.Contains("扫码枪读码失败（已重试 3 次仍失败）：ERROR")));
+
+            clear();
+            InvokePrivateInstance(coord, "StepScanChannel");
+            var errLogs = snap();
+            Eq("读码失败：40004 写入 2", 2, coordPlc.ReadScanResult());
+            Check("读码失败：审计原因=扫码失败（读码失败）",
+                errLogs.Any(s => s.StartsWith("INFO|") && s.Contains("写入=2 → 立即回读=2（原因=扫码失败（读码失败））")));
+            Eq("读码失败：_scanResultWritten == 2", 2, (int)fWritten.GetValue(coord));
+            Eq("读码失败：_chStep == 1", 1, (int)fStep.GetValue(coord));
+            Eq("读码失败：_serialErrorSeen 消费清零", false, (bool)fError.GetValue(coord));
+            Check("读码失败：结果 2 等补录→ IsWaitingForSerial == true（读码器恢复吐真码仍可覆盖 2→1）",
+                coord.IsWaitingForSerial && coord.IsScanChannelActive);
+
+            // 补录状态：扫码枪恢复吐真码（或人工输入）都能被受理
+            coordPlc.WriteRegister(reqAddr, 1);   // PLC 死等补录，请求保持 1
+            clear();
+            InvokePrivateInstance(coord, "OnScannerCode", (object)null, "SN-RECOVER-2");
+            Eq("结果2等补录期收码：受理并同步 LatestSerialNumber", "SN-RECOVER-2", coord.LatestSerialNumber);
+            Eq("结果2等补录期收码：_serialReceived == true", true, (bool)fSerial.GetValue(coord));
+            clear();
+            InvokePrivateInstance(coord, "StepScanChannel");
+            var manLogs = snap();
+            Eq("自动补录覆盖：40004 由 2 覆盖为 1", 1, coordPlc.ReadScanResult());
+            Check("自动补录覆盖：审计原因=人工补录 2→1（写前=2）",
+                manLogs.Any(s => s.StartsWith("INFO|") && s.Contains("写前=2 → 写入=1 → 立即回读=1（原因=人工补录 2→1）")));
+            Eq("自动补录覆盖：_scanResultWritten == 1", 1, (int)fWritten.GetValue(coord));
+            Eq("自动补录覆盖：_serialReceived 消费清零", false, (bool)fSerial.GetValue(coord));
+            Eq("自动补录覆盖：_serialFromScanner 同步清零", false, (bool)fFromScanner.GetValue(coord));
+            Check("自动补录覆盖：已出结果 1 → IsWaitingForSerial == false", !coord.IsWaitingForSerial);
+            Check("自动补录覆盖：日志用新码 SN=SN-RECOVER-2",
+                manLogs.Any(s => s.Contains("人工补录完成：SN=SN-RECOVER-2"))
+                && manLogs.Any(s => s.Contains("人工补录接管：SN=SN-RECOVER-2")));
+
+            coordPlc.WriteRegister(reqAddr, 0);
+            clear();
+            InvokePrivateInstance(coord, "StepScanChannel");
+            Check("自动补录后释放：保留 1 并释放通道含 SN=SN-RECOVER-2",
+                snap().Any(s => s.Contains("PLC 已复位扫码请求，扫码结果保留 1 供 PLC 随时读取"))
+                && snap().Any(s => s.Contains("扫码通道已完成并释放：SN=SN-RECOVER-2")));
+
+            // 4.8 人工提前输入：2s 码时间窗内保留（老能力保留）；超过窗口丢弃
+            coord.SetManualSerial("SN-MANUAL-1");
+            Eq("SetManualSerial：_serialFromScanner == false（人工来源）", false, (bool)fFromScanner.GetValue(coord));
+            clear();
+            InvokePrivateInstance(coord, "BeginScanChannel");
+            Eq("人工提前输入（2s 内）：BeginScanChannel 保留 _serialReceived == true", true, (bool)fSerial.GetValue(coord));
+            Eq("人工提前输入：LatestSerialNumber 保持人工码", "SN-MANUAL-1", coord.LatestSerialNumber);
+            Check("人工提前输入（2s 内）：不产生“丢弃超过码时间窗”日志",
+                !snap().Any(s => s.Contains("丢弃超过码时间窗")));
+            clear();
+            InvokePrivateInstance(coord, "StepScanChannel");
+            Eq("人工提前输入：扫码 OK 用人工码写 1", 1, coordPlc.ReadScanResult());
+            Check("人工提前输入：扫码 OK 日志=SN-MANUAL-1", snap().Any(s => s.Contains("扫码 OK：SN=SN-MANUAL-1")));
+            coordPlc.WriteRegister(reqAddr, 0);
+            clear();
+            InvokePrivateInstance(coord, "StepScanChannel");   // 释放
+
+            coord.SetManualSerial("SN-MANUAL-OLD");
+            fSerialArrived.SetValue(coord, DateTime.UtcNow.AddMilliseconds(-3000));
+            clear();
+            InvokePrivateInstance(coord, "BeginScanChannel");
+            Eq("人工残留超窗（>2s）：BeginScanChannel 丢弃 _serialReceived == false", false, (bool)fSerial.GetValue(coord));
+            Check("人工残留超窗：日志=丢弃超过码时间窗(2000ms)的残留手动输入码",
+                snap().Any(s => s.Contains("丢弃超过码时间窗(2000ms)的残留手动输入码")));
+
+            // 4.9 扫码枪来源残留兜底清（BeginScanChannel）
+            fSerial.SetValue(coord, true);
+            fFromScanner.SetValue(coord, true);
+            coord.LatestSerialNumber = "SN-STALE-SCANNER";
+            clear();
+            InvokePrivateInstance(coord, "BeginScanChannel");
+            Eq("扫码枪残留：BeginScanChannel 兜底作废 _serialReceived == false", false, (bool)fSerial.GetValue(coord));
+            Eq("扫码枪残留：_serialFromScanner == false", false, (bool)fFromScanner.GetValue(coord));
+            Check("扫码枪残留：不冒用“人工残留超窗”日志", !snap().Any(s => s.Contains("丢弃超过码时间窗")));
+
+            // 4.10 等码超时分支（承接 4.9 的步骤0 通道）
+            fSerial.SetValue(coord, false);
+            fError.SetValue(coord, false);
+            fFromScanner.SetValue(coord, false);
+            fArrive.SetValue(coord, DateTime.UtcNow.AddMilliseconds(-31000));
+            clear();
+            InvokePrivateInstance(coord, "StepScanChannel");
+            var tmoLogs = snap();
+            Eq("等码超时：40004 写入 2", 2, coordPlc.ReadScanResult());
+            Check("等码超时：审计原因=扫码失败（等码超时）",
+                tmoLogs.Any(s => s.StartsWith("INFO|") && s.Contains("写入=2 → 立即回读=2（原因=扫码失败（等码超时））")));
+            Eq("等码超时：_scanResultWritten == 2", 2, (int)fWritten.GetValue(coord));
+            Eq("等码超时：_chStep == 1", 1, (int)fStep.GetValue(coord));
+            Eq("等码超时：_serialFromScanner == false", false, (bool)fFromScanner.GetValue(coord));
+            coordPlc.WriteRegister(reqAddr, 0);
+            clear();
+            InvokePrivateInstance(coord, "StepScanChannel");   // 释放（保留 2）
+            Check("等码超时释放：保留 2 供 PLC 读取",
+                snap().Any(s => s.Contains("PLC 已复位扫码请求，扫码结果保留 2 供 PLC 随时读取")));
+
+            // 4.11 BeginScanChannel 三场景原因：A 上一件曾写 1 / B 协调器重建后从站残留 1
+            fWritten.SetValue(coord, 1);
+            coordPlc.WriteRegister(resAddr, 1);
+            coordPlc.WriteRegister(reqAddr, 0);
+            clear();
+            InvokePrivateInstance(coord, "BeginScanChannel");
+            var logsA = snap();
+            Eq("新件开始(场景A)：40004 复位 0", 0, coordPlc.ReadScanResult());
+            Eq("新件开始(场景A)：_scanResultWritten 归 0", 0, (int)fWritten.GetValue(coord));
+            Eq("新件开始(场景A)：_scanResultWriteUtc 重置为 default", default(DateTime), (DateTime)fWriteUtc.GetValue(coord));
+            Check("新件开始(场景A)：审计原因=新件开始（上一件曾写 1）",
+                logsA.Any(s => s.StartsWith("INFO|") && s.Contains("写入=0") && s.Contains("（原因=新件开始（上一件曾写 1））")));
+            Check("新件开始(场景A)：日志说明上一件结果已复位（带曾写值）",
+                logsA.Any(s => s.Contains("新件开始：先把上一件扫码结果复位 0（上一件曾写 1）")));
+
+            fWritten.SetValue(coord, 0);
+            coordPlc.WriteRegister(resAddr, 1);
+            clear();
+            InvokePrivateInstance(coord, "BeginScanChannel");
+            var logsB = snap();
+            Eq("新件开始(场景B 重建后字段0/从站挂1)：40004 无条件清 0", 0, coordPlc.ReadScanResult());
+            Check("新件开始(场景B)：审计原因=协调器重建后清残留（从站原有 1）",
+                logsB.Any(s => s.StartsWith("INFO|") && s.Contains("写入=0") && s.Contains("（原因=协调器重建后清残留（从站原有 1））")));
+            Check("新件开始(场景B)：日志说明清掉从站残留（带原值）",
+                logsB.Any(s => s.Contains("新件开始：协调器重建后清掉从站残留的扫码结果 1（40004 复位 0）")));
+
+            // ══ ⑤ 源码锚点（防回退：协议字面量保持、旧码门控/清码时机/显示区分/报表按钮）═══
+            string repoRoot = Path.GetFullPath(Path.Combine(
+                AppDomain.CurrentDomain.BaseDirectory, @"..\..\.."));
+            string plcPath = Path.Combine(repoRoot, @"IrisVision\Services\PlcService.cs");
+            string coordPath = Path.Combine(repoRoot, @"IrisVision\Services\ProductionCoordinator.cs");
+            string mainPath = Path.Combine(repoRoot, @"IrisVision\Views\MainForm.cs");
+            string reportPath = Path.Combine(repoRoot, @"IrisVision\Views\ReportForm.cs");
+            string plcSrc = File.Exists(plcPath) ? File.ReadAllText(plcPath, Encoding.UTF8) : "";
+            string coordSrc = File.Exists(coordPath) ? File.ReadAllText(coordPath, Encoding.UTF8) : "";
+            string mainSrc = File.Exists(mainPath) ? File.ReadAllText(mainPath, Encoding.UTF8) : "";
+            string reportSrc = File.Exists(reportPath) ? File.ReadAllText(reportPath, Encoding.UTF8) : "";
+            Check("源码：四个源文件均可读（防在错误工作目录下静默假绿）",
+                plcSrc.Length > 0 && coordSrc.Length > 0 && mainSrc.Length > 0 && reportSrc.Length > 0);
+
+            // ── PlcService.cs ──
+            Check("源码 PlcService：审计字段与接口齐备（Timer/延迟默认 2000/取消/只读结果/一次性原因）",
+                plcSrc.Contains("_scanAuditTimer") && plcSrc.Contains("_scanResultAuditDelayMs = 2000")
+                && plcSrc.Contains("public void CancelScanAudit()") && plcSrc.Contains("public int ReadScanResult()")
+                && plcSrc.Contains("public void SetNextScanResultReason("));
+            Check("源码 PlcService：三类审计日志文案在（写入审计 / 延迟确认 / 延迟异常）",
+                plcSrc.Contains("扫码结果写入审计") && plcSrc.Contains("扫码结果延迟回读确认")
+                && plcSrc.Contains("扫码结果延迟回读异常"));
+            int ensureAt = plcSrc.IndexOf("public bool EnsureConnected()", StringComparison.Ordinal);
+            int resetConnAt = plcSrc.IndexOf("private void ResetConnection()", StringComparison.Ordinal);
+            int disposeAt = plcSrc.IndexOf("public void Dispose()", StringComparison.Ordinal);
+            string ensureBody = ensureAt >= 0 && resetConnAt > ensureAt ? plcSrc.Substring(ensureAt, resetConnAt - ensureAt) : "";
+            string resetConnBody = resetConnAt >= 0 && disposeAt > resetConnAt ? plcSrc.Substring(resetConnAt, disposeAt - resetConnAt) : "";
+            string disposeBody = disposeAt > 0 ? plcSrc.Substring(disposeAt) : "";
+            Check("源码 PlcService：重建/释放路径会取消延迟复查（EnsureConnected/ResetConnection 含 CancelScanAudit，Dispose 释放 Timer）",
+                ensureBody.Contains("CancelScanAudit()") && resetConnBody.Contains("CancelScanAudit()")
+                && disposeBody.Contains("CancelScanAudit()") && disposeBody.Contains("_scanAuditTimer?.Dispose()"));
+            int rrrAt = plcSrc.IndexOf("private void ResetResultRegisters()", StringComparison.Ordinal);
+            string rrrBody = rrrAt >= 0 && resetConnAt > rrrAt ? plcSrc.Substring(rrrAt, resetConnAt - rrrAt) : "";
+            Check("源码 PlcService：上电/重建清零带原因（上电/从站重建），不改变清 0 语义",
+                rrrBody.Contains("WriteScanResult(0, \"上电/从站重建\")"));
+            int wsAt = plcSrc.IndexOf("public void WriteScanResult(int code, string reason)", StringComparison.Ordinal);
+            int wsEnd = wsAt >= 0 ? plcSrc.IndexOf("private void ScheduleScanAuditLocked", wsAt, StringComparison.Ordinal) : -1;
+            string wsBody = wsAt >= 0 && wsEnd > wsAt ? plcSrc.Substring(wsAt, wsEnd - wsAt) : "";
+            Check("源码 PlcService：写前/写入/立即回读在锁内一次完成，日志在锁外",
+                wsBody.Contains("prev = ReadLocal(addr);") && wsBody.Contains("actual = ReadLocal(addr);")
+                && wsBody.IndexOf("LogHelper.Info(audit)", StringComparison.Ordinal) > wsBody.LastIndexOf("lock (_lock)", StringComparison.Ordinal));
+
+            // ── ProductionCoordinator.cs ──
+            Check("源码 Coord：受理状态只读观测接口在（IsScanChannelActive / IsWaitingForSerial / ScanChannelAcceptedUtc）",
+                coordSrc.Contains("public bool IsScanChannelActive => _activeCh == ChScan;")
+                && coordSrc.Contains("public bool IsWaitingForSerial =>")
+                && coordSrc.Contains("public DateTime ScanChannelAcceptedUtc")
+                && coordSrc.Contains("Interlocked.Exchange(ref _scanAcceptedUtcTicks, DateTime.UtcNow.Ticks)"));
+
+            int cBeginAt = coordSrc.IndexOf("private void BeginScanChannel()", StringComparison.Ordinal);
+            int cStepAt = coordSrc.IndexOf("private void StepScanChannel()", StringComparison.Ordinal);
+            int cCamAt = coordSrc.IndexOf("// ════════════════ 相机通道", StringComparison.Ordinal);
+            string cBeginBody = cBeginAt >= 0 && cStepAt > cBeginAt ? coordSrc.Substring(cBeginAt, cStepAt - cBeginAt) : "";
+            string cStepBody = cStepAt >= 0 && cCamAt > cStepAt ? coordSrc.Substring(cStepAt, cCamAt - cStepAt) : "";
+            Check("源码 Coord：Begin/Step 方法体可切出（防改名导致假绿）",
+                cBeginBody.Length > 0 && cStepBody.Length > 0);
+            Check("源码 Coord：新件清 0 仍无条件（字面 _plc.WriteScanResult(0);）且用 SetNextScanResultReason 区分残留来源",
+                cBeginBody.Contains("_plc.WriteScanResult(0);")
+                && cBeginBody.Contains("_plc.SetNextScanResultReason(")
+                && cBeginBody.Contains("新件开始（上一件曾写 ") && cBeginBody.Contains("协调器重建后清残留（从站原有 "));
+            Check("源码 Coord：BeginScanChannel 作废扫码枪来源残留、人工输入保留 2s 码时间窗",
+                cBeginBody.Contains("if (_serialFromScanner)") && cBeginBody.Contains("_serialReceived = false;")
+                && cBeginBody.Contains("残留手动输入码"));
+            Check("源码 Coord：StepScanChannel 四条写结果分支都带原因（扫码OK / 读码失败 / 等码超时 / 人工补录 2→1）",
+                cStepBody.Contains("\"扫码OK\"") && cStepBody.Contains("\"扫码失败（读码失败）\"")
+                && cStepBody.Contains("\"扫码失败（等码超时）\"") && cStepBody.Contains("\"人工补录 2→1\""));
+            Check("源码 Coord：StepScanChannel 复位 40001=0 边沿回执日志保留（件号/结果/距写结果 ms）",
+                cStepBody.Contains("观察到 PLC 复位扫码请求边沿（40001=0）") && cStepBody.Contains("尚未写结果"));
+            Check("源码 Coord：StepScanChannel 每拍 SN 一次快照（不再多次读 LatestSerialNumber 造成串号）",
+                cStepBody.Contains("string sn = LatestSerialNumber ?? \"\";")
+                && !cStepBody.Contains("BeginS7Piece(LatestSerialNumber)")
+                && !cStepBody.Contains("DeliverSerialNumber(LatestSerialNumber)"));
+
+            int onCodeAt = coordSrc.IndexOf("private void OnScannerCode(", StringComparison.Ordinal);
+            int onFailAt = coordSrc.IndexOf("private void OnScannerFail(", StringComparison.Ordinal);
+            int pauseAt = coordSrc.IndexOf("public void Pause()", StringComparison.Ordinal);
+            string onCodeBody = onCodeAt >= 0 && onFailAt > onCodeAt ? coordSrc.Substring(onCodeAt, onFailAt - onCodeAt) : "";
+            string onFailBody = onFailAt >= 0 && pauseAt > onFailAt ? coordSrc.Substring(onFailAt, pauseAt - onFailAt) : "";
+            Check("源码 Coord：OnScannerCode 门控 = IsWaitingForSerial + 先同步写 LatestSerialNumber 再置 _serialReceived",
+                onCodeBody.Contains("if (!IsWaitingForSerial) return;")
+                && onCodeBody.Contains("LatestSerialNumber = code ?? \"\";")
+                && onCodeBody.Contains("_serialFromScanner = true;")
+                && onCodeBody.IndexOf("LatestSerialNumber = code ?? \"\";", StringComparison.Ordinal)
+                    < onCodeBody.IndexOf("_serialReceived = true;", StringComparison.Ordinal));
+            Check("源码 Coord：OnScannerFail 门控 = IsWaitingForSerial（空闲期失败不自动重发 LON / 不置失败）",
+                onFailBody.Contains("if (!IsWaitingForSerial) return;"));
+            int manualAt = coordSrc.IndexOf("public void SetManualSerial(", StringComparison.Ordinal);
+            int ctorAt = coordSrc.IndexOf("public ProductionCoordinator(", StringComparison.Ordinal);
+            string manualBody = manualAt >= 0 && ctorAt > manualAt ? coordSrc.Substring(manualAt, ctorAt - manualAt) : "";
+            Check("源码 Coord：SetManualSerial 标人工来源（_serialFromScanner=false）",
+                manualBody.Contains("LatestSerialNumber = code ?? \"\";") && manualBody.Contains("_serialFromScanner = false;"));
+
+            // ── MainForm.cs ──
+            int mRoundAt = mainSrc.IndexOf("private void OnRoundStarted()", StringComparison.Ordinal);
+            int mScanAt = mainSrc.IndexOf("private void OnSerialScanned(object sender, string code)", StringComparison.Ordinal);
+            int mUiAt = mainSrc.IndexOf("private void OnSerialScannedUi(", StringComparison.Ordinal);
+            int mPreAt = mainSrc.IndexOf("private static string UnacceptedSerialPrefix()", StringComparison.Ordinal);
+            int mFailAt = mainSrc.IndexOf("private void OnScannerFailPrompt(object sender, string text)", StringComparison.Ordinal);
+            int mFailUiAt = mainSrc.IndexOf("private void OnScannerFailPromptUi(", StringComparison.Ordinal);
+            string roundBody = mRoundAt >= 0 && mScanAt > mRoundAt ? mainSrc.Substring(mRoundAt, mScanAt - mRoundAt) : "";
+            string scanBody = mScanAt >= 0 && mUiAt > mScanAt ? mainSrc.Substring(mScanAt, mUiAt - mScanAt) : "";
+            string uiBody = mUiAt >= 0 && mPreAt > mUiAt ? mainSrc.Substring(mUiAt, mPreAt - mUiAt) : "";
+            string preBody = mPreAt >= 0 ? mainSrc.Substring(mPreAt, Math.Min(900, mainSrc.Length - mPreAt)) : "";
+            string failBody = mFailAt >= 0 && mFailUiAt > mFailAt ? mainSrc.Substring(mFailAt, mFailUiAt - mFailAt) : "";
+            Check("源码 MainForm：收码许可快照用协调器 IsWaitingForSerial（不再用通道宽泛状态）",
+                scanBody.Contains("_coordinator.IsWaitingForSerial") && !scanBody.Contains("_coordinator.IsScanChannelActive"));
+            Check("源码 MainForm：已受理码写 LatestSerialNumber 在受理分支内；未受理分支只提示不改协调器 SN",
+                uiBody.Contains("if (acceptedAtArrival)")
+                && uiBody.Contains("_coordinator.LatestSerialNumber = code;")
+                && uiBody.IndexOf("_coordinator.LatestSerialNumber = code;", StringComparison.Ordinal)
+                    < uiBody.IndexOf("_serialUnaccepted = true;", StringComparison.Ordinal)
+                && uiBody.Contains("_lastUnacceptedCode = code ?? \"\";")
+                && uiBody.Contains("UnacceptedSerialPrefix()")
+                && uiBody.Contains("仅提示、未作为本件 SN 上报")
+                && !uiBody.Substring(uiBody.IndexOf("_serialUnaccepted = true;", StringComparison.Ordinal))
+                        .Contains("LatestSerialNumber"));
+            Check("源码 MainForm：未受理前缀双语（未受理 ·  / unaccepted · ）",
+                preBody.Contains("未受理 · ") && preBody.Contains("unaccepted · "));
+            Check("源码 MainForm：新件开始（OnRoundStarted）清空序列号框 + 复位未受理状态（不再显示上一件旧码）",
+                roundBody.Contains("_serialUnaccepted = false;") && roundBody.Contains("_lastUnacceptedCode = \"\";")
+                && roundBody.Contains("lblSerial.Text = \"\";")
+                && !roundBody.Contains("lblSerial.Text = _coordinator.LatestSerialNumber"));
+            Check("源码 MainForm：切语言按 _lastUnacceptedCode 重拼前缀；橙棕警示配色与默认框色分支仍在",
+                mainSrc.Contains("UnacceptedSerialPrefix() + _lastUnacceptedCode")
+                && !mainSrc.Contains("UnacceptedSerialPrefix() + _coordinator.LatestSerialNumber")
+                && mainSrc.Contains("if (_serialUnaccepted)")
+                && mainSrc.Contains("240, 173, 78")
+                && mainSrc.Contains("lblSerial.BackColor = AppTheme.KxInputBackground;"));
+            Check("源码 MainForm：各复位点（补录/标题栏重建/切型号/收码受理）都清 _lastUnacceptedCode（≥4 处）",
+                Regex.Matches(mainSrc, "_lastUnacceptedCode = \"\";").Count >= 4);
+            Check("源码 MainForm：空闲期读码失败不弹补录提醒（OnScannerFailPrompt 快照 IsWaitingForSerial → Ui 分支门控）",
+                failBody.Contains("_coordinator.IsWaitingForSerial") && failBody.Contains("OnScannerFailPromptUi")
+                && mFailUiAt > 0 && mainSrc.Substring(mFailUiAt).Contains("if (!waiting)")
+                && mainSrc.Substring(mFailUiAt).Contains("不弹补录提醒"));
+
+            // ── ReportForm.cs（V3.0.10 查询按钮永久灰修复）──
+            int rCtorAt = reportSrc.IndexOf("public ReportForm(ReportService report)", StringComparison.Ordinal);
+            int rBuildAt = reportSrc.IndexOf("private void BuildLayout()", StringComparison.Ordinal);
+            string rCtorBody = rCtorAt >= 0 && rBuildAt > rCtorAt ? reportSrc.Substring(rCtorAt, rBuildAt - rCtorAt) : "";
+            Check("源码 ReportForm：构造期只对未启用/不可用即时写提示，不再无条件 DoQuery（句柄未建时查询会丢回调）",
+                rCtorBody.Contains("if (_report == null || !_report.IsReady)")
+                && rCtorBody.Contains("DoQuery();")
+                && rCtorBody.IndexOf("if (_report == null || !_report.IsReady)", StringComparison.Ordinal)
+                    < rCtorBody.IndexOf("DoQuery();", StringComparison.Ordinal));
+            Check("源码 ReportForm：Shown 首次显示才发起自动查询（_autoQueried 一次性）",
+                reportSrc.Contains("private bool _autoQueried;")
+                && reportSrc.Contains("if (_autoQueried) return;")
+                && reportSrc.Contains("_autoQueried = true;"));
+            int rDoQueryAt = reportSrc.IndexOf("private void DoQuery()", StringComparison.Ordinal);
+            int rFillAt = reportSrc.IndexOf("/// <summary>把件级列表填进表格", StringComparison.Ordinal);
+            string rDoQueryBody = rDoQueryAt >= 0 && rFillAt > rDoQueryAt ? reportSrc.Substring(rDoQueryAt, rFillAt - rDoQueryAt) : "";
+            Check("源码 ReportForm：DoQuery 后台回调不因 !IsHandleCreated 静默丢弃（按钮恢复/填表必达）",
+                rDoQueryBody.Length > 0 && !rDoQueryBody.Contains("!IsHandleCreated") && rDoQueryBody.Contains("if (IsDisposed) return;"));
+        }
+        finally
+        {
+            Kaleidoscope.Utils.LogHelper.LogAction = null;   // 必须复位：后续用例还要写盘
+            try { offlinePlc?.CancelScanAudit(); offlinePlc?.Dispose(); } catch { }
+            try { livePlc?.CancelScanAudit(); livePlc?.Dispose(); } catch { }
+            try { zeroPlc?.CancelScanAudit(); zeroPlc?.Dispose(); } catch { }
+            try { coord?.Dispose(); } catch { }
+            try { coordPlc?.CancelScanAudit(); coordPlc?.Dispose(); } catch { }
         }
     }
 

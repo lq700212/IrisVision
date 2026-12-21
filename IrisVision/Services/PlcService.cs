@@ -103,6 +103,53 @@ namespace IrisVision.Services
         // 地址来自各相机配置 PlcResultAddress（0=未配置跳过），由 MainForm.BuildServices 注册。
         private readonly List<ushort> _cameraResultAddrs = new List<ushort>();
 
+        // ──────────────── V3.0.10 扫码结果（40004）写入审计（排查"PLC 读不到结果/结果被改"用）────────────────
+        // 只读观测，不改协议、不改握手时序：每次写 40004 后记"写前→写入→立即回读"，
+        // 并在 ~2s 后做一次延迟回读确认（线程池 Timer 一次性回调，绝不阻塞业务线程）。
+        // 现场用途：① 立即回读不一致=从站未就绪/越界/未建站；② 延迟回读变了=被谁改写/清零（下一件复位、
+        // 上电重建、外部写入），一眼分清"没写进去"与"写进去后被改掉"。
+
+        /// <summary>一次性原因提示：无参 `WriteScanResult(int)` 下次写入时取用（取后即清，见 SetNextScanResultReason）</summary>
+        private string _nextScanResultReason;
+
+        /// <summary>延迟回读复查定时器（V3.0.10；一次性回调，每次写结果重新调度）</summary>
+        private System.Threading.Timer _scanAuditTimer;
+
+        /// <summary>延迟回读复查延迟毫秒（默认 2000；测试可反射改短，生产不配置）</summary>
+        private int _scanResultAuditDelayMs = 2000;
+
+        /// <summary>写入代次（每次写结果/CancelScanAudit 递增；延迟回调按代次一致性作废旧复查）</summary>
+        private int _scanAuditGen;
+
+        /// <summary>最近一次写入的期望值（延迟回读比对用，与 _scanAuditGen 同步在 _lock 内更新）</summary>
+        private ushort _scanAuditExpected;
+
+        /// <summary>最近一次延迟复查到期时刻（UTC Ticks；long.MaxValue=已取消，防旧排队回调提前误报）</summary>
+        private long _scanAuditDueUtcTicks;
+
+        /// <summary>
+        /// 设置下一次无参 `WriteScanResult(int)` 的审计原因（V3.0.10）。
+        /// 给必须保留字面 `_plc.WriteScanResult(0);` 的调用点（如 BeginScanChannel，㊳ 组源码契约锚点）
+        /// 补原因用——写 0 前调本方法，无参重载取出后立即清空（一次性，不串到下一次写）。
+        /// </summary>
+        public void SetNextScanResultReason(string reason)
+        {
+            lock (_lock)
+                _nextScanResultReason = reason;
+        }
+
+        /// <summary>
+        /// 读当前扫码结果寄存器（40004，V3.0.10 只读观测）：返回 DataStore 里的实际值。
+        /// 未建站/越界/零地址按 ReadLocal 口径返回 0，不抛异常。
+        /// 用途：协调器 BeginScanChannel 区分"上一件残留"与"重建后从站残留"，以及现场排查。
+        /// </summary>
+        public int ReadScanResult()
+        {
+            if (_cfg == null || _cfg.ScanResultAddress <= 0) return 0;
+            lock (_lock)
+                return ReadLocal((ushort)_cfg.ScanResultAddress);
+        }
+
         /// <summary>
         /// 注册各相机结果寄存器地址（V2.13.8，MainForm.BuildServices 建好相机后调用）：
         /// 供"上电/从站重建初始化"把上位机自己的相机结果寄存器清零（见 ResetResultRegisters）。
@@ -143,6 +190,7 @@ namespace IrisVision.Services
                 try { _network?.Dispose(); } catch { }    // 关旧从站网络（含全部 master 连接 + listener）
                 try { _listener?.Stop(); } catch { }      // 双保险：network.Dispose 内部已 Stop listener
                 StopMasterPoll();   // 停旧轮询，重建成功后重新启动（防旧 Timer 读半新 _network）
+                CancelScanAudit();  // V3.0.10：停旧延迟回读复查，防旧复查落到重建后的新从站上误报
                 _cts = null; _listener = null; _network = null; _slave = null; _dataStore = null;
 
                 try
@@ -204,6 +252,7 @@ namespace IrisVision.Services
                 {
                     SetConnected(false);
                     StopMasterPoll();
+                    CancelScanAudit();  // V3.0.10：重建失败取消待执行的延迟回读复查
                     try { _cts?.Cancel(); } catch { }
                     try { _network?.Dispose(); } catch { }    // V2.14.23：释放已创建的网络对象，防 master 残留
                     try { _listener?.Stop(); } catch { }
@@ -327,11 +376,119 @@ namespace IrisVision.Services
         /// <summary>写扫码结果（V2.7，上位机写索引 4 = 协议 40004，PLC 来读）：0=默认/复位，1=扫码OK，2=扫码NG。
         /// 【V2.16.4 零地址守卫】ScanResultAddress=0（脏配置/未配置）时跳过不写——协议地址从 D1 起，
         /// 没有 D0，直写会污染 DataStore[0] 且真正的 40004 永远没值（PLC 死等）。与 WriteCameraResult
-        /// 的 addr>0 守卫、ResetResultRegisters 的 ScanResultAddress>0 守卫同语义，三处一致。</summary>
+        /// 的 addr>0 守卫、ResetResultRegisters 的 ScanResultAddress>0 守卫同语义，三处一致。
+        /// 【V3.0.10】无参版本保留签名（㊳ 组源码断言要求业务方保留字面 `_plc.WriteScanResult(0);`），
+        /// 原因取自 `SetNextScanResultReason` 设的一次性提示，取出即清；实际写走带原因重载。</summary>
         public void WriteScanResult(int code)
         {
-            if (_cfg != null && _cfg.ScanResultAddress > 0)
-                WriteLocalSafe(_cfg.ScanResultAddress, (ushort)code);
+            string reason;
+            lock (_lock)
+            {
+                reason = _nextScanResultReason;
+                _nextScanResultReason = null;
+            }
+            WriteScanResult(code, reason);
+        }
+
+        /// <summary>
+        /// 写扫码结果并记入审计（V3.0.10，不改协议/不改握手时序，只加观测日志）：
+        ///   ① 在 `_lock` 内一次完成"写前值 → 写入 → 立即回读"，保证三次取样不被并发写插队；
+        ///   ② 锁外打审计 Info：`扫码结果写入审计：D4（协议 40004）写前=X → 写入=Y → 立即回读=Z（原因=…）`；
+        ///   ③ 立即回读 ≠ 写入值时追加 Warn（从站未就绪/越界/未建站，说明这次根本没写进去）；
+        ///   ④ 重新调度 ~2s 后的一次性延迟回读复查（见 ScheduleScanAuditLocked / ScanAuditTick），
+        ///      用于区分"没写进去"与"写进去后被改掉/清零"。
+        /// 日志拼装与写盘都在锁外（LogHelper 每条打开-追写-关闭有磁盘开销，绝不持锁写盘）。
+        /// </summary>
+        /// <param name="code">写入值：0=未扫码/复位，1=OK，2=失败</param>
+        /// <param name="reason">本次写入的业务原因（进审计日志；空/null 记"未指定"）</param>
+        public void WriteScanResult(int code, string reason)
+        {
+            if (_cfg == null || _cfg.ScanResultAddress <= 0) return;
+            ushort addr = (ushort)_cfg.ScanResultAddress;
+            ushort prev;
+            ushort actual;
+            lock (_lock)
+            {
+                prev = ReadLocal(addr);
+                WriteLocal(addr, (ushort)code);
+                actual = ReadLocal(addr);       // 立即回读：验真的落到 DataStore（从站未建站时写无效）
+                ScheduleScanAuditLocked((ushort)code);
+            }
+            string why = string.IsNullOrEmpty(reason) ? "未指定" : reason;
+            string audit = $"扫码结果写入审计：D{addr}（协议 {40000 + addr}）写前={prev} → 写入={code} → 立即回读={actual}（原因={why}）";
+            LogHelper.Info(audit);
+            if (actual != (ushort)code)
+                LogHelper.Warn(audit + "；立即回读与写入不一致（从站未就绪/越界/未建站）");
+        }
+
+        /// <summary>
+        /// 调度延迟回读复查（V3.0.10；必须在 `_lock` 内调用）：
+        /// 每次写 40004 都递增代次并重新 `Change(delay, Infinite)`，旧复查自动作废（代次不一致/到期时刻被推后）；
+        /// Timer 首次写时惰性创建（Dispose 时释放）。回调只读一次寄存器并打一条日志，不改任何业务状态。
+        /// </summary>
+        private void ScheduleScanAuditLocked(ushort expected)
+        {
+            int delay = Math.Max(1, _scanResultAuditDelayMs);
+            _scanAuditExpected = expected;
+            Interlocked.Increment(ref _scanAuditGen);
+            Interlocked.Exchange(ref _scanAuditDueUtcTicks,
+                DateTime.UtcNow.Ticks + (long)delay * TimeSpan.TicksPerMillisecond);
+            try
+            {
+                if (_scanAuditTimer == null)
+                    _scanAuditTimer = new System.Threading.Timer(ScanAuditTick, null, delay, System.Threading.Timeout.Infinite);
+                else
+                    _scanAuditTimer.Change(delay, System.Threading.Timeout.Infinite);
+            }
+            catch { /* 定时器异常不影响主流程写入 */ }
+        }
+
+        /// <summary>
+        /// 延迟回读复查回调（V3.0.10，线程池线程）：约 2s 后回读 40004 并与本次写入值比对。
+        /// 三重守卫：① 已释放/已取消返回；② 到期时刻未到（旧调度排队回调提前到）返回；
+        /// ③ 锁内读值前后代次一致才落日志（期间又有新写入/重建/取消，本次复查作废）。
+        /// 结果：一致 → Info"扫码结果延迟回读确认"；被改掉 → Warn"扫码结果延迟回读异常"。
+        /// </summary>
+        private void ScanAuditTick(object state)
+        {
+            if (_disposed) return;
+            string msg = null;
+            bool warn = false;
+            int delay = Math.Max(1, _scanResultAuditDelayMs);
+            lock (_lock)
+            {
+                if (_disposed) return;
+                if (_cfg == null || _cfg.ScanResultAddress <= 0) return;
+                long due = Interlocked.Read(ref _scanAuditDueUtcTicks);
+                if (due == long.MaxValue || DateTime.UtcNow.Ticks < due) return;  // 已取消或旧调度提前到
+                if (_dataStore?.HoldingRegisters == null) return;
+                int gen = _scanAuditGen;
+                ushort expected = _scanAuditExpected;
+                ushort cur = ReadLocal((ushort)_cfg.ScanResultAddress);
+                if (gen != _scanAuditGen) return;  // 读值期间又被重调度/取消：作废
+                if (cur == expected)
+                    msg = $"扫码结果延迟回读确认：写入 {expected} 后约 {delay}ms 回读仍为 {cur}（40004 未被改写）";
+                else
+                {
+                    warn = true;
+                    msg = $"扫码结果延迟回读异常：写入 {expected} 后约 {delay}ms 回读变为 {cur}（40004 被改写/清零）";
+                }
+            }
+            if (msg != null)
+            {
+                if (warn) LogHelper.Warn(msg); else LogHelper.Info(msg);
+            }
+        }
+
+        /// <summary>
+        /// 取消待执行的延迟回读复查（V3.0.10；无锁安全，可在 Dispose 锁外强停路径调用）：
+        /// 递增代次 + 到期时刻置最大值 + Timer 停表——从站重建/释放后旧复查绝不落到新从站上误报。
+        /// </summary>
+        public void CancelScanAudit()
+        {
+            Interlocked.Increment(ref _scanAuditGen);
+            Interlocked.Exchange(ref _scanAuditDueUtcTicks, long.MaxValue);
+            try { _scanAuditTimer?.Change(System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite); } catch { }
         }
 
         /// <summary>读某台相机的拍照请求（V2.12.6 起每台相机一路通道）：返回点位编号（1~255），0=无请求。
@@ -548,11 +705,11 @@ namespace IrisVision.Services
         private void ResetResultRegisters()
         {
             if (_cfg != null && _cfg.ScanResultAddress > 0)
-                WriteLocalSafe(_cfg.ScanResultAddress, 0);
+                WriteScanResult(0, "上电/从站重建");
             foreach (var addr in _cameraResultAddrs)
                 WriteLocalSafe(addr, 0);
             LogHelper.Info("上电初始化：上位机结果寄存器已全部复位为 0（扫码结果 + " +
-                _cameraResultAddrs.Count + " 个相机通道）");
+                _cameraResultAddrs.Count + " 个相机通道；原因=上电/从站重建）");
         }
 
         /// <summary>
@@ -571,6 +728,7 @@ namespace IrisVision.Services
             try { _network?.Dispose(); } catch { }    // 关旧从站网络（含全部 master 连接 + listener）
             try { _listener?.Stop(); } catch { }      // 双保险：network.Dispose 内部已 Stop listener
             StopMasterPoll();
+            CancelScanAudit();                        // V3.0.10：同步取消延迟回读复查
             _cts = null; _listener = null; _network = null; _slave = null; _dataStore = null;
         }
 
@@ -596,8 +754,10 @@ namespace IrisVision.Services
                 try { _network?.Dispose(); } catch { }    // V2.14.23：锁外同样要关旧网络（含 master 连接）
                 try { _listener?.Stop(); } catch { }
                 StopMasterPoll();
+                CancelScanAudit();  // V3.0.10：锁外强停路径也要取消延迟回读复查
             }
             try { _masterPollTimer?.Dispose(); } catch { }
+            try { _scanAuditTimer?.Dispose(); } catch { }
         }
     }
 }

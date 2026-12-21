@@ -146,6 +146,12 @@ namespace IrisVision.Views
         /// </summary>
         private bool _lastCapped;
 
+        /// <summary>
+        /// 首次显示自动查询是否已发起（V3.0.10）：构造期句柄尚未创建，后台查询若在 ShowDialog 前
+        /// 完成，旧回调会因 `!IsHandleCreated` 直接丢弃 → 查询按钮永久灰、表格空白。现改为 Shown 首次触发。
+        /// </summary>
+        private bool _autoQueried;
+
         /// <summary>打开报表窗口（MainForm【选项】→ 数据报表…）。</summary>
         public ReportForm(ReportService report)
         {
@@ -161,7 +167,14 @@ namespace IrisVision.Views
             // 打开即查最近 24 小时（现场最常看的范围），避免空窗口让人以为"没数据"。
             _dtpFrom.Value = DateTime.Today.AddDays(-1);
             _dtpTo.Value = DateTime.Now;
-            DoQuery();
+            // 【V3.0.10 报表查询按钮永久灰修复】自动查询改到 Shown 首次触发（此时窗体句柄已创建）：
+            // 旧实现在这里（ShowDialog 之前、句柄未建）就 DoQuery → 后台查询极快完成时回调
+            // `if (!IsHandleCreated) return;` 直接丢弃 → 既不填表，也不恢复 _btnQuery.Enabled，
+            // 现场表现"打开本地数据报表，查询按钮一直是灰的、点了没反应"。
+            // 未启用/库不可用时仍在此即时写提示（DoQuery 早退分支不发后台任务、不碰按钮状态），
+            // 让窗口一打开就能看到"未启用"提示（探针也依赖该提示在构造后即存在）。
+            if (_report == null || !_report.IsReady)
+                DoQuery();
         }
 
         // ==================================================================
@@ -328,7 +341,14 @@ namespace IrisVision.Views
             // 胶囊壳也已按最终尺寸生成，算出来的中心才是最终值）+ 面板 Resize（最大化/还原、
             // 手动拖窗后重新居中）。只写 Top/Left、不碰尺寸，不会与缩放互相触发。
             _filterPanel.Resize += (s, e) => LayoutFilterRow();
-            Shown += (s, e) => { LayoutBottom(); LayoutTitleBar(); LayoutFilterRow(); };
+            Shown += (s, e) =>
+            {
+                LayoutBottom(); LayoutTitleBar(); LayoutFilterRow();
+                // V3.0.10：句柄已创建后首次自动查询（旧实现在构造期发起，见构造末尾修复说明）
+                if (_autoQueried) return;
+                _autoQueried = true;
+                DoQuery();
+            };
         }
 
         /// <summary>
@@ -901,7 +921,10 @@ namespace IrisVision.Views
                     rows = null;
                     LogHelper.Warn("报表查询失败：" + ex.Message);
                 }
-                if (IsDisposed || !IsHandleCreated) return;
+                // V3.0.10：DoQuery 现在只会在句柄就绪后发起（Shown 首次/用户点查询）；
+                // 后台完成时窗口还在就回填（并恢复查询按钮），窗口已销毁才放弃——
+                // 绝不因"句柄一时未建"丢掉结果与按钮恢复（旧代码 → 查询按钮永久灰）。
+                if (IsDisposed) return;
                 try
                 {
                     BeginInvoke((Action)(() =>

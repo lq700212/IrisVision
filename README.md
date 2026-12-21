@@ -6,11 +6,11 @@
 它派两台基恩士相机切程序开拍，每张图一个 OK/NG 徽标落进大屏窗口矩阵，
 判定立刻写回 PLC 放行，图片按 SN 全量归档。**
 
-![version](https://img.shields.io/badge/version-V3.0.9-blue)
+![version](https://img.shields.io/badge/version-V3.0.10-blue)
 ![framework](https://img.shields.io/badge/-.NET%20Framework%204.7.2%20WinForms-5C2D91?logo=dotnet)
 ![language](https://img.shields.io/badge/language-C%23%207.3-239120?logo=csharp)
 ![platform](https://img.shields.io/badge/platform-Windows-0078D6?logo=windows)
-![tests](https://img.shields.io/badge/tests-1467%20regression%20%2B%20788%20UI-passing)
+![tests](https://img.shields.io/badge/tests-1606%20regression%20%2B%20793%20UI-passing)
 
 Windows 桌面程序，第三方 DLL 随仓库 `libs/` 与 `ThirdParty/kaleidoscope` 子模块拷贝——
 **离线可编译，不依赖 NuGet**（首次拉代码先执行 `git submodule update --init`）。
@@ -173,6 +173,14 @@ PLC 写 40001=1（扫码请求）
 > 旧实现一看到 40001=0 就在 100ms 内把 40004 清 0，PLC 永远读到 0（现场"卡在扫码没拿到结果"）。
 > 现在 40004 一直留着本件判定，**下一件 40001=1 受理时才复位**；相机结果仍立即清 0
 > （同件多次拍照，不清会被下一拍读到上一拍残留，V2.14.42 定案）。
+>
+> **V3.0.10 旧码门控（现场"界面/ MES 还是旧码"排查）**：读码器 TCP 重连后会自动发 `LON`，
+> 现场日志多次实锤它会立刻读回**上一件的旧码**。现在协调器只在"本件在等码 / 结果 2 等补录"
+> （`IsWaitingForSerial`）期间受理扫码枪的码，并在收码线程先写 `LatestSerialNumber` 再置位
+> （消除 UI 异步竞态）；空闲期/已出结果后的推码**只显示"未受理 · 码"（橙棕提示+Warn），不进
+> SN/S7/MES**；新件开始（40001=1）序列号框先清空；空闲期读码失败不重发 LON、不弹补录提醒。
+> 人工"先手输、后请求"仍保留 2 秒码时间窗。写 40004 现在每笔都有审计日志
+> （写前→写入→立即回读 + ~2s 延迟回读确认/异常），一眼分清"没写进去"与"写进去后被改掉"。
 
 ## 现场设备对表
 
@@ -257,13 +265,18 @@ IP / 编号 / 目录只在 `CameraConfig.DefaultCameras()` 与 `appconfig.json` 
 客户 MES 只收"SN + 整件总结果"，判 NG 时无法定位相机 / 点位 / 图。本机 SQLite 按**件 + 点位**
 两级记录（`piece_report` / `station_report`），【设置】→【数据报表…】可按时间 + SN 查、双击看
 归档图、一键导出 Excel（零依赖手写 OOXML）。所有写入只入队、由后台写线程批量落库（WAL），
-**报表故障不影响拍照与 PLC 握手**。
+**报表故障不影响拍照与 PLC 握手**。**V3.0.10**：首次自动查询移到窗口显示后发起、后台回填不再因
+句柄未建被丢弃——修复"打开报表窗查询按钮一直灰、点不动"。
 
 ### 扫码枪（scanners[]）
 
 支持多台，TCP（默认，基恩士 SR 无协议）与串口两种。TCP 枪连上/重连后自动发 `LON` 才开始读码；
 读码失败文本（`ERROR/ERR/NG/NOREAD`）不当条码，自动重发 `LON` 重试最多 3 次（间隔 1.5s），
 重试耗尽才写扫码结果 2 通知 PLC（死等人工补录，补录后覆盖成 1）。
+
+> **V3.0.10**：读码失败的重试/弹窗只在"本件等码"期间生效，空闲期读码器无码/重连 ERROR 不再
+> 自动重发 LON、不弹"请人工补录"；读码器空闲期/重连后推来的码只显示"未受理 · 码"，不会成为
+> 本件 SN。现场 `ERROR::0%:0` 这类带后缀的状态文本建议在设置页"忽略文本"列加 `ERROR*`。
 
 ### 账号与安全（security{} + Config\Users.ini）
 

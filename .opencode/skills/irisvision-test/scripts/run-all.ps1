@@ -77,17 +77,17 @@ $Modules = [ordered]@{
     }
     'report' = @{
         Desc   = '数据报表 / Excel 导出 / 日期时间选择 / 日志编码与补发序号'
-        Runner = @('TestReportService', 'TestXlsxExport', 'TestDateTimePickerReuse', 'TestLogAndDisplaySeq')
+        Runner = @('TestReportService', 'TestXlsxExport', 'TestDateTimePickerReuse', 'TestLogAndDisplaySeq', 'TestScanAuditAndDisplay')
         Ui     = @('TestReportForm', 'TestScreenFit')
     }
     'plc' = @{
-        Desc   = 'PLC 协议：ASCII 打包 / 从站往返 / 协调器 / S7 中转'
-        Runner = @('TestAsciiPacking', 'TestPlcSlaveRoundTrip', 'TestCoordPure', 'TestCoordDeliver', 'TestS7Relay', 'TestPieceTraceLog', 'TestScanResultHold')
+        Desc   = 'PLC 协议：ASCII 打包 / 从站往返 / 协调器 / S7 中转 / 扫码审计与旧码门控'
+        Runner = @('TestAsciiPacking', 'TestPlcSlaveRoundTrip', 'TestCoordPure', 'TestCoordDeliver', 'TestS7Relay', 'TestPieceTraceLog', 'TestScanResultHold', 'TestScanAuditAndDisplay')
         Ui     = @()
     }
     'scan' = @{
-        Desc   = '扫码枪：错误文本过滤 / 串口与 TCP / 补录弹窗'
-        Runner = @('TestScanFilter', 'TestScanSerial')
+        Desc   = '扫码枪：错误文本过滤 / 串口与 TCP / 补录弹窗 / 未受理码显示'
+        Runner = @('TestScanFilter', 'TestScanSerial', 'TestScanAuditAndDisplay')
         Ui     = @('TestSerialDialogs')
     }
     'camera' = @{

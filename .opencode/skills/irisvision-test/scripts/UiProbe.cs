@@ -4074,6 +4074,67 @@ internal static class UiProbe
             try { if (!frm.IsDisposed) { frm.Close(); frm.Dispose(); } } catch { }
             try { svc.Dispose(); } catch { }
         }
+
+        // ── V3.0.10：报表查询按钮永久灰修复（启用真实临时库）──
+        // 旧实现：ReportForm 构造期（ShowDialog 前、句柄未建）就 DoQuery → 后台查询在显示前完成，
+        // 回调 `if (IsHandleCreated) 否则 return` 直接丢弃 → 不填表、_btnQuery.Enabled 永久 false。
+        // 这里用临时目录建一个真实（空）库：构造后按钮必须仍可用；Show 后自动查询要跑完并恢复按钮。
+        string tmpReportDir = Path.Combine(Path.GetTempPath(), "iris_report_probe_" + Guid.NewGuid().ToString("N"));
+        ReportService svc2 = null;
+        ReportForm frm2 = null;
+        try
+        {
+            Directory.CreateDirectory(tmpReportDir);
+            svc2 = new ReportService(new ReportConfig
+            {
+                Enabled = true,
+                DbPath = Path.Combine(tmpReportDir, "report.db"),
+                KeepDays = 0
+            });
+            svc2.Start();
+            Check("V3.0.10 启用态临时报表库已就绪（IsReady）", svc2.IsReady);
+            frm2 = new ReportForm(svc2);
+            var t2 = typeof(ReportForm);
+            var btnQ2 = (Button)t2.GetField("_btnQuery", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(frm2);
+            var lblSt2 = (Label)t2.GetField("_lblStatus", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(frm2);
+            Check("V3.0.10 构造期（句柄未建）不发起查询：查询按钮保持可用（旧实现此处已被置灰且永不恢复）",
+                btnQ2 != null && btnQ2.Enabled);
+            frm2.StartPosition = FormStartPosition.Manual;
+            frm2.Location = new Point(-3000, -3000);
+            frm2.Show();
+            var sw2 = System.Diagnostics.Stopwatch.StartNew();
+            while (sw2.ElapsedMilliseconds < 5000)
+            {
+                Application.DoEvents();
+                if (btnQ2.Enabled && !lblSt2.Text.Contains("查询中")) break;
+                System.Threading.Thread.Sleep(20);
+            }
+            Application.DoEvents();
+            Check("V3.0.10 Show 后自动查询完成：查询按钮恢复可用", btnQ2.Enabled);
+            Check("V3.0.10 Show 后自动查询填状态（空库 共 0 件 / 0 piece）",
+                lblSt2.Text.Contains("共 0 件") || lblSt2.Text.Contains("0 piece"));
+            // 用户再点查询也不卡灰（按钮可用且异步回填结束恢复）
+            btnQ2.PerformClick();
+            var sw3 = System.Diagnostics.Stopwatch.StartNew();
+            while (sw3.ElapsedMilliseconds < 5000)
+            {
+                Application.DoEvents();
+                if (btnQ2.Enabled && !lblSt2.Text.Contains("查询中")) break;
+                System.Threading.Thread.Sleep(20);
+            }
+            Application.DoEvents();
+            Check("V3.0.10 手动点查询后按钮同样恢复可用", btnQ2.Enabled);
+        }
+        catch (Exception ex)
+        {
+            Check("V3.0.10 报表查询回归探针不应抛异常 (异常:" + ex.GetType().Name + ": " + ex.Message + ")", false);
+        }
+        finally
+        {
+            try { if (frm2 != null && !frm2.IsDisposed) { frm2.Close(); frm2.Dispose(); } } catch { }
+            try { svc2?.Dispose(); } catch { }
+            try { if (Directory.Exists(tmpReportDir)) Directory.Delete(tmpReportDir, true); } catch { }
+        }
     }
 
     // ─────────── 图片存图目录结构配置窗（DirTreeEditForm，V2.18.18）───────────

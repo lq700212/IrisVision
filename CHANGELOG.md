@@ -1,5 +1,129 @@
 # 版本改动记录
 
+## V3.0.10（2026-12-21）扫码审计/延迟回读 + 旧码门控（清码时机）+ 未受理码显示 + 报表查询按钮修复
+
+> **来源（现场反馈 2026-12-21，附当日运行日志）**：
+> ① "扫码枪扫码后，上位机界面不更新显示（还是旧码），传给 MES 也是旧码"；
+> ② "本地数据报表查询功能用不了，按钮一直是灰色的"。
+>
+> **日志核对结论（2026-12-21 运行日志）**：
+> - 当日 6 次扫码 OK（17:09 `01726S2611152132V`、17:45 `01726S2611152024V`、20:01 `01726S2612121068-`、
+>   20:08 `01726S2612141051U` 等）与 `S7 中转：新批次开始` / `已写 DB1 并置 Read_ready` 的 SN
+>   **一一相同**，**没有发现上位机把 40004 清 0 与 SN 上报串在一起的直接证据**（V3.0.9 的 40004 清零在
+>   `BeginScanChannel`，与 SN 展示/上报是两条线）。
+> - **旧码的真实来源一（读码器侧，已实锤）**：读码器 TCP 链路当天频繁断开（14:47、15:11~15:18、
+>   17:27~17:42、19:11~19:47、19:51~19:58 等多次"连接断开/连接超时→自动重连"），上位机每次重连成功
+>   会自动重发 `LON`，**读码器随即读回上一件的旧码**：15:18:02 与 15:18:50 均回 `01726S2612141090X`、
+>   17:39:30 与 17:42:40 均回 `01726S2611152024V`、19:47:04 与 19:47:51 均回 `01726S26111520761`、
+>   19:58:18 回 `01726S2611132040R`（此时都没有 PLC 扫码请求 40001=1，属空闲期）。空闲期读回
+>   `ERROR::0%:0` 14 次（默认 `IgnoreScanTexts="ERROR,ERR,NG,NOREAD"` 是精确/前缀匹配，不含 `ERROR*`，
+>   建议现场在设置页"忽略文本"加 `ERROR*` 或改配置）。
+> - **旧码的真实来源二（软件清码/收码门控时机缺陷）**：
+>   1. `OnScannerCode` 无论是否在等码都置 `_serialReceived=true`；`LatestSerialNumber` 只在 UI 线程的
+>      `OnSerialScannedUi` 异步更新（旧代码把 `_serialReceived` 先置位、UI 后写码），**协调器轮询线程
+>      可能在 UI 线程写码前就消费到旧的 `LatestSerialNumber`**完成扫码 OK → 把旧码交给 S7/报表/存图
+>      （界面稍后才显示新码，或界面被阻塞/卡顿就停在旧码）；
+>   2. `BeginScanChannel` 对 `_serialReceived` 用 **2 秒码时间窗**保留，请求前 2s 内读码器自动吐出的
+>      旧码会被当成本件提前扫到的码直接消费；空闲期旧码也会改写 `LatestSerialNumber` 与界面（旧代码
+>      `OnSerialScannedUi` 先写 `_coordinator.LatestSerialNumber = code` 再判断受理）；
+>   3. 空闲期读码器推 ERROR 时 `OnScannerFail` 还会自动重发 LON 重试（反过来又触发读码器吐旧码/错误），
+>      `MainForm.OnScannerFailPrompt` 还会弹"结果已写 2，请人工补录"——而 PLC 根本没发扫码请求；
+>   4. 新一件开始（40001=1）时界面仍显示上一件的 `LatestSerialNumber`，与空档期旧码叠加，操作员
+>      看到的就是"界面还是旧码、没更新"；
+>   5. 报表窗口 `ReportForm` 构造末尾（`ShowDialog` 之前、窗体句柄尚未创建）就调用 `DoQuery()`，
+>      后台查询极快完成时回调 `if (IsDisposed || !IsHandleCreated) return;` **直接丢弃**——既不填表
+>      也不恢复 `_btnQuery.Enabled`，查询按钮从此永久灰、点不动（"本地数据报表用不了"的唯一直接原因）。
+
+### 改动范围
+
+1. **`Services/ProductionCoordinator.cs` — 收码门控 + 清码时机修正（旧码串件根治，协议零改动）**
+   - 新增 `public bool IsWaitingForSerial => _activeCh == ChScan && (_chStep == 0 || _scanResultWritten == 2);`
+     （正在等本件 SN：步骤0 等码，或结果 2 等人工补录/读码器恢复）；`IsScanChannelActive`（`_activeCh == ChScan`）
+     保留作一般通道状态。**只读观测**。
+   - `OnScannerCode`（扫码枪读线程）：仅当 `IsWaitingForSerial` 时受理，顺序改为
+     **① `LatestSerialNumber = code ?? "";` → ② `_serialFromScanner = true; _serialArrivedUtc = Now;`
+     → ③ 最后 `_serialReceived = true;`**（volatile 释放语义，轮询线程看到 true 时 SN 已可见）。
+     空闲期 / 已出结果 1 等复位期间读码器推来的码一律忽略（不改 SN、不置位）。
+   - `OnScannerFail`：开头 `if (!IsWaitingForSerial) return;`——空闲期读码器无码/重连 ERROR 不再自动重发
+     LON 重试、不再累加计数/置失败标志（收码层日志照打）。
+   - 新增字段 `_serialFromScanner` 区分 `_serialReceived` 来源（true=扫码枪事件 / false=人工输入）。
+     `SetManualSerial` 置 `_serialFromScanner=false`；`BeginScanChannel` **扫码枪来源残留一律作废**
+     （`if (_serialFromScanner) { _serialReceived = false; _serialFromScanner = false; }`），
+     **人工输入保留 V2.14.9 的 `ScanCodeKeepMs`=2s 码时间窗**（操作员明确"先手输、后请求"仍可用），
+     超窗日志改为 `丢弃超过码时间窗(2000ms)的残留手动输入码，重新等待本件扫码/补录`。
+   - `StepScanChannel`：四条写结果分支的 SN 改为**每拍只取一次快照** `string sn = LatestSerialNumber ?? "";`
+     （`BeginS7Piece(sn)` / `DeliverSerialNumber(sn)` / 日志 / 件轨迹统一用 `sn`，不再多次读公开属性）；
+     消费后同步清 `_serialReceived` 与 `_serialFromScanner`。
+   - **保留不变的红线**：`BeginScanChannel` 仍无条件字面 `_plc.WriteScanResult(0);`（V3.0.9）；
+     `StepScanChannel` 释放分支仍不写 40004；四条写结果时机/值不变（只补原因与快照）。
+   - `_serialReceived` / `ScanCodeKeepMs` / `BeginScanChannel` 注释同步修正为 V3.0.10 语义。
+
+2. **`Services/PlcService.cs` — 40004 写入审计 + ~2s 延迟回读（只读观测日志）**
+   - `WriteScanResult(int code)` 保留原签名（㊳ 组源码锚点要求业务点保留字面 `_plc.WriteScanResult(0);`），
+     原因取自一次性 `SetNextScanResultReason(reason)`（取后即清，不串下一次写）；实际写走带原因重载。
+   - `WriteScanResult(int code, string reason)`：在 `_lock` 内一次完成"写前 `prev` → 写入 → 立即回读 `actual`"，
+     锁外打审计 Info `扫码结果写入审计：D{addr}（协议 40004）写前=prev → 写入=code → 立即回读=actual（原因=…）`；
+     立即回读≠写入值追加 Warn `；立即回读与写入不一致（从站未就绪/越界/未建站）`。
+   - 延迟回读：每次写入后经 `ScheduleScanAuditLocked` 用 `System.Threading.Timer` 约 2000ms 后一次性复查
+     （`_scanResultAuditDelayMs` 默认 2000，测试可反射缩短）：一致 → Info
+     `扫码结果延迟回读确认：写入 X 后约 2000ms 回读仍为 X（40004 未被改写）`；被改写/清 0 → Warn
+     `扫码结果延迟回读异常：写入 X 后约 2000ms 回读变为 Y（40004 被改写/清零）`。写入代次
+     （`_scanAuditGen`/`_scanAuditDueUtcTicks`）保证连续写入只认最后一次、旧回调自动作废。
+   - 新增 `ReadScanResult()`（零地址/未建站返回 0，不抛异常，供协调器区分"上一件残留"与"重建后从站残留"）。
+   - `ResetResultRegisters` 改 `WriteScanResult(0, "上电/从站重建")`（语义不变：仍清 0，仅补原因）。
+   - 取消接线：`EnsureConnected` 重建前、`ResetConnection`、`Dispose` 锁外强停路径调 `CancelScanAudit()`，
+     `Dispose` 释放 Timer（防旧复查落到重建后的新从站误报）。
+   - **不改协议、不改写寄存器时机、不阻塞业务线程**（日志拼装与写入均在锁外）。
+
+3. **`Views/MainForm.cs` — 未受理码区分显示 + 新件清空旧码 + 空闲失败不弹补录**
+   - `OnSerialScanned`（扫码枪工作线程）：受理快照改用 `_coordinator.IsWaitingForSerial`（与协调器门控
+     严格一致）；`ScanChannelAcceptedUtc` 快照保留用于日志"距上次受理多久"。
+   - `OnSerialScannedUi`：**已受理分支**才写 `LatestSerialNumber`/显示纯码/`当前产品序列号：{code}`；
+     **未受理分支**（空闲 / 已出结果后推码）显示 `未受理 · {code}`（中英前缀 `UnacceptedSerialPrefix()`）
+     + 橙棕警示配色（浅色底 255,244,229 / 字 154,85,8；深色底 68,54,32 / 字 255,204,128；描边 240,173,78）
+     + Warn `扫码枪读到 [code] 但当前不在等码阶段：…；仅提示、未作为本件 SN 上报（空闲/重连推码不会进入本件）`；
+     **不再改协调器 `LatestSerialNumber`**（新增 UI 字段 `_lastUnacceptedCode` 供切语言重拼前缀）。
+   - 新一件开始 `OnRoundStarted`（40001=1）：复位 `_serialUnaccepted=false`、`_lastUnacceptedCode=""`、
+     **`lblSerial.Text = ""`**（不再显示上一件码），等本件真码/补录再填。
+   - `OnScannerFailPrompt` 拆出 `OnScannerFailPromptUi`：工作线程先快照 `IsWaitingForSerial`，
+     非等码阶段的读码失败只记 Warn `扫码枪读码失败（当前不在等码阶段，判定为非本件失败，不弹补录提醒）`、不弹窗。
+   - 复位点：`PromptManualSerial` / `InitTitleBarFields` / `SwitchModel` / `OnSerialScannedUi` 受理分支 /
+     `OnRoundStarted` 均清 `_lastUnacceptedCode`；`ApplyLanguage` 用 `_lastUnacceptedCode` 重拼前缀。
+
+4. **`Views/ReportForm.cs` — 查询按钮永久灰修复（现场"本地数据报表用不了"）**
+   - 构造末尾不再无条件 `DoQuery()`：仅当 `_report == null || !_report.IsReady` 时调用（早退分支同步写
+     "未启用/不可用"状态，不发后台任务、不碰按钮）；未启用提示仍在窗口构造后即可见。
+   - 首次自动查询移到 `Shown`（新增 `_autoQueried` 防重入，`Shown` 时窗体句柄已创建）：
+     先做 `LayoutBottom/LayoutTitleBar/LayoutFilterRow`，再 `DoQuery()` 查最近 24 小时。
+   - `DoQuery` 后台完成回调移除 `!IsHandleCreated` 早退（改为 `if (IsDisposed) return;`）——
+     窗口活着就回填并**一定恢复 `_btnQuery.Enabled = true`**；窗口已销毁才放弃。
+   - 未启用分支逻辑、导出、选中明细等其余行为不变。
+
+5. **测试沉淀（回归锁，全部通过）**
+   - TestRunner 新增 ㊴ 组 `TestScanAuditAndDisplay`：审计（未建站一致/不一致告警、一次性原因、零地址守卫）、
+     延迟回读（一致 Info / 改写 Warn / 连续写入只认最后一次 / CancelScanAudit 置 long.MaxValue+代次递增+
+     无日志 / ResetResultRegisters 带原因+清相机结果+0 相机通道）、协调器（空闲期收码/失败忽略、
+     IsWaitingForSerial、OnScannerCode 同步写 SN、结果1等复位旧码忽略、读码失败重试耗尽→补录覆盖、
+     人工提前输入 2s 窗保留/超窗丢弃、扫码枪残留兜底清、等码超时、三场景清 0 原因、40001=0 边沿回执、
+     释放保留）、源码锚点（PlcService / ProductionCoordinator / MainForm / ReportForm）。
+   - TestRunner `TestCoordPure` 的 OnScannerFail 重试用例补"模拟等码状态"（通道=0、步骤=0）适配 V3.0.10 门控。
+   - UiProbe `TestReportForm` 增 5 条（V3.0.10）：启用态临时库 IsReady、构造期按钮保持可用（旧实现必灰）、
+     Show 后自动查询完成按钮恢复、空库状态"共 0 件"、手动再点查询后按钮仍可用。
+   - `run-all.ps1` 模块表：`plc`/`scan`/`report` 登记 `TestScanAuditAndDisplay`，描述同步。
+
+### 现场建议（与本次软件改动配套）
+
+- **读码器侧**：当天 TCP 链路反复"已连接→几百毫秒后断开/连接超时"（19:47 前连续约 20 分钟重连失败），
+  这是链路/读码器服务层面的问题（与曝光参数导致的 ERROR/NG 属两层）。请检查读码器网线/交换机端口/
+  电源/固件/端口 9004 是否被其它程序占用；重连后读回旧码说明读码器侧有上次码缓存，建议同步用随附的
+  `IrisVision\tools\Test-ScannerStability.ps1` 实测 TCP 稳定性（运行前先关 IrisVision 并停线）。
+- **忽略文本**：在【设置 → 系统配置】扫码枪表"忽略文本"列追加 `ERROR*`（已是前缀通配写法），可让
+  `ERROR::0%:0` 这类状态文本走 `ScanFailed` 而不当条码显示（默认名单保持 `ERROR,ERR,NG,NOREAD` 未改，
+  升级不覆盖现场已存配置）。
+- **40004 语义未变**（V3.0.9）：结果仍保留到下一件 `BeginScanChannel` 才清 0；本次只是每笔写入/延迟回读
+  都落审计日志，现场 grep `扫码结果写入审计` / `扫码结果延迟回读异常` 即可一眼分清"没写进去"与
+  "写进去后被改掉"。
+
 ## V3.0.9（2026-12-15）修复"PLC 读不到扫码结果"：40004 不再被上位机抢清，保留到下一件开始
 
 > **来源（现场事故，2026-12-15）**：产线卡在扫码阶段。PLC 方反馈"不是没复位下相机，
