@@ -3569,6 +3569,41 @@ internal static class UiProbe
         }
         Check("异常窗读到真码自动关闭", closed2);
         if (!f3.IsDisposed) { f3.Close(); f3.Dispose(); }
+
+        // —— V3.0.11：acceptSerials 门控（空闲期重连旧码不再误关补录/异常窗）——
+        var fake3 = new FakeScanner();
+        var s4 = new SerialInputForm("OLD", new IScanner[] { fake3 }, null, () => false);
+        s4.StartPosition = FormStartPosition.Manual;
+        s4.Location = new Point(-3000, -3000);
+        s4.Show();
+        Application.DoEvents();
+        fake3.FireCode("STALE123");
+        bool closed3 = false;
+        for (int i = 0; i < 6 && !closed3; i++)
+        {
+            System.Threading.Thread.Sleep(50);
+            Application.DoEvents();
+            closed3 = !s4.Visible || s4.IsDisposed;
+        }
+        Check("V3.0.11 补录窗：acceptSerials=false 时推码不自动关闭", !closed3);
+        if (!s4.IsDisposed) { s4.Close(); s4.Dispose(); }
+
+        var fake4 = new FakeScanner();
+        var f4 = new ScannerFailForm("ERROR", new IScanner[] { fake4 }, () => false);
+        f4.StartPosition = FormStartPosition.Manual;
+        f4.Location = new Point(-3000, -3000);
+        f4.Show();
+        Application.DoEvents();
+        fake4.FireCode("STALE456");
+        bool closed4 = false;
+        for (int i = 0; i < 6 && !closed4; i++)
+        {
+            System.Threading.Thread.Sleep(50);
+            Application.DoEvents();
+            closed4 = !f4.Visible || f4.IsDisposed;
+        }
+        Check("V3.0.11 异常窗：acceptSerials=false 时推码不自动关闭", !closed4);
+        if (!f4.IsDisposed) { f4.Close(); f4.Dispose(); }
     }
 
     // ─────────── 软件授权窗（ActivationForm，V2.18.4 ECDsa，只构造不 Show）───────────

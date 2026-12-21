@@ -15,8 +15,12 @@ namespace IrisVision.Services
     ///   但基恩士 SR 无协议模式并不是"连上就回数据"：多数机型需上位机先发一条
     ///   **打开激光/开始读取**的指令（本现场实测为 `LON`，帧尾 CRLF 结束），扫码枪
     ///   才会进入读码状态，之后每读到一条条码就主动推送一行文本（通常 + CR/LF）。
-    ///   因此本服务在**每次连接成功后自动发送触发指令**（ScanConfig.TriggerCommand，
-    ///   默认 "LON"）；断线自动重连后也会再次发送，保证扫码枪始终处于可读状态。
+    ///   因此本服务在**协调器受理 PLC 扫码请求 / 等码期间连接恢复 / 读码失败重试**时由
+    ///   协调器调用 SendTrigger() 发送触发指令（ScanConfig.TriggerCommand，默认 "LON"）。
+    ///   【V3.0.11 行为变化】不再"连上就自动发 LON"：现场读码器在重连后收到 LON 会立刻把
+    ///   上一件/视野里的旧码推回来（日志实锤：已连接→LON→115ms 后收到旧码），空闲期或
+    ///   等码窗口内重连都会造成旧码/噪声；现改为"空闲重连不触发读码，等码期间连接恢复由
+    ///   协调器轮询补发 LON"（见 ProductionCoordinator.StepScanChannel）。
     ///
     /// 【线程模型】本类自持一个后台线程做"连接 + 阻塞读流"：
     ///   - Open() 只启动线程，立即返回，绝不在 UI 线程做网络 IO；
@@ -40,6 +44,12 @@ namespace IrisVision.Services
         private DateTime _lastAttempt = DateTime.MinValue;
         private readonly StringBuilder _line = new StringBuilder();
         private DateTime _lastFailLogAt = DateTime.MinValue;   // 上次记录"连接失败/超时"日志的时间（30s 节流，防刷屏）
+        // V3.0.11：读码器可能持续输出非条码文本（ERROR / ERROR::0%:0 等）——日志按"同文本 3s 内合并"节流，
+        // 避免空闲期每秒一条 Warn 刷爆运行日志（仍会向协调器发 ScanFailed，业务不受影响）。
+        // 只在读线程（ReadLoop）读写，无需加锁。
+        private DateTime _lastRejectLogAt = DateTime.MinValue;
+        private string _lastRejectLogText = "";
+        private int _suppressedRejectCount;
         private volatile bool _disposed;
         private volatile bool _connected;   // 当前连接状态缓存，用于 ConnectionChanged 边沿检测（状态没变不发事件）；
                                             // V2.18.31 起 IsOpen 直接读它，不再进锁（原因见 IsOpen 注释）
@@ -200,9 +210,11 @@ namespace IrisVision.Services
                 // V1.12.5：通知订阅方（功能测试窗体状态灯）连接已成功。放日志后、发触发指令前，
                 // 保证状态第一时间变绿；触发指令发送失败会走断流分支自动重连，状态灯随后转红。
                 SetConnected(true);
-                // V1.12.0：连上即发触发指令（基恩士 SR 的 LON 打开激光），否则扫码枪不读码。
-                // 断开重连后也会再次发送（每次连上走一遍此分支），保证始终处于可读状态。
-                SendTrigger();
+                // V3.0.11：连接成功不再自动发送 LON（旧 V1.12.0 行为）。原因：现场读码器重连收到 LON
+                // 后会立即把上一件/缓存旧码推回来（日志：已连接→LON→约 100ms 后收到上一件旧码），
+                // 空闲期污染界面、等码期被当成本件 SN。现在由协调器统一控制触发时机：
+                //   - BeginScanChannel（每件 PLC 扫码请求）会主动 SendTrigger；
+                //   - 等码期间连接恢复由 ProductionCoordinator.StepScanChannel 检测边沿补发 LON。
                 return stream;
             }
             catch
@@ -258,13 +270,16 @@ namespace IrisVision.Services
                             if (code.Length > 0)
                         {
                             // 【V2.14.30 读码失败文本过滤】基恩士扫码枪读码失败时可能把错误字符串
-                            // （如 ERROR / ER,READ,00）当条码推上来；命中 IgnoreScanTexts 名单的行
+                            // （如 ERROR / ERROR::0%:0 / ER,READ,00）当条码推上来；命中 IgnoreScanTexts 名单的行
                             // 不是真码——不抛 SerialNumberScanned（避免污染序列号框/存图目录），
-                            // 改抛 ScanFailed 让协调器立即把扫码结果写 2 通知 PLC（死等补录，详见 StepScanChannel）。
-                            // 精确匹配不误伤同前缀真码。
-                            if (_cfg.IsIgnoredScanText(code))
+                            // 改抛 ScanFailed 让协调器按重试→写 2 走补录流程。
+                            // 【V3.0.11】再补一层基本合法性校验（可见 ASCII、无空白、≤64 字符）：名单外的乱码/
+                            // 超长文本同样不能当 SN（协调器 OnScannerCode 还有同一口径的兜底）。
+                            bool ignored = _cfg.IsIgnoredScanText(code);
+                            bool plausible = ScanConfig.IsPlausibleSerialText(code);
+                            if (ignored || !plausible)
                             {
-                                LogHelper.Warn($"扫码枪(TCP)读码失败/状态文本「{code}」已忽略（命中 IgnoreScanTexts），上报扫码失败信号");
+                                LogRejectedScanText(code, ignored ? "命中 IgnoreScanTexts" : "内容不像有效条码（空白/非 ASCII/超长）");
                                 ScanFailed?.Invoke(this, code);
                             }
                             else
@@ -287,6 +302,31 @@ namespace IrisVision.Services
             {
                 MarkDown();
             }
+        }
+
+        /// <summary>
+        /// 记录一条被拒收的非条码文本日志（V3.0.11）：同一文本 3s 内连续到达只累计、不逐条写盘，
+        /// 下次允许记录时把"此前另有 N 条未逐条记录"拼在句尾。只由读线程调用，无需加锁。
+        /// </summary>
+        private void LogRejectedScanText(string code, string reason)
+        {
+            var now = DateTime.UtcNow;
+            bool same = string.Equals(code, _lastRejectLogText, StringComparison.Ordinal);
+            if (same && (now - _lastRejectLogAt).TotalMilliseconds < 3000)
+            {
+                _suppressedRejectCount++;
+                return;
+            }
+            string extra = _suppressedRejectCount > 0
+                ? $"（此前另有 {_suppressedRejectCount} 条同类提示未逐条记录）"
+                : "";
+            _suppressedRejectCount = 0;
+            _lastRejectLogAt = now;
+            _lastRejectLogText = code ?? "";
+            string head = reason == "命中 IgnoreScanTexts"
+                ? $"扫码枪(TCP)读码失败/状态文本「{code}」已忽略（命中 IgnoreScanTexts），上报扫码失败信号"
+                : $"扫码枪(TCP)读到无效文本「{code}」已忽略（{reason}），上报扫码失败信号";
+            LogHelper.Warn(head + extra);
         }
 
         /// <summary>清空失效连接引用（锁内幂等），下一轮 Worker 循环自动重连。

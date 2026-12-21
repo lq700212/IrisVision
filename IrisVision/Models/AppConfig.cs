@@ -1244,9 +1244,15 @@ namespace IrisVision.Models
         ///     以 ERROR 开头的真实条码如 "ERROR123"）；
         ///   - 以 "*" 结尾的项 = **前缀匹配**（如 "ER,*" 可命中 "ER,READ,00"），用于扫码枪输出
         ///     带编号/可变后缀的状态文本这种难以穷举的情况。
-        /// 留空 = 不过滤（保持旧行为）。手动输入（人工补录）不走扫码枪，不受本名单影响。
+        /// 【V3.0.11 默认名单把 ERROR 改为前缀项 ERROR*】现场读码器读码失败时除精确 "ERROR" 外
+        /// 还会推出 "ERROR::0%:0" 这类带后缀的状态文本（2026-12-21 日志 13 次）；旧的精确项
+        /// 匹配不到它，等码期会被当成本件真 SN 上报（写 40004=1、进 S7/MES、报表与存图目录）。
+        /// 真实条码是 01726S… 这种编号，不会以 ERROR 开头，前缀匹配不会误伤；已有配置的旧默认
+        /// 值由 ConfigStore.MigrateScanIgnoreTexts 自动迁移（用户自定义名单不动）。
+        /// 留空 = 不过滤（保持旧行为）。手动输入（人工补录）不走扫码枪，但仍受
+        /// IsPlausibleSerialText / 设置页忽略名单校验约束（见 MainForm.PromptManualSerial）。
         /// </summary>
-        public string IgnoreScanTexts { get; set; } = "ERROR,ERR,NG,NOREAD";
+        public string IgnoreScanTexts { get; set; } = "ERROR*,ERR,NG,NOREAD";
 
         /// <summary>
         /// 判断一条扫码文本是否命中"错误文本过滤名单"（V2.14.30）。
@@ -1294,6 +1300,32 @@ namespace IrisVision.Models
                 }
             }
             return false;
+        }
+
+        /// <summary>
+        /// 序列号文本的基本合法性校验（V3.0.11）。
+        /// 【为什么需要】读码器/串口可能推出乱码、超长文本或含空格的文本；这些文本即使不在
+        /// IgnoreScanTexts 名单里，也不可能是真实产品序列号。若不拦，会进 LatestSerialNumber、
+        /// S7 条码区和存图目录名（{SN}）。本函数是纯函数，收码层、协调器、人工补录三处共用同一口径：
+        ///   - null/空白 → 非法；
+        ///   - Trim 后长度 1~64 → 超长视为乱码；
+        ///   - 每个字符必须是可见 ASCII（0x21~0x7E，不含空格）→ 与 S7 String ASCII 约定一致，
+        ///     同时拒绝控制字符/中文乱码。真实条码（如 01726S2612141090X、含 "-" 的条码）都满足。
+        /// 注意：本函数**不**对照 IgnoreScanTexts 名单（如 ERROR::0%:0 是合法可见 ASCII，需由
+        /// ScanConfig.IsIgnoredScanText 拦截）；两处配合使用，顺序是先名单再本函数。
+        /// 首尾空白允许（人工输入窗口会 Trim），中间空白不允许。
+        /// </summary>
+        public static bool IsPlausibleSerialText(string code)
+        {
+            if (string.IsNullOrWhiteSpace(code)) return false;
+            string c = code.Trim();
+            if (c.Length < 1 || c.Length > 64) return false;
+            for (int i = 0; i < c.Length; i++)
+            {
+                char ch = c[i];
+                if (ch < 0x21 || ch > 0x7E) return false;
+            }
+            return true;
         }
     }
 

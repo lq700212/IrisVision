@@ -43,8 +43,9 @@ namespace IrisVision.Services
 
         /// <summary>
         /// 发送触发指令（V1.12.0）：基恩士 SR 系列扫码枪多数需先发一条"打开激光/开始读取"
-        /// 指令（如 LON）才开始读码。TCP 实现（ScannerTcpService）每次连接成功后会自动发送
-        /// 一次；本方法供界面手动重发（如测试时扫码枪突然不读，可点一下重新触发）。
+        /// 指令（如 LON）才开始读码。V3.0.11 起 TCP 实现不再连接成功后自动发送：
+        /// 由协调器在 PLC 扫码请求受理时、等码期间连接恢复时、读码失败重试时调用；
+        /// 本方法供界面手动重发（如测试时扫码枪突然不读，可点一下重新触发）。
         /// 串口扫码枪上电即读码，无需触发，串口实现为空操作。返回 true 表示指令已发出。
         /// </summary>
         bool SendTrigger();
@@ -140,9 +141,9 @@ namespace IrisVision.Services
                                 // 不抛 SerialNumberScanned（避免污染序列号/存图目录），改抛 ScanFailed
                                 // 让协调器立即把扫码结果写 2 通知 PLC（死等补录，详见 StepScanChannel）。
                                 // 精确匹配不误伤同前缀真实条码。
-                                if (_cfg.IsIgnoredScanText(line))
+                                if (_cfg.IsIgnoredScanText(line) || !ScanConfig.IsPlausibleSerialText(line))
                                 {
-                                    LogHelper.Warn($"扫码枪(串口)读码失败/状态文本「{line}」已忽略（命中 IgnoreScanTexts），上报扫码失败信号");
+                                    LogHelper.Warn($"扫码枪(串口)读码失败/状态文本「{line}」已忽略（命中 IgnoreScanTexts 或非法条码），上报扫码失败信号");
                                     ScanFailed?.Invoke(this, line);
                                 }
                                 else

@@ -833,13 +833,39 @@ namespace IrisVision.Views
         /// <summary>点【人工补录】按钮 → 弹手动录入对话框；确定且非空则写协调器并刷新标题栏（V2.14.6 恢复）。</summary>
         private void PromptManualSerial()
         {
-            if (IsDisposed) return;
-            using (var dlg = new SerialInputForm(_coordinator.LatestSerialNumber, _scanners))
+            if (IsDisposed || _coordinator == null) return;
+            // V3.0.11：人工补录走与扫码枪同一口径的校验——可见 ASCII 1~64 字符 + 不命中任何扫码枪忽略名单
+            // （防操作员手误把 ERROR::0%:0 之类错误文本当 SN 提交；旧实现只拦空串）。
+            Func<string, string> validate = code =>
+            {
+                if (!ScanConfig.IsPlausibleSerialText(code))
+                    return I18n.T("序列号格式无效：仅允许 1~64 位可见 ASCII 字符（不含空白/中文/控制字符）。",
+                                  "Invalid serial: 1-64 visible ASCII characters only (no spaces / non-ASCII).");
+                foreach (var sc in _config.Scanners ?? new List<ScanConfig>())
+                {
+                    if (sc != null && sc.IsIgnoredScanText(code))
+                        return I18n.T("该文本命中扫码枪错误文本忽略名单，不能作为序列号。",
+                                      "This text matches the scanner ignore list and cannot be used as a serial.");
+                }
+                return null;
+            };
+            using (var dlg = new SerialInputForm(_coordinator.LatestSerialNumber, _scanners, validate,
+                       () => _coordinator != null && _coordinator.IsWaitingForSerial))
             {
                 if (KxFrostDialog.ShowDialog(dlg, this) != DialogResult.OK) return;   // 取消/关闭：不生效，保留原 SN
                 string code = dlg.SerialNumber.Trim();
                 if (string.IsNullOrEmpty(code)) return;                // 弹窗本身已拦截空输入，双保险
-                _coordinator.SetManualSerial(code);
+                if (!_coordinator.SetManualSerial(code))
+                {
+                    // V3.0.11：协调器拒绝（检测中/等待复位阶段不允许改 SN，或文本非法）——明确告知操作员，
+                    // 不再像旧实现那样静默丢失输入。
+                    MessageBox.Show(this, I18n.T(
+                        "当前正在检测或等待复位阶段（或序列号无效），暂不能修改序列号。",
+                        "Cannot modify serial while inspection/reset is in progress (or serial is invalid)."),
+                        I18n.T("手动输入序列号", "Manual Serial Input"),
+                        MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
                 _serialUnaccepted = false;      // V3.0.10：人工补录是操作员明确动作，恢复纯码 + 默认配色
                 _lastUnacceptedCode = "";
                 if (lblSerial != null) lblSerial.Text = code;
@@ -1909,9 +1935,9 @@ namespace IrisVision.Views
             foreach (var sc in _scanners)
             {
                 sc.SerialNumberScanned += OnSerialScanned;
-                // 【V2.14.32 弹窗提醒】扫码枪读码失败（推 ERROR 等错误文本）→ 弹窗提醒操作员
-                // 检查扫码枪或人工补录。与协调器的"快速 NG"各自独立：本订阅只管 UI 提醒。
-                sc.ScanFailed += OnScannerFailPrompt;
+                // V3.0.11：不再直接订阅 sc.ScanFailed 做弹窗——旧逻辑在等码重试阶段（结果还没写 2）
+                // 就弹窗并谎报"结果已写 2"，空闲期还会被重连推的 ERROR 误弹。现在改由协调器在
+                // 真正写完结果 2 后触发 ScanFailedManualEntry 事件（见 SubscribeCoordinatorEvents）。
                 sc.Open(); // 串口打开失败 / TCP 连不上都不影响主流程，后台持续重连
             }
             // 扫码枪连接状态灯（V1.12.6）：订阅每台扫码枪的连接状态变化，聚合刷新标题栏右上角
@@ -1961,6 +1987,9 @@ namespace IrisVision.Views
             _coordinator.RoundStarted += OnRoundStarted;
             _coordinator.StateChanged += OnStateChanged;
             _coordinator.ErrorRaised += msg => LogHelper.Warn("界面收到错误：" + msg);
+            // V3.0.11：读码失败重试耗尽且结果 2 真正写入 40004 后 → UI 弹"扫码枪异常/人工补录"提醒窗
+            // （旧版订阅扫码枪 ScanFailed 弹窗，时机早于写 2 且空闲期误弹，现已改由协调器统一触发）。
+            _coordinator.ScanFailedManualEntry += OnScanFailedManualEntry;
         }
 
         /// <summary>
@@ -2019,7 +2048,10 @@ namespace IrisVision.Views
         private void OnSerialScanned(object sender, string code)
         {
             if (IsDisposed) return;
-            bool acceptedAtArrival = _coordinator != null && _coordinator.IsWaitingForSerial;
+            // V3.0.11：受理快照再加一层基本合法性校验（非法文本协调器 OnScannerCode 也会拒收，
+            // 这里判未受理只是保持界面与业务一致；收码层已把非法文本转 ScanFailed，正常到不了这里）。
+            bool acceptedAtArrival = _coordinator != null && _coordinator.IsWaitingForSerial
+                && ScanConfig.IsPlausibleSerialText(code);
             DateTime acceptedUtc = _coordinator != null ? _coordinator.ScanChannelAcceptedUtc : default(DateTime);
             if (InvokeRequired)
             {
@@ -2036,9 +2068,11 @@ namespace IrisVision.Views
             if (IsDisposed) return;
             if (acceptedAtArrival)
             {
-                // 本件有效码：协调器 OnScannerCode 已在收码瞬间同步写入 LatestSerialNumber（不依赖 UI 线程）；
-                // 这里同步显示与日志（同值重写兜底，防事件顺序差异）。
-                _coordinator.LatestSerialNumber = code;
+                // 本件有效码：协调器 OnScannerCode 已在收码瞬间同步写入 LatestSerialNumber（不依赖 UI 线程）。
+                // 【V3.0.11 删除这里的 _coordinator.LatestSerialNumber = code 冗余回写】本方法跑在 UI 线程
+                // （BeginInvoke 排队后可能晚到）：若等码期极短时间内来两条不同码（重连旧码+真码），
+                // UI 晚到把 Latest 改回旧码，就会与已经上报的 SN 不一致（拍照归档/界面串号）。
+                // 协调器已同步写且 Step 取快照，UI 只负责刷新显示与日志。
                 _serialUnaccepted = false;
                 _lastUnacceptedCode = "";
                 if (lblSerial != null) lblSerial.Text = code;
@@ -2069,45 +2103,33 @@ namespace IrisVision.Views
         }
 
         /// <summary>
-        /// 扫码枪"读码失败"弹窗提醒（V2.14.32，ScanFailed 事件，扫码枪工作线程触发）。
-        /// 收码层已按 IgnoreScanTexts 把 ERROR 等错误文本过滤不当 SN，协调器也已把扫码结果写 2
-        /// 通知 PLC（V2.14.30/33：PLC 拿到 2 会死等人工补录，直到上位机把 40004 覆盖成 1 才继续）；
-        /// 这里专职"人看的提醒"：弹 ScannerFailForm 提示操作员检查扫码枪或点【人工补录】
-        /// 直接手动输入本条序列号接手处理。
-        ///
-        /// 【节流防轰炸】扫码枪持续失败会连发事件，若每次都弹窗会打断生产。用
-        /// _lastScannerFailPromptUtc 记录上次真实弹窗时刻，30 秒内重复失败只在日志体现、
-        /// 不再弹窗——给操作员留出处理时间，又不会因持续故障刷屏。
-        /// 【今日不再提醒（V2.14.32 增强）】操作员在弹窗勾选"今日不再提醒"后，_scannerFailMuteDate
-        /// 记录当天日期，当日后续失败一律不弹窗（业务 NG 判定、日志照旧），次日自动恢复。
-        /// 屏蔽与否与 30 秒节流是两级：今日已屏蔽 → 全部跳过；否则再按节流窗口判断。
-        /// 【线程安全】事件来自后台线程，先 BeginInvoke 切回 UI 线程再弹模态窗（红线：UI 禁 IO、
-        /// 后台线程禁碰 UI 控件）。模态弹窗只在 UI 线程排队，后台协调器/扫码枪不受阻塞。
+        /// 扫码枪读码失败的"人工补录"弹窗提醒（V3.0.11 改由协调器事件 ScanFailedManualEntry 触发）。
+        /// 【触发时机】协调器等码期间先按 ScanRetryIntervalMs 间隔自动重试 3 次 LON；重试耗尽才把
+        /// 40004 写 2 并触发本事件——所以本窗出现时"结果已写 2、PLC 死等人工补录"是事实（旧版直接
+        /// 订阅 ScanFailed 事件，第 1 条 ERROR、结果还是 0 时就弹窗并谎报已写 2）。
+        /// 【人看的提醒，不参与业务判定】点【人工补录】→ 弹手动录入窗；【稍后处理】→ 仅关闭，
+        /// 操作员稍后经主界面【人工补录】按钮补录，协调器把 40004 从 2 覆盖成 1 流程才继续。
+        /// 【节流防轰炸】_lastScannerFailPromptUtc 记上次真实弹窗时刻，30 秒内重复只记日志不弹。
+        /// 【今日不再提醒】_scannerFailMuteDate 记当天日期，当日后续不弹（业务判定与日志照常，次日恢复）。
+        /// 【线程安全】事件来自协调器轮询后台线程，先 BeginInvoke 切回 UI 线程再弹模态窗。
         /// </summary>
-        private void OnScannerFailPrompt(object sender, string text)
+        private void OnScanFailedManualEntry(string failText)
         {
             if (IsDisposed) return;
-            // V3.0.10：在事件工作线程先快照"当前是否本件在等码"（协调器 IsWaitingForSerial）。
-            // 空闲期读码器无码/重连状态推来的 ERROR 不是本件失败——旧实现会弹"结果已写 2，请人工补录"，
-            // 而实际上 PLC 根本没发扫码请求，纯属误扰操作员（现场日志多次实锤）。
-            bool waiting = _coordinator != null && _coordinator.IsWaitingForSerial;
             if (InvokeRequired)
             {
-                BeginInvoke(new Action<object, string, bool>(OnScannerFailPromptUi), sender, text, waiting);
+                BeginInvoke(new Action<string>(OnScanFailedManualEntry), failText);
                 return;
             }
-            OnScannerFailPromptUi(sender, text, waiting);
-        }
-
-        /// <summary>OnScannerFailPrompt 的 UI 线程落地（V3.0.10 拆出：带收事件瞬间"是否在等码"快照）。</summary>
-        private void OnScannerFailPromptUi(object sender, string text, bool waiting)
-        {
             if (IsDisposed) return;
-            if (!waiting)
+            // V3.0.11：排队到 UI 线程后再次确认"当前确实在等人工补录"（结果已写 2）——若排队期间
+            // 操作员已补录/真码已自动覆盖成 1，或已切下一件，就不再弹过时提醒。
+            if (_coordinator == null || !_coordinator.IsWaitingForManualEntry)
             {
-                LogHelper.Warn("扫码枪读码失败（当前不在等码阶段，判定为非本件失败，不弹补录提醒）：" + text);
+                LogHelper.Warn("扫码枪读码失败补录提醒：排队到界面时已不在等补录阶段，跳过弹窗");
                 return;
             }
+            string text = failText ?? "";
 
             // 今日已勾选"不再提醒" → 当天后续失败只记日志、不再弹窗（业务判定与日志照常，次日恢复）
             if (_scannerFailMuteDate == DateTime.Today)
@@ -2119,13 +2141,12 @@ namespace IrisVision.Views
             // 节流：距上次真实弹窗不足 30 秒 → 只记日志、不打扰（防持续失败刷屏）
             if ((DateTime.UtcNow - _lastScannerFailPromptUtc) < ScannerFailPromptThrottle) return;
             _lastScannerFailPromptUtc = DateTime.UtcNow;
-            LogHelper.Warn("扫码枪读码失败，弹窗提醒操作员检查（结果已写 2，PLC 死等人工补录）：" + text);
+            LogHelper.Warn("扫码枪读码失败，结果已写 2，弹窗提醒操作员检查（PLC 死等人工补录）：" + text);
 
-            // 弹提醒窗：点【人工补录】→ 顺手打开手动录入对话框（复用现有补录流程），
-            // 点【稍后处理】→ 仅提醒、暂不补录（V2.14.33：PLC 死等 2，操作员稍后经主界面
-            // 【人工补录】按钮 btnManualSerial 补录，协调器把 40004 从 2 覆盖成 1 流程才继续）；
-            // 关闭后若勾选【今日不再提醒】→ 记录当天日期，当日后续失败不再弹窗（跨弹窗实例全局生效）。
-            using (var dlg = new ScannerFailForm(text, _scanners))
+            // 弹提醒窗：点【人工补录】→ 顺手打开手动录入对话框；
+            // 读到真码自动关闭的门控只认"协调器当前确实在等码/等补录"（避免空闲推来的旧码误关）。
+            using (var dlg = new ScannerFailForm(text, _scanners,
+                       () => _coordinator != null && _coordinator.IsWaitingForSerial))
             {
                 if (KxFrostDialog.ShowDialog(dlg, this) == DialogResult.OK)
                     PromptManualSerial();

@@ -6,11 +6,11 @@
 它派两台基恩士相机切程序开拍，每张图一个 OK/NG 徽标落进大屏窗口矩阵，
 判定立刻写回 PLC 放行，图片按 SN 全量归档。**
 
-![version](https://img.shields.io/badge/version-V3.0.10-blue)
+![version](https://img.shields.io/badge/version-V3.0.11-blue)
 ![framework](https://img.shields.io/badge/-.NET%20Framework%204.7.2%20WinForms-5C2D91?logo=dotnet)
 ![language](https://img.shields.io/badge/language-C%23%207.3-239120?logo=csharp)
 ![platform](https://img.shields.io/badge/platform-Windows-0078D6?logo=windows)
-![tests](https://img.shields.io/badge/tests-1606%20regression%20%2B%20793%20UI-passing)
+![tests](https://img.shields.io/badge/tests-1650%20regression%20%2B%20795%20UI-passing)
 
 Windows 桌面程序，第三方 DLL 随仓库 `libs/` 与 `ThirdParty/kaleidoscope` 子模块拷贝——
 **离线可编译，不依赖 NuGet**（首次拉代码先执行 `git submodule update --init`）。
@@ -181,6 +181,16 @@ PLC 写 40001=1（扫码请求）
 > SN/S7/MES**；新件开始（40001=1）序列号框先清空；空闲期读码失败不重发 LON、不弹补录提醒。
 > 人工"先手输、后请求"仍保留 2 秒码时间窗。写 40004 现在每笔都有审计日志
 > （写前→写入→立即回读 + ~2s 延迟回读确认/异常），一眼分清"没写进去"与"写进去后被改掉"。
+>
+> **V3.0.11 扫码读码残余风险清理**：
+> ① 忽略名单默认 `ERROR` 改 `ERROR*`（现场 `ERROR::0%:0` 旧精确项漏网，等码期会被当真 SN），
+> 旧配置里的旧默认名单自动迁移；另加条码基本格式校验（可见 ASCII、无空白、1~64 字符）；
+> ② TCP 扫码枪**不再"连上/重连成功就自动发 LON"**（那是重连吐旧码的触发源），改由协调器在每件
+> 扫码请求受理时发、等码期间检测到连接恢复边沿再补发；
+> ③ 读码失败重试真正按 1.5 秒间隔进行（旧实现间隔常量没生效、连推 ERROR 会瞬间耗尽 3 次），
+> 且"人工补录"弹窗改到结果 2 真的写进 40004 之后才弹；
+> ④ 修掉几处窄时序/串号竞态：SN 交接加锁 + 收码/清残留顺序重排、UI 不再异步回写 `LatestSerialNumber`、
+> 拍照取图归档全程用开拍时的 SN 快照、人工补录做格式/忽略名单校验且检测进行中拒绝修改。
 
 ## 现场设备对表
 
@@ -270,13 +280,17 @@ IP / 编号 / 目录只在 `CameraConfig.DefaultCameras()` 与 `appconfig.json` 
 
 ### 扫码枪（scanners[]）
 
-支持多台，TCP（默认，基恩士 SR 无协议）与串口两种。TCP 枪连上/重连后自动发 `LON` 才开始读码；
-读码失败文本（`ERROR/ERR/NG/NOREAD`）不当条码，自动重发 `LON` 重试最多 3 次（间隔 1.5s），
+支持多台，TCP（默认，基恩士 SR 无协议）与串口两种。TCP 枪在每件受理 PLC 扫码请求时由上位机发 `LON`
+（**V3.0.11 起连接/重连成功不再自动发 `LON`**；等码期间连接恢复会自动补发一次）；
+读码失败文本默认名单 `ERROR*,ERR,NG,NOREAD` 不当条码（V3.0.11 旧默认 `ERROR,ERR,NG,NOREAD` 自动迁移），
+自动重发 `LON` 重试最多 3 次（**真正按 1.5s 间隔**，V3.0.11 修复间隔未生效），
 重试耗尽才写扫码结果 2 通知 PLC（死等人工补录，补录后覆盖成 1）。
 
 > **V3.0.10**：读码失败的重试/弹窗只在"本件等码"期间生效，空闲期读码器无码/重连 ERROR 不再
 > 自动重发 LON、不弹"请人工补录"；读码器空闲期/重连后推来的码只显示"未受理 · 码"，不会成为
-> 本件 SN。现场 `ERROR::0%:0` 这类带后缀的状态文本建议在设置页"忽略文本"列加 `ERROR*`。
+> 本件 SN。
+> **V3.0.11**：`ERROR::0%:0` 这类带后缀状态文本默认被 `ERROR*` 拦截（旧配置自动迁移）；弹窗改到
+> 结果 2 真正写入后触发；人工补录同样校验格式/忽略名单，检测进行中不允许改 SN。
 
 ### 账号与安全（security{} + Config\Users.ini）
 

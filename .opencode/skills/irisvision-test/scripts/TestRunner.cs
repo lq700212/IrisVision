@@ -337,6 +337,25 @@ internal static class TestRunner
         InvokePrivateStatic(typeof(ConfigStore), "ApplyDefaults", bare2);
         Check("ApplyDefaults 兜底扫码枪启用 TCP",
             bare2.Scanners.Count > 0 && bare2.Scanners[0].Mode == "Tcp" && bare2.Scanners[0].Enabled);
+        Eq("兜底扫码枪使用新默认忽略名单", "ERROR*,ERR,NG,NOREAD", bare2.Scanners[0].IgnoreScanTexts);
+
+        // V3.0.11：旧默认扫码忽略名单迁移（ERROR → ERROR*）——只迁移精确旧默认，自定义/空值不动
+        var migCfg = new AppConfig();
+        migCfg.Scanners.Clear();
+        migCfg.Scanners.Add(new ScanConfig { IgnoreScanTexts = "ERROR,ERR,NG,NOREAD" });
+        migCfg.Scanners.Add(new ScanConfig { IgnoreScanTexts = "ERROR,ERR,NG,NOREAD,ER,READ,00" });
+        migCfg.Scanners.Add(new ScanConfig { IgnoreScanTexts = "" });
+        migCfg.Scanners.Add(new ScanConfig { IgnoreScanTexts = " error ； ERR、NG ，NOREAD " });
+        InvokePrivateStatic(typeof(ConfigStore), "ApplyDefaults", migCfg);
+        Eq("ApplyDefaults 旧默认忽略名单迁移为 ERROR*",
+            "ERROR*,ERR,NG,NOREAD", migCfg.Scanners[0].IgnoreScanTexts);
+        Eq("ApplyDefaults 自定义扩展名单不迁移",
+            "ERROR,ERR,NG,NOREAD,ER,READ,00", migCfg.Scanners[1].IgnoreScanTexts);
+        Eq("ApplyDefaults 空忽略名单不迁移（刻意关闭过滤）", "", migCfg.Scanners[2].IgnoreScanTexts);
+        Eq("ApplyDefaults 旧默认（全角分隔/空白/大小写）也迁移",
+            "ERROR*,ERR,NG,NOREAD", migCfg.Scanners[3].IgnoreScanTexts);
+        InvokePrivateStatic(typeof(ConfigStore), "ApplyDefaults", migCfg);
+        Eq("旧默认迁移幂等", "ERROR*,ERR,NG,NOREAD", migCfg.Scanners[0].IgnoreScanTexts);
 
         // 小驼峰序列化（与 ConfigStore.Save 同规则）：新字段必须以小驼峰出现（混淆豁免红线的根基）
         var settings = new JsonSerializerSettings
@@ -387,11 +406,12 @@ internal static class TestRunner
     private static void TestScanFilter()
     {
         Group("④ 扫码错误文本过滤 IsIgnoredScanText（V2.14.30/33 防脏码入库）");
-        var sc = new ScanConfig();   // 默认名单 ERROR,ERR,NG,NOREAD
+        var sc = new ScanConfig();   // V3.0.11 默认名单 ERROR*,ERR,NG,NOREAD（ERROR 改为前缀项）
 
-        // 命中（忽略大小写精确匹配）
-        Check("ERROR 命中", sc.IsIgnoredScanText("ERROR"));
+        // 命中（默认 ERROR* 前缀 + 精确项忽略大小写；空白视为无效）
+        Check("ERROR 命中（ERROR* 前缀）", sc.IsIgnoredScanText("ERROR"));
         Check("error 小写命中", sc.IsIgnoredScanText("error"));
+        Check("ERROR::0%:0 命中（V3.0.11 现场读码器错误文本）", sc.IsIgnoredScanText("ERROR::0%:0"));
         Check("NG 命中", sc.IsIgnoredScanText("NG"));
         Check("ng 小写命中", sc.IsIgnoredScanText("ng"));
         Check("NOREAD 命中", sc.IsIgnoredScanText("NOREAD"));
@@ -399,13 +419,30 @@ internal static class TestRunner
         Check("空白文本视为无效", sc.IsIgnoredScanText("") && sc.IsIgnoredScanText("   "));
         Check("null 视为无效", sc.IsIgnoredScanText(null));
 
-        // 不误伤同前缀真码（精确匹配语义的关键）
-        Check("ERROR123 不误伤", !sc.IsIgnoredScanText("ERROR123"));
+        // 精确匹配语义（显式给出旧精确名单，确认精确项不误伤同前缀真码；
+        // V3.0.11 默认改用 ERROR* 后 ERROR123 会被前缀项拦下，这是有意的防错文本取舍）
+        sc.IgnoreScanTexts = "ERROR,ERR,NG,NOREAD";
+        Check("ERROR123 不误伤（精确项）", !sc.IsIgnoredScanText("ERROR123"));
+        Check("ERROR::0%:0 精确项漏网（V3.0.11 前的问题复现）", !sc.IsIgnoredScanText("ERROR::0%:0"));
         Check("NG1234567890 不误伤", !sc.IsIgnoredScanText("NG1234567890"));
         Check("ER123 不误伤", !sc.IsIgnoredScanText("ER123"));
 
         // 真实条码放行
         Check("真实条码放行", !sc.IsIgnoredScanText("AB20260820001"));
+
+        // V3.0.11：条码文本基本合法性（可见 ASCII、无空白、1~64 字符；首尾空白允许）
+        Check("IsPlausible 真实条码可接受",
+            ScanConfig.IsPlausibleSerialText("01726S2612141090X")
+            && ScanConfig.IsPlausibleSerialText("01726S2612121068-"));
+        Check("IsPlausible 首尾空白容忍", ScanConfig.IsPlausibleSerialText("  AB123  "));
+        Check("IsPlausible 空/null/全空白拒绝",
+            !ScanConfig.IsPlausibleSerialText(null) && !ScanConfig.IsPlausibleSerialText("")
+            && !ScanConfig.IsPlausibleSerialText("   "));
+        Check("IsPlausible 内部空白拒绝", !ScanConfig.IsPlausibleSerialText("AB 123"));
+        Check("IsPlausible 非 ASCII/控制字符拒绝",
+            !ScanConfig.IsPlausibleSerialText("SN中文") && !ScanConfig.IsPlausibleSerialText("AB\tCD"));
+        Check("IsPlausible 超长(65)拒绝", !ScanConfig.IsPlausibleSerialText(new string('X', 65)));
+        Check("IsPlausible 64 位可接受", ScanConfig.IsPlausibleSerialText(new string('X', 64)));
 
         // 前缀通配（* 结尾=前缀匹配）。V2.15.18 修复：名单按英文逗号拆分，"ER,*" 自身含逗号
         // 会被拆成 "ER"+"*" 而静默失效——现把孤立 "*" 并回前项还原完整通配项。
@@ -2436,10 +2473,14 @@ internal static class TestRunner
             }
             finally { c2.Dispose(); imgStore.Dispose(); }
 
-            // SetManualSerial：null→空串；置_received；Latest同步
-            coord.SetManualSerial(null);
-            Eq("Manual null→空串", "", coord.LatestSerialNumber);
-            coord.SetManualSerial("  AB123  ");
+            // SetManualSerial：V3.0.11 起做合法性校验（可见 ASCII 1~64、非空）并返回 bool；
+            // 空/null/非法文本拒绝且不改状态；合法输入保留原样（不走 Trim，旧行为兼容）。
+            Check("Manual null 被拒绝（返回 false 且不改状态）", !coord.SetManualSerial(null));
+            Eq("Manual null 后 Latest 仍为空", "", coord.LatestSerialNumber);
+            Check("Manual 空串被拒绝", !coord.SetManualSerial(""));
+            Check("Manual 含空格被拒绝", !coord.SetManualSerial("A B"));
+            Check("Manual 超长被拒绝", !coord.SetManualSerial(new string('X', 65)));
+            Check("Manual 合法文本返回 true", coord.SetManualSerial("  AB123  "));
             Eq("Manual原样保存", "  AB123  ", coord.LatestSerialNumber);
 
             // TryResolveActiveWindow：默认铺排反查（上点位3→窗3；下点位3→窗20）；禁用→false；空窗口不命中
@@ -2487,33 +2528,33 @@ internal static class TestRunner
             }
             finally { fbCoord.Dispose(); }
 
-            // OnScannerFail 重试：前3次重发LON不置失败，第4次置 _serialErrorSeen
+            // V3.0.11：OnScannerFail 只登记"有读码失败待处理"（读码线程不再直接发 LON/累计次数；
+            // 重试间隔/次数由轮询线程 StepScanChannel 按 ScanRetryIntervalMs 推进，见 ㊴ 组 4.7）
             var fake = new FakeScanner();
             var scCoord = new ProductionCoordinator(null, null, cams, null, null, "U171-A", null, 21);
             try
             {
                 scCoord.AttachScanners(new IScanner[] { fake });
-                scCoord.GetType().GetField("_scanRetryCount", BindingFlags.NonPublic | BindingFlags.Instance)
-                    .SetValue(scCoord, 0);
-                // V3.0.10：OnScannerFail 只在"本件等码"（IsWaitingForSerial）时处理（空闲期读码失败忽略、
-                // 不自动重发 LON）。本测试无 PLC，不能走 BeginScanChannel，直接置通道=扫码(0)、步骤=0
-                // 模拟"已受理 PLC 请求、正在等本件 SN"。
-                scCoord.GetType().GetField("_activeCh", BindingFlags.NonPublic | BindingFlags.Instance)
-                    .SetValue(scCoord, 0);
-                scCoord.GetType().GetField("_chStep", BindingFlags.NonPublic | BindingFlags.Instance)
-                    .SetValue(scCoord, 0);
-                var fail = scCoord.GetType().GetMethod("OnScannerFail",
-                    BindingFlags.NonPublic | BindingFlags.Instance);
-                var seenF = scCoord.GetType().GetField("_serialErrorSeen",
-                    BindingFlags.NonPublic | BindingFlags.Instance);
+                var tSc = scCoord.GetType();
+                var fail = tSc.GetMethod("OnScannerFail", BindingFlags.NonPublic | BindingFlags.Instance);
+                var pendingF = tSc.GetField("_scanFailPending", BindingFlags.NonPublic | BindingFlags.Instance);
+                var retryF = tSc.GetField("_scanRetryCount", BindingFlags.NonPublic | BindingFlags.Instance);
+                // 空闲期：不置 pending、不触发 LON
+                fail.Invoke(scCoord, new object[] { fake, "ERROR" });
+                Check("空闲期读码失败：不置 pending、不触发 LON",
+                    pendingF != null && !(bool)pendingF.GetValue(scCoord) && fake.TriggerCount == 0);
+                // 模拟"已受理 PLC 请求、正在等本件 SN"（activeCh=扫码 0 + 步骤0 + 等码门控开）
+                tSc.GetField("_activeCh", BindingFlags.NonPublic | BindingFlags.Instance).SetValue(scCoord, 0);
+                tSc.GetField("_chStep", BindingFlags.NonPublic | BindingFlags.Instance).SetValue(scCoord, 0);
+                tSc.GetField("_scanAccepting", BindingFlags.NonPublic | BindingFlags.Instance).SetValue(scCoord, true);
+                fail.Invoke(scCoord, new object[] { fake, "ERROR" });
+                Check("等码期读码失败：只置 pending（读码线程不立即发 LON、不累计次数）",
+                    (bool)pendingF.GetValue(scCoord) && fake.TriggerCount == 0
+                    && (int)retryF.GetValue(scCoord) == 0);
                 fail.Invoke(scCoord, new object[] { fake, "ERROR" });
                 fail.Invoke(scCoord, new object[] { fake, "ERROR" });
-                fail.Invoke(scCoord, new object[] { fake, "ERROR" });
-                Check("3次失败重发3次LON", fake.TriggerCount == 3);
-                Check("3次内不置失败标志", !(bool)seenF.GetValue(scCoord));
-                fail.Invoke(scCoord, new object[] { fake, "ERROR" });
-                Check("第4次置失败标志", (bool)seenF.GetValue(scCoord));
-                Check("耗尽后不再重发", fake.TriggerCount == 3);
+                Check("连续失败事件不累计次数（等待轮询线程按间隔推进）",
+                    (int)retryF.GetValue(scCoord) == 0 && fake.TriggerCount == 0);
             }
             finally { scCoord.Dispose(); }
 
@@ -3432,7 +3473,7 @@ internal static class TestRunner
         Eq("Scan默认IP", "19.87.6.100", sc.IpAddress);
         Eq("Scan默认端口9004", 9004, sc.Port);
         Eq("Scan默认触发LON", "LON", sc.TriggerCommand);
-        Eq("Scan默认忽略名单", "ERROR,ERR,NG,NOREAD", sc.IgnoreScanTexts);
+        Eq("Scan默认忽略名单（V3.0.11 ERROR 改前缀项）", "ERROR*,ERR,NG,NOREAD", sc.IgnoreScanTexts);
     }
 
     // ───────────────────── ⑳ 杂项 ─────────────────────
@@ -6255,6 +6296,12 @@ internal static class TestRunner
                 snap().Any(s => s.StartsWith("INFO|") && s.Contains("写入=0") && s.Contains("（原因=新件开始（上一件未写结果/已为 0））")));
 
             // 4.4 等码期间扫码枪码受理：先同步写 LatestSerialNumber 再置 _serialReceived
+            // V3.0.11：非法文本（含空格/非 ASCII/超长）协调器也兜底拒收，不进入本件 SN
+            clear();
+            InvokePrivateInstance(coord, "OnScannerCode", (object)null, "BAD CODE");
+            Eq("等码期非法文本（含空格）被拒收：Latest 不变", "", coord.LatestSerialNumber);
+            Eq("等码期非法文本被拒收：_serialReceived 保持 false", false, (bool)fSerial.GetValue(coord));
+            Check("等码期非法文本被拒收：无扫码 OK", !snap().Any(s => s.Contains("扫码 OK")));
             clear();
             InvokePrivateInstance(coord, "OnScannerCode", (object)null, "SN-NEW-1");
             Eq("等码期收码：LatestSerialNumber 同步更新为新码（不等 UI 线程）", "SN-NEW-1", coord.LatestSerialNumber);
@@ -6302,21 +6349,56 @@ internal static class TestRunner
             Eq("释放后：_scanReqResetSeen 复位 false", false, (bool)fReset.GetValue(coord));
             Eq("释放后：40004 仍保留 1", 1, coordPlc.ReadScanResult());
 
-            // 4.7 等码期读码失败：重试 3 次后置失败；Step 写 2；补录状态 IsWaitingForSerial=true
+            // 4.7 等码期读码失败：V3.0.11 读码事件只登记 pending；轮询 Step 按 1.5s 间隔重试 3 次；
+            //     耗尽写 2 后才触发 ScanFailedManualEntry（UI 弹窗时机）；补录状态 IsWaitingForSerial=true
+            var fake = new FakeScanner();
+            coord.AttachScanners(new IScanner[] { fake });
+            string firedText = null;
+            int firedCount = 0;
+            coord.ScanFailedManualEntry += t => { firedText = t; firedCount++; };
             clear();
             InvokePrivateInstance(coord, "BeginScanChannel");
+            int trigBase = fake.TriggerCount;
+            Eq("等码受理发触发指令 1 次（LON）", 1, trigBase);
             clear();
             InvokePrivateInstance(coord, "OnScannerFail", (object)null, "ERROR");
-            Check("等码期读失败：第 1/3 次重试并重发 LON",
-                snap().Any(s => s.Contains("扫码枪读码失败（第 1/3 次重试，已重发 LON）：ERROR")));
-            Eq("等码期读失败：重试计数 1、失败标志 false", 1, (int)fRetry.GetValue(coord));
-            Eq("等码期读失败：重试未耗尽暂不置失败标志", false, (bool)fError.GetValue(coord));
-            InvokePrivateInstance(coord, "OnScannerFail", (object)null, "ERROR");
-            InvokePrivateInstance(coord, "OnScannerFail", (object)null, "ERROR");
+            Eq("等码期读失败：只登记 pending（不立即重发 LON）", trigBase, fake.TriggerCount);
+            Eq("等码期读失败：重试计数仍为 0", 0, (int)fRetry.GetValue(coord));
+            Check("等码期读失败：轮询推进前不写重试日志", !snap().Any(s => s.Contains("扫码枪读码失败")));
             clear();
+            InvokePrivateInstance(coord, "StepScanChannel");
+            Check("Step 首拍立即第 1/3 次重试并重发 LON",
+                snap().Any(s => s.Contains("扫码枪读码失败（第 1/3 次重试，已重发 LON）：ERROR"))
+                && (int)fRetry.GetValue(coord) == 1 && fake.TriggerCount == trigBase + 1);
+            Check("首拍重试期间尚未写结果 2 / 未置失败标志",
+                (int)fWritten.GetValue(coord) == 0 && !(bool)fError.GetValue(coord));
+            // 1.5s 内再来失败事件并轮询：不得重发 LON（间隔真正生效）
             InvokePrivateInstance(coord, "OnScannerFail", (object)null, "ERROR");
-            Check("等码期读失败：第 4 次重试耗尽 → 置 _serialErrorSeen",
-                (bool)fError.GetValue(coord) && snap().Any(s => s.Contains("扫码枪读码失败（已重试 3 次仍失败）：ERROR")));
+            InvokePrivateInstance(coord, "StepScanChannel");
+            Eq("间隔未到不重发 LON（重试计数保持 1）", 1, (int)fRetry.GetValue(coord));
+            Eq("间隔未到 LON 次数不变", trigBase + 1, fake.TriggerCount);
+            // 反射把上次重试时刻拨到 2s 前 = 模拟 1.5s 间隔已到
+            var fLastRetry = tCoord.GetField("_lastScanRetryUtc", NF);
+            if (fLastRetry != null) fLastRetry.SetValue(coord, DateTime.UtcNow.AddSeconds(-2));
+            clear();
+            InvokePrivateInstance(coord, "StepScanChannel");
+            Check("间隔到期后第 2/3 次重试",
+                snap().Any(s => s.Contains("第 2/3 次重试")) && (int)fRetry.GetValue(coord) == 2
+                && fake.TriggerCount == trigBase + 2);
+            if (fLastRetry != null) fLastRetry.SetValue(coord, DateTime.UtcNow.AddSeconds(-2));
+            clear();
+            InvokePrivateInstance(coord, "StepScanChannel");
+            Check("间隔到期后第 3/3 次重试",
+                snap().Any(s => s.Contains("第 3/3 次重试")) && (int)fRetry.GetValue(coord) == 3
+                && fake.TriggerCount == trigBase + 3);
+            if (fLastRetry != null) fLastRetry.SetValue(coord, DateTime.UtcNow.AddSeconds(-2));
+            clear();
+            InvokePrivateInstance(coord, "StepScanChannel");
+            Check("3 次重试耗尽：置 _serialErrorSeen、不再发 LON",
+                (bool)fError.GetValue(coord) && fake.TriggerCount == trigBase + 3
+                && snap().Any(s => s.Contains("扫码枪读码失败（已重试 3 次仍失败）：ERROR")));
+            Eq("耗尽拍尚未写结果 2（下一拍写）", 0, (int)fWritten.GetValue(coord));
+            Eq("耗尽但尚未写 2：不触发人工补录提醒事件", 0, firedCount);
 
             clear();
             InvokePrivateInstance(coord, "StepScanChannel");
@@ -6329,9 +6411,18 @@ internal static class TestRunner
             Eq("读码失败：_serialErrorSeen 消费清零", false, (bool)fError.GetValue(coord));
             Check("读码失败：结果 2 等补录→ IsWaitingForSerial == true（读码器恢复吐真码仍可覆盖 2→1）",
                 coord.IsWaitingForSerial && coord.IsScanChannelActive);
+            Check("写 2 完成后触发 ScanFailedManualEntry 一次（参数=最近失败文本）",
+                firedCount == 1 && firedText == "ERROR");
+            Check("写 2 后 IsWaitingForManualEntry == true（UI 弹窗判定依据）", coord.IsWaitingForManualEntry);
 
-            // 补录状态：扫码枪恢复吐真码（或人工输入）都能被受理
-            coordPlc.WriteRegister(reqAddr, 1);   // PLC 死等补录，请求保持 1
+            // 补录状态：PLC 死等补录（请求保持 1）；此时读码器再推 ERROR 不重开重试/不重复提醒
+            coordPlc.WriteRegister(reqAddr, 1);
+            InvokePrivateInstance(coord, "OnScannerFail", (object)null, "ERROR::0%:0");
+            InvokePrivateInstance(coord, "StepScanChannel");
+            Eq("等补录期间读码失败不再重开重试（计数与提醒事件不重复）", 1, firedCount);
+            Eq("等补录期间重复失败不重置重试计数", 3, (int)fRetry.GetValue(coord));
+
+            // 扫码枪恢复吐真码（或人工输入）都能被受理并覆盖 2→1
             clear();
             InvokePrivateInstance(coord, "OnScannerCode", (object)null, "SN-RECOVER-2");
             Eq("结果2等补录期收码：受理并同步 LatestSerialNumber", "SN-RECOVER-2", coord.LatestSerialNumber);
@@ -6507,9 +6598,25 @@ internal static class TestRunner
             Check("源码 Coord：StepScanChannel 复位 40001=0 边沿回执日志保留（件号/结果/距写结果 ms）",
                 cStepBody.Contains("观察到 PLC 复位扫码请求边沿（40001=0）") && cStepBody.Contains("尚未写结果"));
             Check("源码 Coord：StepScanChannel 每拍 SN 一次快照（不再多次读 LatestSerialNumber 造成串号）",
-                cStepBody.Contains("string sn = LatestSerialNumber ?? \"\";")
+                cStepBody.Contains("sn = LatestSerialNumber ?? \"\";")
                 && !cStepBody.Contains("BeginS7Piece(LatestSerialNumber)")
                 && !cStepBody.Contains("DeliverSerialNumber(LatestSerialNumber)"));
+            Check("源码 Coord：V3.0.11 门控重排（Begin 先清残留、后开 _scanAccepting；Step 取码锁内关门控）",
+                cBeginBody.Contains("_scanAccepting = false;") && cBeginBody.Contains("_scanAccepting = true;")
+                && cBeginBody.Contains("SnapshotScannerOpenState();")
+                && cStepBody.Contains("lock (_serialLock)") && cStepBody.Contains("_scanAccepting = false;")
+                && coordSrc.Contains("public bool IsWaitingForManualEntry =>"));
+            Check("源码 Coord：V3.0.11 读码失败重试由轮询线程按 ScanRetryIntervalMs 推进（Step 驱动）",
+                cStepBody.Contains("ScanRetryIntervalMs") && cStepBody.Contains("_scanFailPending")
+                && cStepBody.Contains("ScanFailedManualEntry?.Invoke"));
+            Check("源码 Coord：V3.0.11 等码期连接恢复补发 LON（_scannerOpenPrev + EnsureScannerConnectedRetrigger）",
+                coordSrc.Contains("private void EnsureScannerConnectedRetrigger()")
+                && coordSrc.Contains("_scannerOpenPrev")
+                && cStepBody.Contains("EnsureScannerConnectedRetrigger();"));
+            Check("源码 Coord：V3.0.11 DoCameraShot 开拍快照 SN 并全程使用（serialAtShot）",
+                coordSrc.Contains("string serialAtShot = LatestSerialNumber ?? \"\";")
+                && coordSrc.Contains("isOk, serialAtShot, camName")
+                && coordSrc.Contains("SerialNumber = serialAtShot,"));
 
             int onCodeAt = coordSrc.IndexOf("private void OnScannerCode(", StringComparison.Ordinal);
             int onFailAt = coordSrc.IndexOf("private void OnScannerFail(", StringComparison.Ordinal);
@@ -6524,11 +6631,17 @@ internal static class TestRunner
                     < onCodeBody.IndexOf("_serialReceived = true;", StringComparison.Ordinal));
             Check("源码 Coord：OnScannerFail 门控 = IsWaitingForSerial（空闲期失败不自动重发 LON / 不置失败）",
                 onFailBody.Contains("if (!IsWaitingForSerial) return;"));
-            int manualAt = coordSrc.IndexOf("public void SetManualSerial(", StringComparison.Ordinal);
+            Check("源码 Coord：V3.0.11 OnScannerFail 只登记 pending（读码线程不再直接 SendTrigger/累加重试计数）",
+                onFailBody.Contains("_scanFailPending = true;")
+                && !onFailBody.Contains("SendTrigger()")
+                && !onFailBody.Contains("Interlocked.Increment(ref _scanRetryCount)"));
+            int manualAt = coordSrc.IndexOf("public bool SetManualSerial(", StringComparison.Ordinal);
             int ctorAt = coordSrc.IndexOf("public ProductionCoordinator(", StringComparison.Ordinal);
             string manualBody = manualAt >= 0 && ctorAt > manualAt ? coordSrc.Substring(manualAt, ctorAt - manualAt) : "";
-            Check("源码 Coord：SetManualSerial 标人工来源（_serialFromScanner=false）",
-                manualBody.Contains("LatestSerialNumber = code ?? \"\";") && manualBody.Contains("_serialFromScanner = false;"));
+            Check("源码 Coord：SetManualSerial 标人工来源（_serialFromScanner=false）并做基本校验",
+                manualBody.Contains("LatestSerialNumber = code ?? \"\";") && manualBody.Contains("_serialFromScanner = false;")
+                && manualBody.Contains("ScanConfig.IsPlausibleSerialText(code)")
+                && manualBody.Contains("public bool SetManualSerial(string code)"));
 
             // ── MainForm.cs ──
             int mRoundAt = mainSrc.IndexOf("private void OnRoundStarted()", StringComparison.Ordinal);
@@ -6543,12 +6656,11 @@ internal static class TestRunner
             string preBody = mPreAt >= 0 ? mainSrc.Substring(mPreAt, Math.Min(900, mainSrc.Length - mPreAt)) : "";
             string failBody = mFailAt >= 0 && mFailUiAt > mFailAt ? mainSrc.Substring(mFailAt, mFailUiAt - mFailAt) : "";
             Check("源码 MainForm：收码许可快照用协调器 IsWaitingForSerial（不再用通道宽泛状态）",
-                scanBody.Contains("_coordinator.IsWaitingForSerial") && !scanBody.Contains("_coordinator.IsScanChannelActive"));
-            Check("源码 MainForm：已受理码写 LatestSerialNumber 在受理分支内；未受理分支只提示不改协调器 SN",
+                scanBody.Contains("_coordinator.IsWaitingForSerial") && !scanBody.Contains("_coordinator.IsScanChannelActive")
+                && scanBody.Contains("ScanConfig.IsPlausibleSerialText(code)"));
+            Check("源码 MainForm：V3.0.11 UI 不再异步回写协调器 LatestSerialNumber（删串号竞态）；未受理分支只提示不改 SN",
                 uiBody.Contains("if (acceptedAtArrival)")
-                && uiBody.Contains("_coordinator.LatestSerialNumber = code;")
-                && uiBody.IndexOf("_coordinator.LatestSerialNumber = code;", StringComparison.Ordinal)
-                    < uiBody.IndexOf("_serialUnaccepted = true;", StringComparison.Ordinal)
+                && !uiBody.Contains("_coordinator.LatestSerialNumber = code;")
                 && uiBody.Contains("_lastUnacceptedCode = code ?? \"\";")
                 && uiBody.Contains("UnacceptedSerialPrefix()")
                 && uiBody.Contains("仅提示、未作为本件 SN 上报")
@@ -6568,10 +6680,38 @@ internal static class TestRunner
                 && mainSrc.Contains("lblSerial.BackColor = AppTheme.KxInputBackground;"));
             Check("源码 MainForm：各复位点（补录/标题栏重建/切型号/收码受理）都清 _lastUnacceptedCode（≥4 处）",
                 Regex.Matches(mainSrc, "_lastUnacceptedCode = \"\";").Count >= 4);
-            Check("源码 MainForm：空闲期读码失败不弹补录提醒（OnScannerFailPrompt 快照 IsWaitingForSerial → Ui 分支门控）",
-                failBody.Contains("_coordinator.IsWaitingForSerial") && failBody.Contains("OnScannerFailPromptUi")
-                && mFailUiAt > 0 && mainSrc.Substring(mFailUiAt).Contains("if (!waiting)")
-                && mainSrc.Substring(mFailUiAt).Contains("不弹补录提醒"));
+            Check("源码 MainForm：V3.0.11 读码失败弹窗改由协调器 ScanFailedManualEntry 触发（写完 2 后才弹）",
+                mainSrc.Contains("_coordinator.ScanFailedManualEntry += OnScanFailedManualEntry;")
+                && mainSrc.Contains("private void OnScanFailedManualEntry(string failText)")
+                && !mainSrc.Contains("sc.ScanFailed += OnScannerFailPrompt")
+                && !mainSrc.Contains("private void OnScannerFailPrompt(")
+                && mainSrc.Substring(mainSrc.IndexOf("private void OnScanFailedManualEntry(", StringComparison.Ordinal))
+                    .Contains("_coordinator.IsWaitingForManualEntry")
+                && mainSrc.Substring(mainSrc.IndexOf("private void OnScanFailedManualEntry(", StringComparison.Ordinal))
+                    .Contains("new ScannerFailForm(text, _scanners"));
+            Check("源码 MainForm：V3.0.11 人工补录带格式/忽略名单校验与 SetManualSerial 拒绝提示",
+                mainSrc.Contains("ScanConfig.IsPlausibleSerialText(code)")
+                && mainSrc.Contains("sc.IsIgnoredScanText(code)")
+                && mainSrc.Contains("if (!_coordinator.SetManualSerial(code))")
+                && mainSrc.Contains("new SerialInputForm(_coordinator.LatestSerialNumber, _scanners, validate,"));
+
+            // ── V3.0.11 扫码链新增源码锚点（配置迁移 / TCP 不再自动 LON / 串口一致校验）──
+            string cfgPath = Path.Combine(repoRoot, @"IrisVision\Utils\ConfigStore.cs");
+            string tcpScannerPath = Path.Combine(repoRoot, @"IrisVision\Services\ScannerTcpService.cs");
+            string cfgSrc = File.Exists(cfgPath) ? File.ReadAllText(cfgPath, Encoding.UTF8) : "";
+            string tcpScannerSrc = File.Exists(tcpScannerPath) ? File.ReadAllText(tcpScannerPath, Encoding.UTF8) : "";
+            Check("源码 V3.0.11：ConfigStore 旧默认忽略名单迁移（MigrateScanIgnoreTexts 且接在 ApplyDefaults 里）",
+                cfgSrc.Contains("private static void MigrateScanIgnoreTexts(")
+                && cfgSrc.Contains("MigrateScanIgnoreTexts(cfg);")
+                && cfgSrc.Contains("newDefault = \"ERROR*,ERR,NG,NOREAD\""));
+            int tcTryAt = tcpScannerSrc.IndexOf("private NetworkStream TryConnect()", StringComparison.Ordinal);
+            int tcMarkAt = tcpScannerSrc.IndexOf("private void LogRejectedScanText(", StringComparison.Ordinal);
+            string tcTryBody = tcTryAt >= 0 && tcMarkAt > tcTryAt ? tcpScannerSrc.Substring(tcTryAt, tcMarkAt - tcTryAt) : "";
+            Check("源码 V3.0.11：ScannerTcpService.TryConnect 不再自动发 LON（避免重连吐旧码）",
+                tcTryBody.Length > 0 && !tcTryBody.Contains("SendTrigger();"));
+            Check("源码 V3.0.11：ScannerTcpService 收码层同时校验忽略名单与条码合法性（非法转 ScanFailed）",
+                tcpScannerSrc.Contains("IsIgnoredScanText(code)") && tcpScannerSrc.Contains("IsPlausibleSerialText(code)")
+                && tcpScannerSrc.Contains("LogRejectedScanText("));
 
             // ── ReportForm.cs（V3.0.10 查询按钮永久灰修复）──
             int rCtorAt = reportSrc.IndexOf("public ReportForm(ReportService report)", StringComparison.Ordinal);

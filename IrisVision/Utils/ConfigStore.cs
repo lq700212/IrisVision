@@ -109,6 +109,9 @@ namespace IrisVision.Utils
                         TriggerCommand = "LON"
                     }
                 };
+            // V3.0.11：扫码枪旧默认忽略名单迁移（ERROR → ERROR*）。现场读码器会推出 ERROR::0%:0，
+            // 旧精确项 ERROR 匹配不到；已有 appconfig.json 里保存了旧默认字符串，只改模型默认值不生效。
+            MigrateScanIgnoreTexts(cfg);
             // 产品型号候选列表（V2.8）：null/空时用现场默认型号（U171-A/Z121-A/B/C），
             // 保证设置窗体"产品型号"下拉与"窗口/点位配置"的型号下拉有候选可点。
             if (cfg.ProductModels == null || cfg.ProductModels.Count == 0)
@@ -213,6 +216,47 @@ namespace IrisVision.Utils
         private static int NormalizeBit(int bit, int fallback)
         {
             return (bit < 0 || bit > 7) ? fallback : bit;
+        }
+
+        /// <summary>
+        /// V3.0.11：把已部署配置里保存的"旧默认扫码忽略名单"升级为含 ERROR* 的新默认值。
+        /// 【为什么需要】现场 appconfig.json 里 scanners[].ignoreScanTexts 保存的是旧默认
+        /// "ERROR,ERR,NG,NOREAD"；模型默认值改成 "ERROR*,ERR,NG,NOREAD" 只对新建配置生效，
+        /// 老配置仍用精确项 ERROR，读码器推出的 "ERROR::0%:0" 会被漏过。
+        /// 【只迁移精确旧默认】把名单按分隔符拆成项（Trim + 忽略大小写、忽略顺序）后，与
+        /// {ERROR, ERR, NG, NOREAD} 完全一致才替换为新默认；用户加过/删过任意项（自定义名单）
+        /// 或留空（刻意关闭过滤）一律不动，避免覆盖现场有意配置。幂等：迁移后不再匹配旧集合。
+        /// </summary>
+        private static void MigrateScanIgnoreTexts(Models.AppConfig cfg)
+        {
+            if (cfg?.Scanners == null) return;
+            const string newDefault = "ERROR*,ERR,NG,NOREAD";
+            var legacy = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "ERROR", "ERR", "NG", "NOREAD" };
+            foreach (var sc in cfg.Scanners)
+            {
+                if (sc == null) continue;
+                if (!IsLegacyDefaultScanIgnoreList(sc.IgnoreScanTexts, legacy)) continue;
+                sc.IgnoreScanTexts = newDefault;
+            }
+        }
+
+        /// <summary>
+        /// 判断 IgnoreScanTexts 是否恰为"旧默认四项集合"（V3.0.11，见 MigrateScanIgnoreTexts）。
+        /// 容忍分隔符（, ， ; ； 、）、每项首尾空白、大小写与顺序差异；任何多项/少项/自定义项都返回 false。
+        /// </summary>
+        private static bool IsLegacyDefaultScanIgnoreList(string value, HashSet<string> legacy)
+        {
+            if (string.IsNullOrWhiteSpace(value)) return false;
+            var raw = value.Split(new[] { ',', '，', ';', '；', '、' }, StringSplitOptions.RemoveEmptyEntries);
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var r in raw)
+            {
+                string t = (r ?? "").Trim();
+                if (t.Length == 0) continue;
+                if (!legacy.Contains(t)) return false;   // 出现旧默认以外的项 = 用户自定义，不动
+                seen.Add(t);
+            }
+            return seen.Count == legacy.Count;   // 必须四项齐全（缺项/空名单都不迁移）
         }
 
         /// <summary>

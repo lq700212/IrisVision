@@ -1007,9 +1007,9 @@ namespace IrisVision.Views
                 if (!int.TryParse(portTxt, out port)) port = 9004;
                 // V1.12.0 触发指令：基恩士 SR 的 LON，留空表示连上后不发指令
                 string trigger = r.Cells["TriggerCommand"].Value == null ? "" : r.Cells["TriggerCommand"].Value.ToString().Trim();
-                // V2.14.30 读码失败文本过滤名单：逗号分隔，漏填按默认值（真实错误文本不过滤也不会重复出现）
+                // V2.14.30 读码失败文本过滤名单：逗号分隔，漏填按默认值（V3.0.11 起 ERROR 改前缀项 ERROR*）
                 string ignoreTexts = r.Cells["IgnoreScanTexts"].Value == null
-                    ? "ERROR,ERR,NG,NOREAD"
+                    ? "ERROR*,ERR,NG,NOREAD"
                     : r.Cells["IgnoreScanTexts"].Value.ToString().Trim();
                 // 全空的模板行（IP 都没填）忽略，避免保存一堆垃圾行
                 if (string.IsNullOrWhiteSpace(ip)) continue;
@@ -1036,7 +1036,7 @@ namespace IrisVision.Views
                 string stopBits = r.Cells["StopBits"].Value == null ? "" : r.Cells["StopBits"].Value.ToString().Trim();
                 string parity = r.Cells["Parity"].Value == null ? "" : r.Cells["Parity"].Value.ToString().Trim();
                 string ignoreTexts = r.Cells["IgnoreScanTexts"].Value == null
-                    ? "ERROR,ERR,NG,NOREAD"
+                    ? "ERROR*,ERR,NG,NOREAD"
                     : r.Cells["IgnoreScanTexts"].Value.ToString().Trim();
                 // 全空的模板行（串口名都没填）忽略
                 if (string.IsNullOrWhiteSpace(portName)) continue;

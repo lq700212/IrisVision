@@ -50,6 +50,12 @@ namespace IrisVision.Views
         /// <summary>订阅的扫码枪服务（用于窗口打开期间监听"读到真码"自动关闭）。</summary>
         private readonly IEnumerable<IScanner> _scanners;
 
+        /// <summary>序列号校验器（V3.0.11，可选）：返回 null/空=通过，返回文案=不通过并留在窗内。</summary>
+        private readonly Func<string, string> _validator;
+
+        /// <summary>收到扫码枪码时是否算"真码、可自动关闭"的门控委托（V3.0.11，可选，null=旧行为）。</summary>
+        private readonly Func<bool> _acceptSerials;
+
         /// <summary>已因"读到真码"自动关闭的标志：防扫码枪连续推码时重复 Close（只在 UI 线程访问）。</summary>
         private bool _autoClosed;
 
@@ -57,7 +63,11 @@ namespace IrisVision.Views
         /// <param name="current">当前已生效的序列号（扫码收码/上次输入），用于预填方便修改。</param>
         /// <param name="scanners">扫码枪服务列表（V2.14.48）：本窗打开期间订阅每台枪的
         /// SerialNumberScanned，读到真码说明人工补录已不需要，自动关闭；null=不监听（旧行为）。</param>
-        public SerialInputForm(string current, IEnumerable<IScanner> scanners = null)
+        /// <param name="validator">可选校验器（V3.0.11）：返回 null/空=通过，否则返回错误提示文案。</param>
+        /// <param name="acceptSerials">可选门控（V3.0.11）：只把"协调器当前确实在等码/等补录"时
+        /// 收到的码当作可自动关闭窗口的真码，避免空闲期重连推来的旧码误关补录窗。</param>
+        public SerialInputForm(string current, IEnumerable<IScanner> scanners = null,
+            Func<string, string> validator = null, Func<bool> acceptSerials = null)
         {
             // Designer 已建好全部控件与外观（见 SerialInputForm.Designer.cs），这里只补业务：
             // 预填 + 全选聚焦 + 回车/Esc + 确定空校验。
@@ -67,6 +77,8 @@ namespace IrisVision.Views
             var appIcon = Utils.AppIcon.Get();
             if (appIcon != null) this.Icon = appIcon;
             _scanners = scanners ?? new List<IScanner>();
+            _validator = validator;
+            _acceptSerials = acceptSerials;
 
             // ── 预填当前 SN 并全选：直接打字即覆盖旧值 ────────────────
             txtValue.Text = current ?? "";
@@ -91,6 +103,19 @@ namespace IrisVision.Views
                         MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     DialogResult = DialogResult.None;                 // 撤销默认 OK，保持窗体打开
                     return;
+                }
+                // V3.0.11：调用方可选校验（条码字符集/长度/忽略名单等）——不通过同样留在窗内提示。
+                if (_validator != null)
+                {
+                    string err = _validator(code);
+                    if (!string.IsNullOrEmpty(err))
+                    {
+                        MessageBox.Show(this, err,
+                            I18n.T("手动输入序列号", "Manual Serial Input"),
+                            MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        DialogResult = DialogResult.None;
+                        return;
+                    }
                 }
                 SerialNumber = code;
                 DialogResult = DialogResult.OK;                      // 非空才真正放行关闭
@@ -144,6 +169,9 @@ namespace IrisVision.Views
         private void OnScannerScanned(object sender, string code)
         {
             if (IsDisposed) return;
+            // V3.0.11：在事件线程先做门控（协调器是否正在等码/等补录）。空闲期读码器重连推来的旧码
+            // 协调器会拒收，不能让它把补录窗误关（旧实现任何 SerialNumberScanned 都直接关窗）。
+            if (_acceptSerials != null && !_acceptSerials()) return;
             try
             {
                 BeginInvoke(new Action(() =>

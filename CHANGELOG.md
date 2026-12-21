@@ -1,5 +1,77 @@
 # 版本改动记录
 
+## V3.0.11（2026-12-21）扫码读码残余风险一次性清理（忽略名单/重连触发/重试间隔/弹窗时机/竞态/串号）
+
+> **来源**：对扫码读码链路（`ScannerTcpService` → `ProductionCoordinator` → `MainForm` 显示与补录）
+> 做了一次全量审计，并对照 2026-12-21 现场运行日志（`扫码枪(TCP)已连接 → 触发指令已发送：LON →
+> 115ms 后收到上一件旧码`；`ERROR::0%:0` 13 条；`ERROR` 触发重试间隔实测 1.01s 等），把发现的残余问题一次性修完。
+> **未改任何 PLC/相机协议**（40004 三拍握手、结果保留到下一件清 0、S7/报表链路均不动）。
+
+### 改动范围
+
+1. **`Models/AppConfig.cs` + `Utils/ConfigStore.cs` + `Views/SettingsForm.cs` — 忽略名单与条码校验**
+   - 默认 `IgnoreScanTexts` 由 `"ERROR,ERR,NG,NOREAD"` 改为 `"ERROR*,ERR,NG,NOREAD"`：现场读码器
+     读码失败会推 `ERROR::0%:0`，旧精确项 `ERROR` 拦不住（等码期会被当成本件真 SN 上报 40004=1/S7/报表/
+     存图 `{SN}=ERROR__0_0`）。
+   - 新增 `ConfigStore.MigrateScanIgnoreTexts`：把旧配置里保存的旧默认名单（四项、忽略分隔符/空白/大小写/
+     顺序）自动迁移为新默认；用户自定义扩展名单或空名单（刻意关闭过滤）不动；幂等。
+   - 新增 `ScanConfig.IsPlausibleSerialText`（纯函数）：可见 ASCII、无空白、Trim 后 1~64 字符，首尾空白容忍；
+     供收码层 / 协调器 / 人工补录三处共用。
+   - `SettingsForm` 忽略文本留空兜底同步新默认。
+
+2. **`Services/ScannerTcpService.cs`（+ `ScannerService.cs` 串口一致性）— 触发时机与收码过滤**
+   - **去掉 `TryConnect` 连接/重连成功后的自动 `SendTrigger()`**：现场实锤（15:18:50 已连接→LON→.386
+     收到旧码 `01726S2612141090X`；17:35:32 / 17:42:40 同理）重连自动 LON 会立刻读回上一件旧码，空闲期
+     污染界面、等码期被当作本件 SN。触发时机改由协调器控制（见第 3 项）；`IScanner` 注释同步。
+   - `ReadLoop` 过滤升级：`IsIgnoredScanText(code) || !ScanConfig.IsPlausibleSerialText(code)` 都走
+     `ScanFailed`（不当条码/不改序列号/不建目录）；错误文本日志同文本 3s 节流并累计"另有 N 条未记录"。
+   - 串口实现同步加 `IsPlausibleSerialText` 校验。
+
+3. **`Services/ProductionCoordinator.cs` — 重连补发、重试状态机、门控与竞态**
+   - **取消连接自动 LON 后的补偿**：新增 `_scannerOpenPrev` + `EnsureScannerConnectedRetrigger`，
+     仅在本件等码阶段检测"断开→已连接"边沿并补发一次 LON（空闲重连不触发读码器）；
+     `BeginScanChannel` 发完触发后 `SnapshotScannerOpenState()` 防重复。
+   - **重试间隔真正落地**：旧代码定义了 `ScanRetryIntervalMs=1500` 却从未使用（`_lastScanRetryUtc`
+     只赋值不读），`OnScannerFail` 里每条 ERROR 立即发 LON+计数，读码器连推几条就瞬间耗尽 3 次。
+     现 `OnScannerFail` 只登记 `_scanFailPending`/`_lastScanFailText`（不直接发 LON、不累加），
+     `StepScanChannel` 每满 1.5s 发一次 LON、最多 3 次，再满 1.5s 才置 `_serialErrorSeen` 写 2；
+     等补录期间（结果已 2）再来的 ERROR 不再重开重试；真码始终优先。
+   - **弹窗时机**：新增事件 `ScanFailedManualEntry`，仅在"读码失败结果 2 真正写进 40004"之后触发；
+     新增只读属性 `IsWaitingForManualEntry`（步骤1 且结果 2）。
+   - **SN 交接竞态**：新增 `_serialLock` 与独立门控 `_scanAccepting`，`IsWaitingForSerial` 改为
+     `_activeCh == ChScan && ((_chStep == 0 && _scanAccepting) || _scanResultWritten == 2)`；
+     `BeginScanChannel` 先清残留（扫码枪来源作废/人工 2s 窗）再开门控并发 LON；
+     `StepScanChannel` 步骤0 锁内"取快照 + 清标志 + 关门控"一次完成（写结果期间不再收码）；
+     补录取码同样锁内完成；`_serialFromScanner` 改 `volatile`；`SetManualSerial` 返回 bool、
+     校验格式、只在空闲/等码/等补录允许（检测中拒绝并提示）。
+   - **拍照串号防护**：`DoCameraShot` 开头快照 `serialAtShot`，TCP/FTP 两条归档与窗口数据全程使用该快照
+     （不再在 Task 内多次读 `LatestSerialNumber`）。
+   - 40004 保留到下一件（V3.0.9）、`BeginScanChannel` 无条件清 0 与审计原因、`StepScanChannel`
+     四条写结果分支原因与复位边沿回执日志全部保留。
+
+4. **`Views/MainForm.cs` + `Views/ScannerFailForm.cs` + `Views/SerialInputForm.cs`**
+   - 弹窗改由协调器事件 `ScanFailedManualEntry` 驱动（`OnScanFailedManualEntry`）：先判
+     `IsWaitingForManualEntry`，再走 30s 节流/今日不再提醒；删除对 `sc.ScanFailed += OnScannerFailPrompt`
+     的订阅与旧 `OnScannerFailPrompt/Ui`（旧逻辑在重试阶段、结果还是 0 就弹并谎报"结果已写 2"）。
+   - 弹窗/补录框新增可选 `acceptSerials` 门控：只有协调器当前真正在等码/等补录时才把收到的码当可自动关闭
+     窗口的真码，空闲期重连推来的旧码不再误关窗口。
+   - `OnSerialScannedUi` 删除 `_coordinator.LatestSerialNumber = code` 异步回写（UI 线程排队晚到会把
+     协调器已写入的新码覆盖成旧码，造成归档/界面与 S7 上报串号）；未受理分支保持只提示。
+   - `PromptManualSerial`：`SerialInputForm` 传格式/忽略名单校验器；`SetManualSerial` 返回 false 时弹出提示。
+   - 收码受理快照加 `ScanConfig.IsPlausibleSerialText(code)`。
+
+### 验证与回归锚点
+
+- 程序集版本 `3.0.11.0`；文档同步 `README.md` / `docs/IrisVision.md`（第一/三/八部分）/ `AGENTS.md` /
+  客户技术手册 / 内部手册。
+- 测试：`TestScanFilter` 增加 `ERROR::0%:0`、前缀项、`IsPlausibleSerialText` 断言；`TestConfigModel`
+  增加旧默认迁移/自定义不迁移/空值不迁移/幂等断言；`TestCoordPure` 更新 `SetManualSerial` 与
+  `OnScannerFail` 只登记 pending 断言；㊴ 组 `TestScanAuditAndDisplay` 4.7 改为轮询间隔重试状态机
+  （首拍立即重试、1.5s 内不重发、伪造到期后第 2/3 次、耗尽写 2 后触发事件、等补录期不重开），
+  并更新源码锚点（无自动 LON、迁移、门控重排、快照 SN、UI 不再回写等）；`UiProbe.TestSerialDialogs`
+  增加 `acceptSerials=false` 不误关窗口 2 条。全量 `run-all.ps1`：TestRunner **1650** 条、UiProbe
+  **795** 条、两轮冒烟全部通过。
+
 ## V3.0.10（2026-12-21）扫码审计/延迟回读 + 旧码门控（清码时机）+ 未受理码显示 + 报表查询按钮修复
 
 > **来源（现场反馈 2026-12-21，附当日运行日志）**：

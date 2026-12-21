@@ -58,6 +58,9 @@ namespace IrisVision.Views
         /// <summary>订阅的扫码枪服务（用于窗口打开期间监听"读到真码"自动关闭）。</summary>
         private readonly IEnumerable<IScanner> _scanners;
 
+        /// <summary>收到扫码枪码时是否算"真码、可自动关闭"的门控委托（V3.0.11，可选，null=旧行为）。</summary>
+        private readonly Func<bool> _acceptSerials;
+
         /// <summary>已因"读到真码"自动关闭的标志：防扫码枪连续推码时重复 Close（只在 UI 线程访问）。</summary>
         private bool _autoClosed;
 
@@ -68,7 +71,10 @@ namespace IrisVision.Views
         /// 仅作补充展示，可为空——空时不显示失败文本行）。</param>
         /// <param name="scanners">扫码枪服务列表（V2.14.48）：本窗打开期间订阅每台枪的
         /// SerialNumberScanned，读到真码说明人工补录已不需要，自动关闭；null=不监听（旧行为）。</param>
-        public ScannerFailForm(string failText, IEnumerable<IScanner> scanners = null)
+        /// <param name="acceptSerials">可选门控（V3.0.11）：只把"协调器当前确实在等码/等补录"时
+        /// 收到的码当作可自动关闭窗口的真码，避免空闲期重连推来的旧码误关本窗。</param>
+        public ScannerFailForm(string failText, IEnumerable<IScanner> scanners = null,
+            Func<bool> acceptSerials = null)
         {
             // Designer 已建好全部控件与外观（见 ScannerFailForm.Designer.cs），这里只补业务。
             InitializeComponent();
@@ -77,6 +83,7 @@ namespace IrisVision.Views
             var appIcon = Utils.AppIcon.Get();
             if (appIcon != null) this.Icon = appIcon;
             _scanners = scanners ?? new List<IScanner>();
+            _acceptSerials = acceptSerials;
 
             // 失败文本有值才显示（线程安全：构造在 UI 线程，只在 ShowDialog 前设置一次）
             lblFailText.Visible = !string.IsNullOrEmpty(failText);
@@ -145,6 +152,9 @@ namespace IrisVision.Views
         private void OnScannerScanned(object sender, string code)
         {
             if (IsDisposed) return;
+            // V3.0.11：在事件线程先做门控（协调器是否正在等码/等补录）。空闲期读码器重连推来的旧码
+            // 协调器会拒收，不能让它把异常提醒窗误关。
+            if (_acceptSerials != null && !_acceptSerials()) return;
             try
             {
                 BeginInvoke(new Action(() =>
