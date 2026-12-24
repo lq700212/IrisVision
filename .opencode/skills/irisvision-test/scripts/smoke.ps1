@@ -213,6 +213,12 @@ function Invoke-SmokeRound([int]$round) {
             Write-Host "  [WAIT] 残留进程已强制结束（测试环境）"
         }
     }
+    # V3.0.15：记录本次启动前的当日日志行数——启动后只核对"本次启动新增的日志"，
+    # 避免读到同一文件里历史启动留下的旧行（如旧版 32 位 exe 的"无法加载授权组件"）。
+    $preLog = Get-ChildItem (Join-Path $binDir "Logs\运行日志_*.log") -ErrorAction SilentlyContinue |
+        Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    $preLogPath = if ($preLog) { $preLog.FullName } else { "" }
+    $preLogLines = if ($preLog) { ([IO.File]::ReadAllLines($preLog.FullName, [Text.Encoding]::UTF8)).Count } else { 0 }
     # 工作目录设为 bin\Debug：程序按相对路径读写 Config/Logs
     $p = Start-Process -FilePath $exe -WorkingDirectory $binDir -PassThru
     Start-Sleep -Seconds 8   # 给足建站/协调器磨合期时间
@@ -243,6 +249,27 @@ function Invoke-SmokeRound([int]$round) {
     if (-not $logFile) { Write-Host "[SMOKE-FAIL] 未找到当日运行日志"; Stop-Process -Id $p.Id -Force; return $false }
     $lines = [IO.File]::ReadAllLines($logFile.FullName, [Text.Encoding]::UTF8)
     $tail = ($lines | Select-Object -Last 40) -join "`n"
+    # V3.0.15：授权原生核必须真正加载成功（防 32 位 exe / 漏拷 KxSecurityNative.dll 回归）。
+    # 只取本次启动新增的日志行判断，避免误读历史启动留下的旧失败记录。
+    if ($logFile.FullName -eq $preLogPath -and $lines.Length -ge $preLogLines) {
+        $newLines = @($lines | Select-Object -Skip $preLogLines)
+    } else {
+        $newLines = @($lines)
+    }
+    $newText = ($newLines -join "`n")
+    if ($newText.Contains("无法加载授权组件")) {
+        Write-Host "[SMOKE-FAIL] 授权原生核未加载（本次启动日志出现'无法加载授权组件'）：检查 KxSecurityNative.dll 是否在 exe 同目录、以及 exe 是否 64 位进程（Prefer32Bit=false）"
+        Stop-Process -Id $p.Id -Force
+        return $false
+    }
+    if ($newText.Contains("[授权] 初始化：产品=IrisVision")) {
+        Write-Host "  日志命中: 授权原生核已加载（[授权] 初始化：产品=IrisVision）"
+    }
+    else {
+        Write-Host "[SMOKE-FAIL] 本次启动日志缺少'[授权] 初始化：产品=IrisVision'（授权原生核可能未加载成功）"
+        Stop-Process -Id $p.Id -Force
+        return $false
+    }
     foreach ($kw in @("PLC 从站监听已启动", "上电初始化")) {
         if ($tail.Contains($kw)) { Write-Host ("  日志命中: " + $kw) }
         else { Write-Host ("[SMOKE-FAIL] 最新日志缺少关键字: " + $kw); Stop-Process -Id $p.Id -Force; return $false }

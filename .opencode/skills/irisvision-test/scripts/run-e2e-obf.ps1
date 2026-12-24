@@ -155,9 +155,15 @@ Write-Host ""
 # ── 组装参数并执行 ──
 # 变量名用 $pyArgs 而非 $args：$args 是 PowerShell 自动变量（脚本未绑定参数），
 # 赋值会与内置语义纠缠，改用普通变量最稳。
-$pyArgs = @($script, "--app", $appDir, "--template", $template)
+# 模板先复制到临时文件再传给 e2e：-Debug 模式被测目录就是 bin\Debug，e2e 会先把被测目录的
+# Config/Logs/MainSetting 隔离走（备份后再读模板）→ 直接传原路径会 FileNotFoundError（实测踩过）。
+$templateCopy = Join-Path $env:TEMP ("IrisVision_e2e_template_" + $PID + ".json")
+Copy-Item -LiteralPath $template -Destination $templateCopy -Force
+$pyArgs = @($script, "--app", $appDir, "--template", $templateCopy)
 if ($S7) { $pyArgs += "--s7" }
 if ($Keep) { $pyArgs += "--keep" }
 
 & $pyExe @pyArgs
-exit $LASTEXITCODE
+$e2eExit = $LASTEXITCODE
+Remove-Item -LiteralPath $templateCopy -Force -ErrorAction SilentlyContinue
+exit $e2eExit

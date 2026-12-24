@@ -9,6 +9,7 @@ using IrisVision.Models;
 using IrisVision.Utils;
 using NModbus;
 using NModbus.Data;
+using NModbus.Device;
 
 namespace IrisVision.Services
 {
@@ -103,6 +104,29 @@ namespace IrisVision.Services
         // 地址来自各相机配置 PlcResultAddress（0=未配置跳过），由 MainForm.BuildServices 注册。
         private readonly List<ushort> _cameraResultAddrs = new List<ushort>();
 
+        // ──────────────── V3.0.13 PLC 主站写入追踪（排查"PLC 到底有没有写请求"用）────────────────
+        // 只读观测：给从站保持寄存器 PointSource<ushort> 的 BeforeWrite 挂事件——实测 NModbus 3.0.83
+        // 从站处理主站写请求时走显式接口 IPointSource<ushort>.WritePoints，会同步回调 BeforeWrite
+        // （参数 = 起始地址 + 写入值数组）；主站 FC6 单写 / FC16 多写都能抓到，且发生在 NModbus 收到
+        // 请求的当下，**不受 ProductionCoordinator 100ms 轮询采样间隔的限制**——即使 PLC 写
+        // 40003=1 后毫秒级又写 0（窄脉冲，轮询必错过），两条值变化也会被记录。
+        //   · 只记"写入值 != 写前值"的变化：PLC 等结果期间若周期重写同值不刷屏；
+        //   · 上位机自身写入（WriteLocal/WriteLocalMulti）走 PointSource 公共方法（本 fork 不触发
+        //     事件），且额外包一层 [ThreadStatic] `_localWriteDepth` 守卫，绝不误记成主站写入。
+        //   · 日志格式：`PLC 主站写入 D3（协议 40003）: 0 → 1（相机[下相机] 拍照请求）`
+        //   · 现场排查口径（例：Z121-A 14 号窗口/下相机点位1 晚到或无图）：
+        //       有 `D3: 0 → 1` → PLC 确实发过，往下查受理/相机/取图；
+        //       只看到 `0 → 1` 紧接 `1 → 0`（间隔远小于轮询）→ PLC 发的是窄脉冲被撤回；
+        //       整个等待窗口一条 D3 写入都没有 → PLC 根本没写 40003=1（查 PLC 梯形图条件）；
+        //       看到别的地址（如 D4/D2/D99）被写入 → PLC 寄存器映射写错。
+        // 处置语义：仅日志观测，不改任何协议/状态机；日志写盘失败由 LogHelper 吞掉，不影响主站应答。
+
+        /// <summary>上位机自身写寄存器的线程内深度守卫（>0 时 OnMasterHoldingWrite 直接跳过，防误记为主站写入）</summary>
+        [ThreadStatic] private static int _localWriteDepth;
+
+        /// <summary>相机请求/结果寄存器语义名（V3.0.13：主站写入日志用；SetCameraResultAddresses 登记）</summary>
+        private readonly Dictionary<ushort, string> _cameraRegNames = new Dictionary<ushort, string>();
+
         // ──────────────── V3.0.10 扫码结果（40004）写入审计（排查"PLC 读不到结果/结果被改"用）────────────────
         // 只读观测，不改协议、不改握手时序：每次写 40004 后记"写前→写入→立即回读"，
         // 并在 ~2s 后做一次延迟回读确认（线程池 Timer 一次性回调，绝不阻塞业务线程）。
@@ -159,10 +183,20 @@ namespace IrisVision.Services
         public void SetCameraResultAddresses(IEnumerable<CameraConfig> cameras)
         {
             _cameraResultAddrs.Clear();
+            _cameraRegNames.Clear();   // V3.0.13：同步刷新主站写入日志的寄存器语义名
             if (cameras == null) return;
             foreach (var cam in cameras)
-                if (cam != null && cam.PlcResultAddress > 0)
+            {
+                if (cam == null) continue;
+                if (cam.PlcResultAddress > 0)
                     _cameraResultAddrs.Add((ushort)cam.PlcResultAddress);
+                string camName = string.IsNullOrWhiteSpace(cam.Name)
+                    ? ("相机" + cam.CameraId) : cam.Name.Trim();
+                if (cam.PlcRequestAddress > 0)
+                    _cameraRegNames[(ushort)cam.PlcRequestAddress] = $"相机[{camName}] 拍照请求";
+                if (cam.PlcResultAddress > 0)
+                    _cameraRegNames[(ushort)cam.PlcResultAddress] = $"相机[{camName}] 拍照结果";
+            }
         }
 
         /// <summary>
@@ -203,6 +237,10 @@ namespace IrisVision.Services
 
                     // 建从站数据区 + 从站实例
                     _dataStore = new SlaveDataStore();
+                    // V3.0.13：挂主站写入追踪——PLC 主站每次写保持寄存器（FC6/FC16）都会同步回调，
+                    // 记录"地址/协议号：写前值 → 写入值（语义名）"，补上"PLC 到底有没有写请求/是否写了
+                    // 又立刻清 0"的观测盲区（详见字段区注释）。每次重建都是新 DataStore，旧订阅随旧对象丢弃。
+                    _dataStore.HoldingRegisters.BeforeWrite += OnMasterHoldingWrite;
                     // ★ 不能 new ModbusSlave(unitId, dataStore, null) 直接 new：
                     //   NModbus 3.0.83 构造函数第三参 handlers(IEnumerable<IModbusFunctionService>)
                     //   要求非 null，传 null 会抛 ArgumentNullException → 从站监听启动失败、
@@ -653,6 +691,8 @@ namespace IrisVision.Services
         {
             var regs = _dataStore?.HoldingRegisters;
             if (regs == null) return;
+            // V3.0.13：标上位机自身写入（即使改走接口路径触发 BeforeWrite，也不误记成主站写入）
+            _localWriteDepth++;
             try
             {
                 regs.WritePoints(address, new ushort[] { value });
@@ -661,12 +701,14 @@ namespace IrisVision.Services
             {
                 // 越界：吞掉，不崩（保持与 ReadLocal 一致的容错策略）
             }
+            finally { _localWriteDepth--; }
         }
 
         private bool WriteLocalMulti(ushort address, ushort[] values)
         {
             var regs = _dataStore?.HoldingRegisters;
             if (regs == null) return false;
+            _localWriteDepth++;
             try
             {
                 regs.WritePoints(address, values);
@@ -677,6 +719,72 @@ namespace IrisVision.Services
                 // 越界：吞掉，不崩（返回 false 让调用方决定要不要记日志）
                 return false;
             }
+            finally { _localWriteDepth--; }
+        }
+
+        /// <summary>
+        /// PLC 主站写保持寄存器回调（V3.0.13，只读观测；运行在 NModbus 从站处理线程，同步于收到写请求时）。
+        /// 由 `_dataStore.HoldingRegisters.BeforeWrite` 触发（FC6 单写 / FC16 多写都会回调），参数给起始地址
+        /// 与写入值数组。这里读一次"写前值"（同线程重入 PointSource 锁安全），只对"写入值 != 写前值"的
+        /// 寄存器打一条 Info：`PLC 主站写入 D3（协议 40003）: 0 → 1（相机[下相机] 拍照请求）`。
+        /// 过滤同值重复写（PLC 周期保持重写同值不刷屏）；上位机自身写入由 `_localWriteDepth` 排除。
+        /// 读写前值/打日志任何异常都被吞掉，绝不影响从站正常写入与应答。
+        /// </summary>
+        private void OnMasterHoldingWrite(object sender, PointEventArgs<ushort> e)
+        {
+            if (_localWriteDepth > 0 || _disposed) return;
+            var pts = e?.Points;
+            if (pts == null || pts.Length == 0) return;
+
+            ushort start = e.StartAddress;
+            ushort[] before = null;
+            try
+            {
+                var regs = _dataStore?.HoldingRegisters;
+                if (regs != null) before = regs.ReadPoints(start, (ushort)pts.Length);
+            }
+            catch { /* 读不到写前值按 0 记，绝不影响主站写入 */ }
+
+            for (int i = 0; i < pts.Length; i++)
+            {
+                int addrInt = start + i;
+                if (addrInt < 0 || addrInt > ushort.MaxValue) continue;
+                ushort addr = (ushort)addrInt;
+                ushort oldVal = (before != null && i < before.Length) ? before[i] : (ushort)0;
+                ushort newVal = pts[i];
+                if (oldVal == newVal) continue;   // 同值重复写不记（防 PLC 周期重写刷屏）
+
+                string name = DescribeRegister(addr);
+                string tag = string.IsNullOrEmpty(name) ? "未登记地址" : name;
+                try
+                {
+                    LogHelper.Info($"PLC 主站写入 D{addr}（协议 {40000 + addr}）: {oldVal} → {newVal}（{tag}）");
+                }
+                catch { /* 日志异常不影响从站应答 */ }
+            }
+        }
+
+        /// <summary>
+        /// 寄存器语义名（V3.0.13 主站写入日志用）：协议请求/结果/型号区按配置字段判，相机请求/结果按
+        /// SetCameraResultAddresses 登记的名称；都不命中返回 null（日志标"未登记地址"——写错地址一眼可见）。
+        /// </summary>
+        private string DescribeRegister(ushort addr)
+        {
+            if (_cfg != null)
+            {
+                if (_cfg.ScanRequestAddress > 0 && addr == _cfg.ScanRequestAddress) return "扫码请求";
+                if (_cfg.ScanResultAddress > 0 && addr == _cfg.ScanResultAddress) return "扫码结果";
+                if (_cfg.ProductModelIndexAddress > 0 && addr == _cfg.ProductModelIndexAddress) return "型号序号";
+                if (_cfg.ProductModelAddress > 0)
+                {
+                    int len = Math.Max(1, Math.Min(20, _cfg.ProductModelLen));
+                    if (addr >= _cfg.ProductModelAddress && addr < _cfg.ProductModelAddress + len)
+                        return "产品型号字符串";
+                }
+            }
+            string name;
+            if (_cameraRegNames.TryGetValue(addr, out name)) return name;
+            return null;
         }
 
         /// <summary>带日志的本地写（业务关键寄存器写入失败时记一条，便于发现 DataStore 未就绪）。</summary>

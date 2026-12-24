@@ -80,6 +80,15 @@ namespace IrisVision.Controls
                 BackColor = Color.FromArgb(45, 45, 45), // 深灰底，无图时直观看出"空"
                 Padding = new Padding(0)
             };
+            // V3.0.12：PictureBox 默认未开双缓冲，每次换图缩放重绘会闪/发卡；Control.DoubleBuffered
+            // 是 protected 属性，用反射打开（WinForms 标准做法），让画面切换更平滑、主界面不卡顿。
+            try
+            {
+                var db = typeof(Control).GetProperty("DoubleBuffered",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                if (db != null) db.SetValue(_pictureBox, true, null);
+            }
+            catch { }
             Controls.Add(_pictureBox);
 
             // ② 窗口编号标签：左上角悬浮（浅色主题 → 半透明白底 + 深蓝灰字）

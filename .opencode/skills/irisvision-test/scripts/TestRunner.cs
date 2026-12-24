@@ -34,10 +34,14 @@
 //   BaseDirectory=bin\Debug：依赖 dll 与 Logs 目录天然正确；跑完自动删除 runner。
 // 退出码：0=全部通过；1=存在失败。
 // ═══════════════════════════════════════════════════════════════════════════
+extern alias KxFull;   // 测试专用全量签发/编解码实现（库 V2.10.10+ 移出 Security.dll，tests.ps1 现编 cc_test_kxfull.dll）
+using FullCodec = KxFull::Kaleidoscope.Security.LicenseCodec;
+using FullIssuer = KxFull::Kaleidoscope.Security.LicenseIssuerCore;
 using System;
 using System.Collections.Generic;
 using System.Data;             // ㉝ 混淆安全组要断言下拉数据源是 DataTable（tests.ps1 同步加 /r）
 using System.Drawing;
+using System.Drawing.Imaging;   // ㊵ V3.0.12 缩略图格式/尺寸断言
 using System.IO;
 using System.IO.Compression;   // ㉕ XLSX 导出用例要读 zip 包内 XML（tests.ps1 同步加 /r）
 using System.IO.Ports;
@@ -213,6 +217,8 @@ internal static class TestRunner
         if (Want("TestPieceTraceLog"))      TestPieceTraceLog();        // ㊲ V3.0.7 件轨迹日志 + V3.0.8 盲区 A/B/C（判据=应检集合全覆盖/汇总一次性/件号守卫/空闲心跳/读失败边沿/排空残留）
         if (Want("TestScanResultHold"))     TestScanResultHold();       // ㊳ V3.0.9 扫码结果保留到下一件（释放不清 0 / 新件无条件清 0）
         if (Want("TestScanAuditAndDisplay")) TestScanAuditAndDisplay(); // ㊴ V3.0.10 扫码写入审计/延迟回读/未受理码显示区分（行为 + 源码锚点）
+        if (Want("TestCameraChannelDecouple")) TestCameraChannelDecouple(); // ㊵ V3.0.12 相机通道握手即释放/跨相机并行/同相机挂起/出图提速
+        if (Want("TestPlcMasterWriteTrace")) TestPlcMasterWriteTrace(); // ㊶ V3.0.13 PLC 主站写入追踪（BeforeWrite 事件 → 值变化日志）
         if (Want("TestI18n"))               TestI18n();               // ⑧ 放最后（改全局语言状态）
     }
 
@@ -998,8 +1004,15 @@ internal static class TestRunner
             Eq("新件已结算", true, ReadPrivateBool(agg, "_resultReady"));
 
             // 已结算后晚到的点位：绝不改写结论（MES 可能已取走）
-            agg.SetResult(2, 2, 1);                  // 晚到的 NG
+            // V3.0.12：已结算 OK 后晚到 NG 必须 WARN「数据不一致风险」留证（2026-12-24 现场 #7 件实证）
+            var lateNgLogs = new List<string>();
+            Kaleidoscope.Utils.LogHelper.LogAction = (lv, msg) => lateNgLogs.Add(msg);
+            try { agg.SetResult(2, 2, 1); }          // 晚到的 NG
+            finally { Kaleidoscope.Utils.LogHelper.LogAction = null; }
             Eq("已结算后晚到 NG 不改写判定（仍 OK(1)）", 1, ReadPrivateInt(agg, "_result"));
+            Check("已结算后晚到 NG：WARN 数据不一致风险（MES 已收 OK 但实物 NG，提醒勿提前结算）",
+                lateNgLogs.Any(s => s.Contains("数据不一致风险") && s.Contains("已按 OK(1) 结算")
+                    && s.Contains("NG(2) 被忽略") && s.Contains("实物该点位为 NG")));
 
             // 同 SN 重做（打手动后重扫 / 某点位 NG 重拍）：上一批作废、重新从第一个点位累计
             var pieceC = new List<StationKey> { new StationKey(2, 1), new StationKey(2, 2) };
@@ -3621,13 +3634,19 @@ internal static class TestRunner
 
     // ───────────────────── ㉑ 软件授权（V2.18.4，ECDsa 体系）────────────────────
     /// <summary>
-    /// 授权体系回归（V2.18.4 由 MD5 RunHash 换成 ECDsa P-256 签名）。
-    /// 覆盖四层：① 产品身份/设备码编解码（纯函数，锁死 IRIS 前缀与 8-8-4 格式）；
+    /// 授权体系回归（V2.18.4 由 MD5 RunHash 换成 ECDsa P-256 签名；V3.0.14 适配库 V2.10.10+
+    /// 授权核下沉 native KxSecurityNative.dll）。
+    /// 覆盖五层：① 产品身份/设备码编解码（纯函数，锁死 IRIS 前缀与 8-8-4 格式）；
     /// ② payload 布局与日期编码（主程序与签发工具共用同一份 BuildPayload/TryParsePayload）；
     /// ③ 签发核心（临时目录 + 现场生成的临时密钥对，**绝不使用真实私钥**）：
     ///    密钥对拒绝覆盖、DPAPI 落盘、永久/试用签发、临时公钥验签、固定公钥拒绝；
     /// ④ 门禁隔离（状态文件/注册表全指临时目录，KX_DEV_LICENSE=0 关 Debug 兜底）：
-    ///    未激活不放行、伪造码/空码拒绝且不写状态文件。
+    ///    未激活不放行、伪造码/空码拒绝且不写状态文件、未激活 CheckFeature 拒绝；
+    /// ⑤ 原生授权核：DLL 位于进程目录、已加载、指纹可采集、原生设备码与托管全量实现一致。
+    /// 【V3.0.14 编译口径（tests.ps1）】库把 Base32/payload/验签/签发核移出 Security.dll
+    ///   （只供签发工具源码链接），本测试用 extern alias KxFull 引用 tests.ps1 现编的
+    ///   cc_test_kxfull.dll（链接 LicenseCodec.Full.cs + LicenseIssuerCore.cs）；
+    ///   精简版 LicenseCodec/LicenseGate（native 转发）则仍来自 Kaleidoscope.Security.dll。
     /// 【隔离红线】全程不碰真实 MainSetting\LicenseState.ini、真实注册表根、真实私钥。
     /// </summary>
     private static void TestSoftActivation()
@@ -3646,125 +3665,157 @@ internal static class TestRunner
         Eq("未知产品展示名", "未知产品", LicenseCodec.GetProductName(0x0001));
         Eq("payload长度16", 16, LicenseCodec.PayloadLength);
         Eq("签名长度64", 64, LicenseCodec.SignatureLength);
-        Eq("永久类型P", (byte)'P', LicenseCodec.TypePermanent);
-        Eq("试用类型T", (byte)'T', LicenseCodec.TypeTrial);
+        Eq("永久类型P", (byte)'P', FullCodec.TypePermanent);
+        Eq("试用类型T", (byte)'T', FullCodec.TypeTrial);
+        // V3.0.14：库 V2.10.11 新增 AgingTestSystem（0x4154 / AGING-）；产品表由 native 核统一应答
+        Eq("AgingTestSystem产品ID", (ushort)0x4154, LicenseCodec.ProductAgingTestSystem);
+        Eq("AGING设备码前缀", "AGING", LicenseCodec.GetDeviceCodePrefix(LicenseCodec.ProductAgingTestSystem));
+        Eq("AgingTestSystem展示名", "AgingTestSystem", LicenseCodec.GetProductName(LicenseCodec.ProductAgingTestSystem));
 
         // —— ② 设备码：IRIS-指纹8-挑战8-校验4；解析往返；校验和产品隔离 ——
         const string fp = "A1B2C3D4";
         const string ch = "11223344";
         string dev = LicenseCodec.BuildDeviceCode(LicenseCodec.ProductIrisVision, fp, ch);
+        // V3.0.14：设备码拼装已转发 native 核（KxSecurityNative.dll），与签发工具同源的托管实现必须逐字一致
+        Eq("原生设备码与托管全量实现一致", dev, FullCodec.BuildDeviceCode(LicenseCodec.ProductIrisVision, fp, ch));
         Check("设备码IRIS前缀", dev.StartsWith("IRIS-", StringComparison.Ordinal));
         string[] segs = dev.Split('-');
         Check("设备码四段8-8-4", segs.Length == 4 && segs[1].Length == 8 && segs[2].Length == 8 && segs[3].Length == 4);
         ushort pid; string fp8, ch8;
-        Check("设备码可解析", LicenseCodec.TryParseDeviceCode(dev, out pid, out fp8, out ch8));
+        Check("设备码可解析", FullCodec.TryParseDeviceCode(dev, out pid, out fp8, out ch8));
         Eq("解析产品ID=IRIS", LicenseCodec.ProductIrisVision, pid);
         Eq("解析指纹原文", fp, fp8);
         Eq("解析挑战原文", ch, ch8);
-        Check("设备码大小写/空白宽容", LicenseCodec.TryParseDeviceCode(
+        Check("设备码大小写/空白宽容", FullCodec.TryParseDeviceCode(
             " " + dev.ToLowerInvariant() + " ", out pid, out fp8, out ch8));
-        Check("截断设备码解析失败", !LicenseCodec.TryParseDeviceCode(
+        Check("截断设备码解析失败", !FullCodec.TryParseDeviceCode(
             "IRIS-A1B2C3D4-11223344", out pid, out fp8, out ch8));
-        Check("抄错一位校验失败", !LicenseCodec.TryParseDeviceCode(
+        Check("抄错一位校验失败", !FullCodec.TryParseDeviceCode(
             "IRIS-A1B2C3D4-11223345-" + segs[3], out pid, out fp8, out ch8));
-        Check("HUAJI设备码解析为历史产品", LicenseCodec.TryParseDeviceCode(
+        Check("HUAJI设备码解析为历史产品", FullCodec.TryParseDeviceCode(
             LicenseCodec.BuildDeviceCode(LicenseCodec.ProductHuaJiVision, fp, ch), out pid, out fp8, out ch8)
             && pid == LicenseCodec.ProductHuaJiVision);
         Check("校验和含产品前缀（跨产品不可冒用）",
-            LicenseCodec.DeviceChecksum(LicenseCodec.ProductIrisVision, fp, ch)
-            != LicenseCodec.DeviceChecksum(LicenseCodec.ProductHuaJiVision, fp, ch));
+            FullCodec.DeviceChecksum(LicenseCodec.ProductIrisVision, fp, ch)
+            != FullCodec.DeviceChecksum(LicenseCodec.ProductHuaJiVision, fp, ch));
 
         // —— ③ Base32 / 激活码编解码往返（16B payload + 64B 伪签名）——
         byte[] raw16 = new byte[16];
         for (int i = 0; i < raw16.Length; i++) raw16[i] = (byte)(i * 17 + 3);
-        string b32 = LicenseCodec.Base32Encode(raw16);
-        Eq("Base32编解码往返", LicenseCodec.BytesToHex(raw16),
-            LicenseCodec.BytesToHex(LicenseCodec.Base32Decode(b32)));
-        Check("Base32忽略连字符/大小写", LicenseCodec.BytesToHex(LicenseCodec.Base32Decode(
-            b32.Substring(0, 4) + "-" + b32.Substring(4).ToLowerInvariant())) == LicenseCodec.BytesToHex(raw16));
-        Check("Base32非法字符返回null", LicenseCodec.Base32Decode("U$%") == null);
+        string b32 = FullCodec.Base32Encode(raw16);
+        Eq("Base32编解码往返", FullCodec.BytesToHex(raw16),
+            FullCodec.BytesToHex(FullCodec.Base32Decode(b32)));
+        Check("Base32忽略连字符/大小写", FullCodec.BytesToHex(FullCodec.Base32Decode(
+            b32.Substring(0, 4) + "-" + b32.Substring(4).ToLowerInvariant())) == FullCodec.BytesToHex(raw16));
+        Check("Base32非法字符返回null", FullCodec.Base32Decode("U$%") == null);
         byte[] fakeSig = new byte[LicenseCodec.SignatureLength];
-        string fakeCode = LicenseCodec.EncodeActivationCode(raw16, fakeSig);
+        string fakeCode = FullCodec.EncodeActivationCode(raw16, fakeSig);
         byte[] payloadBack, sigBack;
-        Check("激活码编解码往返", LicenseCodec.TryDecodeActivationCode(fakeCode, out payloadBack, out sigBack));
+        Check("激活码编解码往返", FullCodec.TryDecodeActivationCode(fakeCode, out payloadBack, out sigBack));
         Eq("往返payload等长16", 16, payloadBack == null ? -1 : payloadBack.Length);
         Eq("往返签名等长64", 64, sigBack == null ? -1 : sigBack.Length);
-        Eq("往返payload内容一致", LicenseCodec.BytesToHex(raw16), LicenseCodec.BytesToHex(payloadBack));
+        Eq("往返payload内容一致", FullCodec.BytesToHex(raw16), FullCodec.BytesToHex(payloadBack));
         Check("非法字符激活码解码失败",
-            !LicenseCodec.TryDecodeActivationCode("KX!@#", out payloadBack, out sigBack));
-        Check("空激活码解码失败", !LicenseCodec.TryDecodeActivationCode("", out payloadBack, out sigBack));
-        Check("全零伪签名验签失败（固定公钥）", !LicenseCodec.VerifyActivation(raw16, fakeSig));
+            !FullCodec.TryDecodeActivationCode("KX!@#", out payloadBack, out sigBack));
+        Check("空激活码解码失败", !FullCodec.TryDecodeActivationCode("", out payloadBack, out sigBack));
+        Check("全零伪签名验签失败（固定公钥）", !FullCodec.VerifyActivation(raw16, fakeSig));
 
         // —— ④ payload 布局：产品/指纹/挑战/类型/天数/起点日 全字段往返 ——
         DateTime startDay = new DateTime(2026, 12, 1);
-        byte[] payload = LicenseCodec.BuildPayload(LicenseCodec.ProductIrisVision,
-            LicenseCodec.HexToBytes(fp), LicenseCodec.HexToBytes(ch),
-            LicenseCodec.TypeTrial, 30, LicenseCodec.DateToDays(startDay));
+        byte[] payload = FullCodec.BuildPayload(LicenseCodec.ProductIrisVision,
+            FullCodec.HexToBytes(fp), FullCodec.HexToBytes(ch),
+            FullCodec.TypeTrial, 30, FullCodec.DateToDays(startDay));
         ushort pid2; byte[] fp4, ch4; byte type; byte days; uint startDays;
-        Check("payload可解析", LicenseCodec.TryParsePayload(payload,
+        Check("payload可解析", FullCodec.TryParsePayload(payload,
             out pid2, out fp4, out ch4, out type, out days, out startDays));
         Eq("payload产品ID", LicenseCodec.ProductIrisVision, pid2);
-        Eq("payload类型试用T", LicenseCodec.TypeTrial, type);
+        Eq("payload类型试用T", FullCodec.TypeTrial, type);
         Eq("payload试用天数30", (byte)30, days);
-        Eq("payload起点日编码", LicenseCodec.DateToDays(startDay), startDays);
-        Eq("payload指纹前4字节", fp, LicenseCodec.BytesToHex(fp4));
-        Eq("payload挑战前4字节", ch, LicenseCodec.BytesToHex(ch4));
-        Eq("日期天数往返", startDay, LicenseCodec.DaysToDate(LicenseCodec.DateToDays(startDay)));
+        Eq("payload起点日编码", FullCodec.DateToDays(startDay), startDays);
+        Eq("payload指纹前4字节", fp, FullCodec.BytesToHex(fp4));
+        Eq("payload挑战前4字节", ch, FullCodec.BytesToHex(ch4));
+        Eq("日期天数往返", startDay, FullCodec.DaysToDate(FullCodec.DateToDays(startDay)));
 
         // —— ⑤ 签发核心（临时密钥对；绝不碰真实私钥）——
+        // —— ⑤-b 原生授权核（V3.0.14，库 V2.10.10+：LicenseGate 改为 KxSecurityNative.dll 薄封装）——
+        // 构建/测试必须把 x64 KxSecurityNative.dll 放在进程 BaseDirectory（exe 同目录）；
+        // 缺失时 LicenseGate 从严按未激活锁定（Debug 开发兜底也不会生效）。
+        Check("KxSecurityNative.dll 位于进程目录",
+            File.Exists(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "KxSecurityNative.dll")));
+        // V3.0.15 血泪回归：库原生授权核仅 x64，宿主 exe 必须是 64 位进程（AnyCPU + Prefer32Bit=false）。
+        // 旧构建未显式设 Prefer32Bit → MSBuild 默认 32BITPREFERRED → 32 位进程加载 x64 DLL 失败 →
+        // 激活窗报"无法加载授权组件 KxSecurityNative.dll"、授权判定恒未激活（连 Debug 兜底也失效）。
+        string hostExePath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "IrisVision.exe");
+        uint hostCorFlags = File.Exists(hostExePath) ? ReadCliCorFlags(hostExePath) : 0xFFFFFFFFu;
+        Check("宿主 exe 可读且为 IL 程序集", File.Exists(hostExePath) && (hostCorFlags & 0x00000001u) != 0);
+        Check("宿主 exe 非32位优先（无 32BITPREFERRED/32BITREQUIRED，Prefer32Bit=false）",
+            (hostCorFlags & 0x00020000u) == 0 && (hostCorFlags & 0x00000002u) == 0);
+        Check("测试进程为64位（可加载 x64 原生授权核）", Environment.Is64BitProcess);
+        string fpNative, errNative;
+        Check("原生授权核已加载且指纹可采集",
+            LicenseGate.TryGetFingerprint(out fpNative, out errNative)
+            && fpNative != null && fpNative.Length == 8
+            && fpNative.All(c => (c >= '0' && c <= '9') || (c >= 'A' && c <= 'F')));
+        string fpForDev, errForDev;
+        string devFromNative = LicenseGate.TryGetFingerprint(out fpForDev, out errForDev)
+            ? LicenseCodec.BuildDeviceCode(LicenseCodec.ProductIrisVision, fpForDev, LicenseGate.NewChallenge())
+            : null;
+        Check("原生指纹→设备码链路（IRIS-四段）",
+            devFromNative != null && devFromNative.StartsWith("IRIS-", StringComparison.Ordinal)
+            && devFromNative.Split('-').Length == 4);
         string isoDir = Path.Combine(Path.GetTempPath(), "IrisVisionLic_" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(isoDir);
-        string oldKeyPath = LicenseIssuerCore.KeyFilePath;
+        string oldKeyPath = FullIssuer.KeyFilePath;
         try
         {
-            LicenseIssuerCore.KeyFilePath = Path.Combine(isoDir, "LicenseSignKey.dat");
-            Check("临时目录初始无私钥", !LicenseIssuerCore.HasPrivateKey());
-            string pubB64 = LicenseIssuerCore.GenerateKeyPair();
-            Check("生成密钥对已落盘", LicenseIssuerCore.HasPrivateKey());
-            Check("私钥为DPAPI保护格式", LicenseIssuerCore.IsProtectedKeyFile());
-            Check("保护前缀KXLSK2", File.ReadAllText(LicenseIssuerCore.KeyFilePath, Encoding.UTF8)
-                .Trim().StartsWith(LicenseIssuerCore.ProtectedKeyPrefix, StringComparison.Ordinal));
+            FullIssuer.KeyFilePath = Path.Combine(isoDir, "LicenseSignKey.dat");
+            Check("临时目录初始无私钥", !FullIssuer.HasPrivateKey());
+            string pubB64 = FullIssuer.GenerateKeyPair();
+            Check("生成密钥对已落盘", FullIssuer.HasPrivateKey());
+            Check("私钥为DPAPI保护格式", FullIssuer.IsProtectedKeyFile());
+            Check("保护前缀KXLSK2", File.ReadAllText(FullIssuer.KeyFilePath, Encoding.UTF8)
+                .Trim().StartsWith(FullIssuer.ProtectedKeyPrefix, StringComparison.Ordinal));
             bool refusedOverwrite = false;
-            try { LicenseIssuerCore.GenerateKeyPair(); }
+            try { FullIssuer.GenerateKeyPair(); }
             catch (InvalidOperationException) { refusedOverwrite = true; }
             Check("拒绝覆盖已有私钥（换钥是重决策）", refusedOverwrite);
 
             // 永久码：类型 P、天数 0、产品/指纹/挑战与设备码一致
-            string permCode = LicenseIssuerCore.IssueActivationCode(dev, true, 0);
+            string permCode = FullIssuer.IssueActivationCode(dev, true, 0);
             byte[] pPerm, sPerm;
-            Check("永久码可解码", LicenseCodec.TryDecodeActivationCode(permCode, out pPerm, out sPerm));
+            Check("永久码可解码", FullCodec.TryDecodeActivationCode(permCode, out pPerm, out sPerm));
             ushort pidP; byte[] fpP, chP; byte typeP, daysP; uint startP;
-            Check("永久码payload可解析", LicenseCodec.TryParsePayload(pPerm,
+            Check("永久码payload可解析", FullCodec.TryParsePayload(pPerm,
                 out pidP, out fpP, out chP, out typeP, out daysP, out startP));
             Eq("永久码产品ID=IRIS", LicenseCodec.ProductIrisVision, pidP);
-            Eq("永久码类型P", LicenseCodec.TypePermanent, typeP);
+            Eq("永久码类型P", FullCodec.TypePermanent, typeP);
             Eq("永久码天数0", (byte)0, daysP);
-            Eq("永久码指纹", fp, LicenseCodec.BytesToHex(fpP));
-            Eq("永久码挑战", ch, LicenseCodec.BytesToHex(chP));
+            Eq("永久码指纹", fp, FullCodec.BytesToHex(fpP));
+            Eq("永久码挑战", ch, FullCodec.BytesToHex(chP));
             // 临时公钥验签通过 = 签发核心真的用私钥对 payload 签了名
             Check("临时公钥验签通过", VerifyWithTempKey(pubB64, pPerm, sPerm));
             // 固定公钥（主程序内置）必须验不过临时私钥签的码：信任根不匹配即拒绝
-            Check("主程序固定公钥拒绝非厂商私钥签的码", !LicenseCodec.VerifyActivation(pPerm, sPerm));
+            Check("主程序固定公钥拒绝非厂商私钥签的码", !FullCodec.VerifyActivation(pPerm, sPerm));
 
             // 试用码：类型 T、天数 30、到期=签发日+30（跨午夜容差 1 天）
-            string trialCode = LicenseIssuerCore.IssueActivationCode(dev, false, 30);
+            string trialCode = FullIssuer.IssueActivationCode(dev, false, 30);
             byte[] pTrial, sTrial;
-            Check("试用码可解码", LicenseCodec.TryDecodeActivationCode(trialCode, out pTrial, out sTrial));
+            Check("试用码可解码", FullCodec.TryDecodeActivationCode(trialCode, out pTrial, out sTrial));
             ushort pidT; byte[] fpT, chT; byte typeT, daysT; uint startT;
-            Check("试用码payload可解析", LicenseCodec.TryParsePayload(pTrial,
+            Check("试用码payload可解析", FullCodec.TryParsePayload(pTrial,
                 out pidT, out fpT, out chT, out typeT, out daysT, out startT));
-            Eq("试用码类型T", LicenseCodec.TypeTrial, typeT);
+            Eq("试用码类型T", FullCodec.TypeTrial, typeT);
             Eq("试用码天数30", (byte)30, daysT);
             Check("试用码起点=今天（容差1天）",
-                Math.Abs((LicenseCodec.DaysToDate(startT) - DateTime.Now.Date).TotalDays) <= 1);
+                Math.Abs((FullCodec.DaysToDate(startT) - DateTime.Now.Date).TotalDays) <= 1);
 
             // 非法参数：天数越界/设备码格式错 必须显式抛，绝不静默出空码
             bool badZero = false, badBig = false, badDev = false;
-            try { LicenseIssuerCore.IssueActivationCode(dev, false, 0); }
+            try { FullIssuer.IssueActivationCode(dev, false, 0); }
             catch (ArgumentOutOfRangeException) { badZero = true; }
-            try { LicenseIssuerCore.IssueActivationCode(dev, false, 256); }
+            try { FullIssuer.IssueActivationCode(dev, false, 256); }
             catch (ArgumentOutOfRangeException) { badBig = true; }
-            try { LicenseIssuerCore.IssueActivationCode("NOT-A-DEVICE-CODE", true, 0); }
+            try { FullIssuer.IssueActivationCode("NOT-A-DEVICE-CODE", true, 0); }
             catch (ArgumentException) { badDev = true; }
             Check("试用0天拒绝签发", badZero);
             Check("试用256天拒绝签发", badBig);
@@ -3772,34 +3823,34 @@ internal static class TestRunner
 
             // 工具多产品：HUAJI 设备码也能签，payload 产品 ID 随设备码
             string huaDev = LicenseCodec.BuildDeviceCode(LicenseCodec.ProductHuaJiVision, fp, ch);
-            string huaCode = LicenseIssuerCore.IssueActivationCode(huaDev, true, 0);
+            string huaCode = FullIssuer.IssueActivationCode(huaDev, true, 0);
             byte[] pHua, sHua;
             ushort pidH = 0; byte[] fpH, chH; byte typeH, daysH; uint startH;
-            Check("HUAJI设备码可签发", LicenseCodec.TryDecodeActivationCode(huaCode, out pHua, out sHua)
-                && LicenseCodec.TryParsePayload(pHua, out pidH, out fpH, out chH, out typeH, out daysH, out startH));
+            Check("HUAJI设备码可签发", FullCodec.TryDecodeActivationCode(huaCode, out pHua, out sHua)
+                && FullCodec.TryParsePayload(pHua, out pidH, out fpH, out chH, out typeH, out daysH, out startH));
             Eq("HUAJI码产品ID", LicenseCodec.ProductHuaJiVision, pidH);
 
             // 私钥导出/导入（换机迁移路径）：导出明文 → 新目录导入 → 能签出临时公钥可验的码
             string plainPath = Path.Combine(isoDir, "export.plainkey");
-            Check("导出明文私钥成功", LicenseIssuerCore.ExportPlainKey(plainPath));
+            Check("导出明文私钥成功", FullIssuer.ExportPlainKey(plainPath));
             Check("导出文件不是DPAPI格式", File.Exists(plainPath)
                 && !File.ReadAllText(plainPath, Encoding.UTF8).Trim()
-                       .StartsWith(LicenseIssuerCore.ProtectedKeyPrefix, StringComparison.Ordinal));
+                       .StartsWith(FullIssuer.ProtectedKeyPrefix, StringComparison.Ordinal));
             string isoDir2 = Path.Combine(isoDir, "second");
             Directory.CreateDirectory(isoDir2);
-            LicenseIssuerCore.KeyFilePath = Path.Combine(isoDir2, "LicenseSignKey.dat");
-            LicenseIssuerCore.ImportPlainKey(plainPath, false);
-            Check("导入后私钥可用", LicenseIssuerCore.HasPrivateKey());
-            string importedCode = LicenseIssuerCore.IssueActivationCode(dev, true, 0);
+            FullIssuer.KeyFilePath = Path.Combine(isoDir2, "LicenseSignKey.dat");
+            FullIssuer.ImportPlainKey(plainPath, false);
+            Check("导入后私钥可用", FullIssuer.HasPrivateKey());
+            string importedCode = FullIssuer.IssueActivationCode(dev, true, 0);
             byte[] pImp, sImp;
-            Check("导入私钥签的码可验签", LicenseCodec.TryDecodeActivationCode(importedCode, out pImp, out sImp)
+            Check("导入私钥签的码可验签", FullCodec.TryDecodeActivationCode(importedCode, out pImp, out sImp)
                 && VerifyWithTempKey(pubB64, pImp, sImp));
-            Check("导入后可升级DPAPI保护", LicenseIssuerCore.ProtectKeyFile() && LicenseIssuerCore.IsProtectedKeyFile());
-            Check("重复保护幂等", LicenseIssuerCore.ProtectKeyFile());
+            Check("导入后可升级DPAPI保护", FullIssuer.ProtectKeyFile() && FullIssuer.IsProtectedKeyFile());
+            Check("重复保护幂等", FullIssuer.ProtectKeyFile());
         }
         finally
         {
-            LicenseIssuerCore.KeyFilePath = oldKeyPath;   // 恢复（null=回默认入口目录）
+            FullIssuer.KeyFilePath = oldKeyPath;   // 恢复（null=回默认入口目录）
             try { Directory.Delete(isoDir, true); } catch { }
         }
         Check("授权隔离目录已清理", !Directory.Exists(isoDir));
@@ -3835,12 +3886,14 @@ internal static class TestRunner
             // 伪造码三条路径全部拒绝，且失败不落盘（状态文件不该出现激活记录）
             Check("空激活码被拒绝", LicenseRuntime.TryActivate("") != null);
             Check("乱串激活码被拒绝", LicenseRuntime.TryActivate("IRIS-FAKE-CODE") != null);
-            string forged = LicenseCodec.EncodeActivationCode(payload, fakeSig);
+            string forged = FullCodec.EncodeActivationCode(payload, fakeSig);
             Check("伪签名激活码被拒绝", LicenseRuntime.TryActivate(forged) != null);
             bool wroteRecord = File.Exists(stateIni)
                 && File.ReadAllText(stateIni, Encoding.UTF8).IndexOf("LicenseCode", StringComparison.OrdinalIgnoreCase) >= 0;
             Check("失败激活不写授权记录", !wroteRecord);
             Check("失败后仍不放行", !LicenseRuntime.IsAllowed);
+            // V3.0.14：库 V2.10.10 新增多点特性校验入口 CheckFeature；未激活态（Debug 兜底已关）必须拒绝
+            Check("未激活时 CheckFeature(1) 拒绝", !LicenseGate.CheckFeature(1));
 
             LicenseGate.ClearActivation();   // 文件不存在/空记录也不许抛
             Check("清空授权记录安全", true);
@@ -3853,6 +3906,37 @@ internal static class TestRunner
             try { Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(testReg, false); } catch { }
             try { Directory.Delete(stateDir, true); } catch { }
         }
+    }
+
+    /// <summary>
+    /// 读取 PE 程序集 CLI Header 的 Flags（COR 标志）：0x1=ILONLY、0x2=32BITREQUIRED、
+    /// 0x20000=32BITPREFERRED（AnyCPU 32 位优先）。用于锁死宿主 exe 必须在 64 位进程运行，
+    /// 否则库 V2.10.10+ 的 x64 原生授权核 KxSecurityNative.dll 加载失败（V3.0.15 现场回归）。
+    /// </summary>
+    private static uint ReadCliCorFlags(string exePath)
+    {
+        byte[] b = File.ReadAllBytes(exePath);
+        int pe = BitConverter.ToInt32(b, 0x3C);
+        int numSec = BitConverter.ToUInt16(b, pe + 6);
+        int optSize = BitConverter.ToUInt16(b, pe + 20);
+        int opt = pe + 24;
+        int magic = BitConverter.ToUInt16(b, opt);
+        int dirOff = opt + (magic == 0x20B ? 112 : 96);       // PE32+ / PE32 数据目录起点
+        uint cliRva = BitConverter.ToUInt32(b, dirOff + 14 * 8); // DataDirectory[14] = CLI Header
+        int secOff = opt + optSize;
+        for (int i = 0; i < numSec; i++)
+        {
+            int s = secOff + i * 40;
+            uint va = BitConverter.ToUInt32(b, s + 12);
+            uint vsz = BitConverter.ToUInt32(b, s + 8);
+            uint raw = BitConverter.ToUInt32(b, s + 20);
+            if (cliRva >= va && cliRva < va + Math.Max(vsz, 1u))
+            {
+                int cliOff = (int)(cliRva - va + raw);
+                return BitConverter.ToUInt32(b, cliOff + 16);
+            }
+        }
+        return 0;
     }
 
     /// <summary>用临时公钥验签（㉩ 签发核心用例；只用临时密钥，不涉及真实私钥）。</summary>
@@ -5859,8 +5943,10 @@ internal static class TestRunner
             && coordSrc.Contains("if (pieceSeqAtStart == _pieceSeq)"));
         Check("件轨迹：空闲心跳间隔 = 60s（IdleLogIntervalSec）",
             coordSrc.Contains("IdleLogIntervalSec = 60"));
-        Eq("件轨迹：两个受理入口都复位空闲起点（BeginScanChannel / BeginCameraChannel）",
-            2, Regex.Matches(coordSrc, @"_idleSinceUtc\s*=\s*default\(DateTime\)\s*;").Count);
+        // V3.0.12：新增第三处——PollNewRequest 检测到"请求已到但同相机取图未收尾（挂起等待）"时也复位
+        // 空闲起点，避免把挂起等待误报成"未收到任何 PLC 请求"的空闲心跳。
+        Eq("件轨迹：受理入口（BeginScanChannel/BeginCameraChannel）+ V3.0.12 挂起等待分支都复位空闲起点",
+            3, Regex.Matches(coordSrc, @"_idleSinceUtc\s*=\s*default\(DateTime\)\s*;").Count);
         Check("件轨迹：统一前缀【件轨迹】（现场 grep 入口）",
             Regex.Matches(coordSrc, "【件轨迹】").Count >= 6);
 
@@ -6740,6 +6826,336 @@ internal static class TestRunner
             try { zeroPlc?.CancelScanAudit(); zeroPlc?.Dispose(); } catch { }
             try { coord?.Dispose(); } catch { }
             try { coordPlc?.CancelScanAudit(); coordPlc?.Dispose(); } catch { }
+        }
+    }
+
+    // ───────── ㊵ V3.0.12 相机通道握手与照片管线解耦 + 出图提速 ─────────
+    /// <summary>
+    /// 本组验证 V3.0.12 三件事：
+    ///   ① 相机通道释放不再等拍照 Task 收尾（shot.TaskDone=false 时拿到复位回执也释放并清结果），
+    ///      上相机末点等图期间不再挡住下相机首点请求（现场"14 号窗口没触发"的软件侧根因）；
+    ///   ② 同相机上一拍取图未收尾时新请求挂起（记点位/时刻），挂起期间请求被 PLC 清零要打 Warn 留证；
+    ///      跨相机不受上一台相机取图忙影响，照常受理；
+    ///   ③ 缩略图提速（FromStream 跳过校验 + HighQualityBilinear + PArgb）真实解码验证 + 源码防回退。
+    /// </summary>
+    private static void TestCameraChannelDecouple()
+    {
+        Group("㊵ V3.0.12 相机通道握手即释放（跨相机不阻塞 / 同相机取图挂起 / 挂起撤回留证 / 缩略图提速）");
+        const BindingFlags NF = BindingFlags.NonPublic | BindingFlags.Instance;
+        var t = typeof(ProductionCoordinator);
+        var plcCfg = new PlcConfig();
+        NModbus.Data.PointSource<ushort> regs;
+        var plc = NewPlcWithStore(plcCfg, out regs);
+        var cams = CameraConfig.DefaultCameras();   // cams[0]=上(id2, req2/upRes5)；cams[1]=下(id1, req3/res6)
+        var disabled = new List<bool>();
+        for (int i = 0; i < 16; i++) disabled.Add(false);   // 全禁用 → 受理走 skip 分支（不启动真实相机 Task）
+        var coord = new ProductionCoordinator(plc, null, cams, null, disabled, "Z121-A", null, 16);
+        var captured = new List<string>();
+        try
+        {
+            var fActive = t.GetField("_activeCh", NF);
+            var fStep = t.GetField("_chStep", NF);
+            var fShot = t.GetField("_shot", NF);
+            var fReset = t.GetField("_reqResetSeen", NF);
+            var fCleared = t.GetField("_resultCleared", NF);
+            var fAdv = t.GetField("_reqAdvancedSeen", NF);
+            var fLastVal = t.GetField("_lastStepReqVal", NF);
+            var fBusy = t.GetField("_imageBusy", NF);
+            var fBlocked = t.GetField("_blockedReqStation", NF);
+            var fBlockedAt = t.GetField("_blockedReqSinceUtc", NF);
+            var fDrained = t.GetField("_drained", NF);
+            var mStep = t.GetMethod("StepCameraChannel", NF);
+            var mPoll = t.GetMethod("PollNewRequest", NF);
+            var tShot = t.GetNestedType("ShotState", BindingFlags.NonPublic);
+            Check("解耦：反射字段齐备（_shot/_imageBusy/_blockedReqStation/ShotState 类型/方法）",
+                fActive != null && fStep != null && fShot != null && fReset != null && fCleared != null
+                && fAdv != null && fLastVal != null && fBusy != null && fBlocked != null && fBlockedAt != null
+                && fDrained != null && mStep != null && mPoll != null && tShot != null);
+            if (fActive == null || fStep == null || fShot == null || fReset == null || fCleared == null
+                || fAdv == null || fLastVal == null || fBusy == null || fBlocked == null || fBlockedAt == null
+                || fDrained == null || mStep == null || mPoll == null || tShot == null) return;
+
+            ushort upReq = (ushort)cams[0].PlcRequestAddress, upRes = (ushort)cams[0].PlcResultAddress;
+            ushort dnReq = (ushort)cams[1].PlcRequestAddress, dnRes = (ushort)cams[1].PlcResultAddress;
+            int[] busy = (int[])fBusy.GetValue(coord);
+            int[] blocked = (int[])fBlocked.GetValue(coord);
+            fDrained.SetValue(coord, true);   // 跳过 5s 启动磨合期（测试直接调 PollNewRequest）
+            Kaleidoscope.Utils.LogHelper.LogAction = (lv, msg) => captured.Add(msg);
+
+            // ══ ① 通道释放只看握手：TaskDone=false（取图还在后台）也能释放并清结果 ══
+            object shot = Activator.CreateInstance(tShot);
+            tShot.GetField("CamIdx").SetValue(shot, 0);
+            tShot.GetField("StationNo").SetValue(shot, 2);
+            tShot.GetField("WindowIndex").SetValue(shot, 2);
+            tShot.GetField("ChanResult").SetValue(shot, -1);
+            tShot.GetField("TaskDone").SetValue(shot, false);
+            tShot.GetField("ResultWriteTicks").SetValue(shot, DateTime.UtcNow.Ticks);
+            fShot.SetValue(coord, shot);
+            fActive.SetValue(coord, 2);   // 上相机通道（相机ID=2）
+            fStep.SetValue(coord, 2);     // step2 等复位
+            fReset.SetValue(coord, false);
+            fCleared.SetValue(coord, false);
+            fAdv.SetValue(coord, false);
+            fLastVal.SetValue(coord, -1);
+            plc.WriteRegister(upReq, 0);  // PLC 已复位上相机请求
+            plc.WriteRegister(upRes, 1);  // 结果寄存器挂着本拍 1
+            InvokePrivateInstance(coord, "StepCameraChannel");
+            ushort resVal; plc.ReadRegister(upRes, out resVal);
+            Eq("通道释放不等 TaskDone：TaskDone=false 收到复位回执也释放通道", -1, (int)fActive.GetValue(coord));
+            Eq("通道释放：本拍结果寄存器按 V2.14.42 立即清 0（40005=0）", 0, (int)resVal);
+            Check("通道释放：日志说明照片管线仍在后台收尾（同相机下一请求待其完成）",
+                captured.Any(s => s.Contains("通道释放") && s.Contains("取图/归档仍在后台收尾")));
+
+            // ══ ② 同相机取图忙 → 请求挂起；挂起期间被清零 → 留 Warn 证据 ══
+            captured.Clear();
+            busy[0] = 1;                  // 上相机照片管线忙
+            plc.WriteRegister(upReq, 3);  // 上相机新请求点位3
+            plc.WriteRegister(dnReq, 0);
+            InvokePrivateInstance(coord, "PollNewRequest");
+            Eq("同相机取图未收尾：请求挂起不认领（_activeCh 保持空闲）", -1, (int)fActive.GetValue(coord));
+            Eq("同相机挂起：记下挂起点位3", 3, blocked[0]);
+            captured.Clear();
+            plc.WriteRegister(upReq, 0);  // 等待期间被 PLC 清零（撤回/脉冲请求）
+            InvokePrivateInstance(coord, "PollNewRequest");
+            Eq("挂起请求被清零：挂起记录清除", 0, blocked[0]);
+            Check("挂起请求被清零：打 Warn 留证（区分 PLC 没发 vs 发了又撤回）",
+                captured.Any(s => s.Contains("等待上一拍取图收尾期间被清零") && s.Contains("未触发")
+                    && s.Contains("疑似 PLC 侧撤回")));
+
+            // ══ ③ 跨相机不阻塞：上相机忙时，下相机点位1（14号窗口）请求照常受理 ══
+            plc.WriteRegister(upReq, 3);  // 上相机请求（挂起）
+            plc.WriteRegister(dnReq, 1);  // 下相机请求点位1
+            InvokePrivateInstance(coord, "PollNewRequest");
+            Eq("跨相机并行：上相机取图忙不挡下相机请求（下相机通道被受理）", 1, (int)fActive.GetValue(coord));
+            Eq("跨相机并行：挂起的上相机点位仍在记录", 3, blocked[0]);
+            Eq("下相机 skip 受理：_chStep=1", 1, (int)fStep.GetValue(coord));
+            ushort dnResVal; plc.ReadRegister(dnRes, out dnResVal);
+            Eq("下相机 skip 受理：结果寄存器先清 0（step1 再写 3）", 0, (int)dnResVal);
+
+            // ══ ④ 同相机取图收尾（_imageBusy 清 0）后，挂起请求恢复受理 ══
+            plc.WriteRegister(upReq, 2);
+            plc.WriteRegister(dnReq, 0);
+            busy[0] = 0;
+            blocked[0] = 0;
+            fActive.SetValue(coord, -1); fStep.SetValue(coord, 0); fShot.SetValue(coord, null);   // 复位测试中下相机 skip 通道
+            InvokePrivateInstance(coord, "PollNewRequest");
+            Eq("取图收尾后：同相机请求恢复受理（上相机通道）", 2, (int)fActive.GetValue(coord));
+
+            // ══ ⑤ 源码锚点（防回退：这些动作是本次修复的核心）═══
+            string repoRoot = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, @"..\..\.."));
+            string coordPath = Path.Combine(repoRoot, @"IrisVision\Services\ProductionCoordinator.cs");
+            string coordSrc = File.Exists(coordPath) ? File.ReadAllText(coordPath, Encoding.UTF8) : "";
+            string ctrlPath = Path.Combine(repoRoot, @"IrisVision\Controls\CameraDisplayControl.cs");
+            string ctrlSrc = File.Exists(ctrlPath) ? File.ReadAllText(ctrlPath, Encoding.UTF8) : "";
+            Check("源码可读：ProductionCoordinator.cs / CameraDisplayControl.cs", coordSrc.Length > 0 && ctrlSrc.Length > 0);
+
+            int stepAt = coordSrc.IndexOf("private void StepCameraChannel()", StringComparison.Ordinal);
+            int doShotAt = coordSrc.IndexOf("private void DoCameraShot(", StringComparison.Ordinal);
+            string stepBody = stepAt >= 0 && doShotAt > stepAt ? coordSrc.Substring(stepAt, doShotAt - stepAt) : "";
+            int pollAt = coordSrc.IndexOf("private void PollNewRequest()", StringComparison.Ordinal);
+            int healthAt = coordSrc.IndexOf("private void NotePlcReadHealth(", StringComparison.Ordinal);
+            string pollBody = pollAt >= 0 && healthAt > pollAt ? coordSrc.Substring(pollAt, healthAt - pollAt) : "";
+            int doEndAt = coordSrc.IndexOf("private void LogPieceProgress(", doShotAt, StringComparison.Ordinal);
+            string shotBody = doShotAt >= 0 && doEndAt > doShotAt ? coordSrc.Substring(doShotAt, doEndAt - doShotAt) : "";
+            Check("源码锚点可切出（StepCameraChannel / PollNewRequest / DoCameraShot）",
+                stepBody.Length > 0 && pollBody.Length > 0 && shotBody.Length > 0);
+            Check("源码 StepCameraChannel：释放条件只看握手（_resultCleared || _reqAdvancedSeen），不再要求 _taskDone",
+                stepBody.Contains("if (_resultCleared || _reqAdvancedSeen)") && !stepBody.Contains("if (_taskDone &&"));
+            Check("源码 PollNewRequest：同相机取图挂起 + 跨相机继续看下一台 + 挂起撤回 Warn 留证",
+                pollBody.Contains("if (IsImageBusy(i))") && pollBody.Contains("pendingBlocked = true;")
+                && pollBody.Contains("在等待上一拍取图收尾期间被清零")
+                && pollBody.Contains("AnyImageBusy()"));
+            Check("源码 DoCameraShot：finally 清 _imageBusy（同相机照片管线串行把关）",
+                shotBody.Contains("Interlocked.Exchange(ref _imageBusy[camIdx], 0);"));
+            Check("源码 DoCameraShot：全局序号原子自增（跨相机并发 Task 不抢号）",
+                coordSrc.Contains("Interlocked.Increment(ref _seqNo)"));
+            Check("源码 LoadThumbnailSafe：跳过图像校验 + HighQualityBilinear + PArgb（出图提速）",
+                coordSrc.Contains("Image.FromStream(fs, false, false)")
+                && coordSrc.Contains("InterpolationMode.HighQualityBilinear")
+                && coordSrc.Contains("PixelFormat.Format32bppPArgb"));
+            Check("源码 CameraDisplayControl：PictureBox 开双缓冲（换图重绘不闪/不卡）",
+                ctrlSrc.Contains("DoubleBuffered") && ctrlSrc.Contains("SetValue(_pictureBox, true, null)"));
+
+            // ══ ⑥ 缩略图真实解码：尺寸等比 + 输出 PArgb 格式 ══
+            string tmpJpg = Path.Combine(Path.GetTempPath(), "cc_thumb_" + Guid.NewGuid().ToString("N") + ".jpg");
+            try
+            {
+                using (var big = new Bitmap(2000, 1500))
+                {
+                    using (var g = Graphics.FromImage(big)) g.Clear(Color.SteelBlue);
+                    big.Save(tmpJpg, ImageFormat.Jpeg);
+                }
+                using (var thumb = ProductionCoordinator.LoadThumbnailSafe(tmpJpg, 1280) as Bitmap)
+                {
+                    Check("缩略图：真实解码成功返回 Bitmap", thumb != null);
+                    if (thumb != null)
+                    {
+                        Eq("缩略图：宽缩到 maxDim=1280", 1280, thumb.Width);
+                        Eq("缩略图：高等比 960", 960, thumb.Height);
+                        Eq("缩略图：像素格式 PArgb（PictureBox 绘制更快）", PixelFormat.Format32bppPArgb, thumb.PixelFormat);
+                    }
+                }
+            }
+            finally { try { File.Delete(tmpJpg); } catch { } }
+        }
+        finally
+        {
+            Kaleidoscope.Utils.LogHelper.LogAction = null;   // 必须复位：后续用例还要落盘
+            try { coord.Dispose(); } catch { }
+            try { plc.Dispose(); } catch { }
+        }
+    }
+
+    /// <summary>
+    /// ㊶ V3.0.13 PLC 主站写入追踪（真实 NModbus 主站→从站写链路 + 源码锚点）：
+    ///   背景（2026-12-24 现场日志）：现有件轨迹/读失败日志能证明"上位机轮询正常、40003 一直是 0"，
+    ///   但只有 100ms 轮询采样快照，分不清 "PLC 从未写 40003=1" / "写了后毫秒级又清 0（窄脉冲，轮询
+    ///   必错过）" / "PLC 写到别的地址"。V3.0.13 给从站 HoldingRegisters.BeforeWrite 挂事件
+    ///   （主站每次 FC6/FC16 写同步回调，不受轮询间隔限制），只记值变化：
+    ///   `PLC 主站写入 D3（协议 40003）: 0 → 1（相机[下相机] 拍照请求）`。
+    ///   本组真起从站（临时空闲端口）+ 真实 Modbus 主站连入写入验证：
+    ///     ① FC6 0→1、1→0 各一条；同值重复写（1→1）不刷日志；
+    ///     ② 窄脉冲（写 1 紧接写 0）两条都抓到——现场盲区的核心；
+    ///     ③ 未登记地址 D99 也记并标"未登记地址"（抓写错地址）；FC16 多寄存器写逐寄存器记；
+    ///     ④ 上位机自己写（WriteScanResult/WriteRegister/WriteProductModel）不产生"PLC 主站写入"日志；
+    ///     ⑤ 源码锚点：EnsureConnected 订阅 BeforeWrite；WriteLocal/WriteLocalMulti 有 _localWriteDepth
+    ///        守卫；OnMasterHoldingWrite 方法体不含任何业务写入（纯观测）。
+    /// </summary>
+    private static void TestPlcMasterWriteTrace()
+    {
+        Group("㊶ V3.0.13 PLC 主站写入追踪（主站每次写保持寄存器都记值变化：地址/协议号/写前→写入/语义名）");
+
+        // ── 源码锚点（不依赖建站成败）──
+        string repoRoot = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, @"..\..\.."));
+        string plcPath = Path.Combine(repoRoot, @"IrisVision\Services\PlcService.cs");
+        string plcSrc = File.Exists(plcPath) ? File.ReadAllText(plcPath, Encoding.UTF8) : "";
+        Check("源码：EnsureConnected 订阅 HoldingRegisters.BeforeWrite += OnMasterHoldingWrite",
+            plcSrc.Contains("_dataStore.HoldingRegisters.BeforeWrite += OnMasterHoldingWrite;"));
+        Check("源码：WriteLocal/WriteLocalMulti 有 _localWriteDepth 守卫（>=2 处 ++ 与 --）",
+            (plcSrc.Split(new[] { "_localWriteDepth++" }, StringSplitOptions.None).Length - 1) >= 2
+            && (plcSrc.Split(new[] { "_localWriteDepth--" }, StringSplitOptions.None).Length - 1) >= 2);
+        int onIdx = plcSrc.IndexOf("private void OnMasterHoldingWrite(", StringComparison.Ordinal);
+        int descIdx = plcSrc.IndexOf("private string DescribeRegister(", StringComparison.Ordinal);
+        string onBody = (onIdx >= 0 && descIdx > onIdx) ? plcSrc.Substring(onIdx, descIdx - onIdx) : "";
+        Check("源码：OnMasterHoldingWrite 纯观测（不含任何业务写入/状态修改）",
+            onBody.Length > 0
+            && !onBody.Contains("WriteLocal(") && !onBody.Contains("WriteLocalMulti(")
+            && !onBody.Contains("WriteLocalSafe(") && !onBody.Contains("WriteRegister(")
+            && !onBody.Contains("WriteScanResult(") && !onBody.Contains("regs.WritePoints("));
+
+        var capLock = new object();
+        var captured = new List<string>();
+        Action<string, string> cap = (lv, msg) => { lock (capLock) captured.Add(lv + "|" + msg); };
+        Func<List<string>> snap = () => { lock (capLock) return captured.ToList(); };
+        Action clear = () => { lock (capLock) captured.Clear(); };
+        Func<Func<List<string>, bool>, int, bool> waitFor = (pred, timeoutMs) =>
+        {
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            while (sw.ElapsedMilliseconds < timeoutMs)
+            {
+                if (pred(snap())) return true;
+                Thread.Sleep(15);
+            }
+            return pred(snap());
+        };
+
+        PlcService svc = null;
+        System.Net.Sockets.TcpClient tcp = null;
+        NModbus.IModbusMaster master = null;
+        try
+        {
+            // 取一个空闲端口（不碰 502，避免与其它测试/实际进程冲突）
+            var probe = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+            probe.Start();
+            int port = ((System.Net.IPEndPoint)probe.LocalEndpoint).Port;
+            probe.Stop();
+
+            var cfg = new PlcConfig { IpAddress = "127.0.0.1", Port = port, UnitId = 1 };
+            svc = new PlcService(cfg);
+            svc.SetCameraResultAddresses(CameraConfig.DefaultCameras());   // 登记 相机[上相机/下相机] 请求/结果名
+
+            Kaleidoscope.Utils.LogHelper.LogAction = cap;
+            clear();
+
+            bool live = false;
+            try { live = svc.EnsureConnected(); } catch { live = false; }
+            Check("真建站（127.0.0.1:" + port + "）成功", live);
+            if (!live) return;
+
+            tcp = new System.Net.Sockets.TcpClient();
+            tcp.Connect(System.Net.IPAddress.Loopback, port);
+            var factory = new NModbus.ModbusFactory();
+            master = factory.CreateMaster(tcp);
+            const byte unit = 1;
+
+            // ① FC6 主站写 D3（默认下相机请求地址=3）0→1：日志带协议号+语义名
+            clear();
+            master.WriteSingleRegister(unit, 3, 1);
+            Check("FC6 主站写 D3 0→1：日志带 协议 40003 与 相机[下相机] 拍照请求",
+                waitFor(l => l.Any(s => s.StartsWith("INFO|")
+                    && s.Contains("PLC 主站写入 D3（协议 40003）: 0 → 1（相机[下相机] 拍照请求）")), 2000));
+
+            // 同值重复写 1→1：不刷日志（PLC 等结果期间周期重写同值很常见）
+            clear();
+            master.WriteSingleRegister(unit, 3, 1);
+            Thread.Sleep(120);
+            Check("同值重复写（1→1）不刷日志", !snap().Any(s => s.Contains("PLC 主站写入 D3")));
+
+            // 1→0 复位记录
+            clear();
+            master.WriteSingleRegister(unit, 3, 0);
+            Check("FC6 主站写 D3 1→0 记录",
+                waitFor(l => l.Any(s => s.Contains("PLC 主站写入 D3（协议 40003）: 1 → 0（相机[下相机] 拍照请求）")), 2000));
+
+            // ② 窄脉冲（写 1 紧接写 0，毫秒级）：两条值变化都要抓到（旧轮询 100ms 必漏）
+            clear();
+            master.WriteSingleRegister(unit, 3, 1);
+            master.WriteSingleRegister(unit, 3, 0);
+            bool pulseOk = waitFor(l => l.Any(s => s.Contains("PLC 主站写入 D3（协议 40003）: 0 → 1"))
+                && l.Any(s => s.Contains("PLC 主站写入 D3（协议 40003）: 1 → 0")), 2000);
+            Check("窄脉冲（0→1 紧接 1→0，远小于 100ms 轮询）两条值变化都抓到", pulseOk);
+
+            // ③ 未登记地址 D99 也记录并标"未登记地址"（PLC 写错地址一眼可见）
+            clear();
+            master.WriteSingleRegister(unit, 99, 5);
+            Check("未登记地址 D99 写入也记录（标注 未登记地址，抓 PLC 写错地址）",
+                waitFor(l => l.Any(s => s.Contains("PLC 主站写入 D99（协议 40099）: 0 → 5（未登记地址）")), 2000));
+
+            // ④ FC16 多寄存器写 D20~D21（避开 8~12 型号字符串区）：逐寄存器按值变化记录
+            clear();
+            master.WriteMultipleRegisters(unit, 20, new ushort[] { 7, 8 });
+            Check("FC16 多寄存器写 D20/D21 逐寄存器记录",
+                waitFor(l => l.Any(s => s.Contains("PLC 主站写入 D20（协议 40020）: 0 → 7"))
+                    && l.Any(s => s.Contains("PLC 主站写入 D21（协议 40021）: 0 → 8")), 2000));
+
+            // ⑤ 扫码请求 D1 语义名（PLC→上位机请求区主通道）
+            clear();
+            master.WriteSingleRegister(unit, 1, 1);
+            Check("D1 写入标注 扫码请求",
+                waitFor(l => l.Any(s => s.Contains("PLC 主站写入 D1（协议 40001）: 0 → 1（扫码请求）")), 2000));
+
+            // ⑥ 上位机自身写入绝不误记为主站写入（WriteScanResult/WriteRegister/WriteProductModel）
+            clear();
+            svc.WriteScanResult(1, "测试");
+            svc.WriteRegister(100, 1234);
+            svc.WriteProductModel("Z121-A");
+            Thread.Sleep(120);
+            Check("上位机自身写入（WriteScanResult/WriteRegister/WriteProductModel）不产生 主站写入 日志",
+                !snap().Any(s => s.Contains("PLC 主站写入")));
+
+            // 从站实际值正确（窄脉冲最终落 0；FC16 落 7/8）
+            ushort v3, v20, v21;
+            svc.ReadRegister(3, out v3);
+            svc.ReadRegister(20, out v20);
+            svc.ReadRegister(21, out v21);
+            Check("从站数据写入生效（D3=0 / D20=7 / D21=8）", v3 == 0 && v20 == 7 && v21 == 8);
+        }
+        finally
+        {
+            try { (master as IDisposable)?.Dispose(); } catch { }
+            try { tcp?.Close(); } catch { }
+            try { svc?.Dispose(); } catch { }
+            Kaleidoscope.Utils.LogHelper.LogAction = null;   // 必须复位：后续用例还要落盘
         }
     }
 

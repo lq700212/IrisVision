@@ -395,9 +395,23 @@ namespace IrisVision.Services
                         // 超长兜底），结论已定、可能已被 MES 取走，晚到的点位**绝不能再改写**——
                         // 典型来源：PLC 重发已完成的点位、暂停恢复后补发的旧请求、型号切换瞬间的脏请求。
                         // 若放行，轻则重复计数，重则把已经发出去的 OK 改成 NG（MES 数据前后矛盾）。
-                        log = $"S7 中转：收到点位 {key} 判定={ResultText(normalized)}，但本批已结算"
-                            + $"（SN=\"{_pieceSerial}\"，判定={ResultText(_result)}），已忽略——"
-                            + "要重测请重新扫码（同 SN 重做会作废上一批并重新累计）";
+                        // 【V3.0.12 现场实证（2026-12-24 日志 #7 件）】件缺"下相机点位1"超 5 分钟被超长兜底
+                        // 按已收 15 点判 OK 发 MES，39 秒后点位1 才回来且判定 NG→被本分支忽略 → MES 记录 OK、
+                        // 实物该点位 NG。结论绝不能改写（MES 可能已取走），但"已发 OK、晚到 NG"必须 WARN
+                        // 醒目留证，提醒现场勿提前结算缺点位件、并追查 PLC 晚发/漏发请求。
+                        if (normalized == 2 && _result == 1)
+                        {
+                            warn = $"S7 中转【数据不一致风险】：本批已按 {ResultText(_result)} 结算并可能已发 MES"
+                                + $"（SN=\"{_pieceSerial}\"），晚到点位 {key} 判定={ResultText(normalized)} 被忽略"
+                                + "——MES 侧结论已是 OK、实物该点位为 NG；请勿在应检点位未到齐时提前结算，"
+                                + "并排查 PLC 是否晚发/漏发该点位请求";
+                        }
+                        else
+                        {
+                            log = $"S7 中转：收到点位 {key} 判定={ResultText(normalized)}，但本批已结算"
+                                + $"（SN=\"{_pieceSerial}\"，判定={ResultText(_result)}），已忽略——"
+                                + "要重测请重新扫码（同 SN 重做会作废上一批并重新累计）";
+                        }
                     }
                     else if (!hasKey)
                     {

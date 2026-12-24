@@ -1,5 +1,243 @@
 # 版本改动记录
 
+## V3.0.15（2026-12-24）修复授权窗"无法加载 KxSecurityNative.dll"：宿主显式锁定 64 位进程（Prefer32Bit=false）
+
+> **现象（2026-12-24 截图）**：【设置】→【软件授权】激活状态显示"无法读取本机设备指纹"，
+> 设备ID/设备码为空，红字"无法加载授权组件 KxSecurityNative.dll（…\bin\Debug\KxSecurityNative.dll）"；
+> 日志：`[授权] 初始化：产品=未知产品`、`状态变更：激活状态: 未激活（无法加载授权组件 …）`。
+> **根因**：`IrisVision.csproj` 只写了 `<PlatformTarget>AnyCPU</PlatformTarget>`、未显式设
+> `<Prefer32Bit>`，MSBuild 对 AnyCPU Exe 默认生成 `32BITPREFERRED`（32 位进程）；而库 V2.10.10+
+> 的原生授权核 `KxSecurityNative.dll` 只有 x64 → `LoadLibraryEx` 在 32 位进程加载 x64 DLL 失败。
+> V3.0.14 的面测漏网：TestRunner 是 csc 直编（默认 64 位）且原生断言通过，冒烟只查了其他日志关键字。
+
+### 改动范围
+
+1. **`IrisVision/IrisVision.csproj`**：全局 PropertyGroup 显式 `<Prefer32Bit>false</Prefer32Bit>`
+   （AnyCPU 在 64 位 Windows 以 64 位运行，Debug/Release 同生效）。构建后 `IrisVision.exe` 的
+   CLI COR 标志 `0x00020003`（ILONLY|32BITREQUIRED|32BITPREFERRED）→ `0x00000001`（ILONLY）。
+   文件内已写明红线：原生授权核只提供 x64，禁止改回 true。
+2. **回归锁（防再犯）**：
+   - TestRunner ㉑ 组新增 3 条：宿主 exe 可读且为 IL 程序集、COR 标志无 `32BITPREFERRED`/`32BITREQUIRED`、
+     测试进程为 64 位（`Environment.Is64BitProcess`）；新增 `ReadCliCorFlags` 解析 PE CLI Header。
+   - `smoke.ps1` 新增"授权核真实加载"检查：启动前记当日日志行数，启动后只取本次启动新增日志——
+     不得含"无法加载授权组件"，且必须含 `[授权] 初始化：产品=IrisVision`（防 32 位 exe / 漏拷 DLL 再犯）。
+3. 版本 `3.0.14.0 → 3.0.15.0`；文档同步（AGENTS 64 位红线 / docs 第八部分 / README）。
+   **⚠️ V3.0.14 的 release zip 因该缺陷作废，请以 V3.0.15 包为准。**
+
+### 验证
+
+- 构建后 COR flags `0x00000001`；启动 Debug 版日志：`[授权] 初始化：产品=IrisVision` →
+  `开发构建自动授权生效（Debug）` → `状态变更：激活状态: 剩余使用天数 / 90`（授权窗设备ID/设备码正常）。
+- `run-all.ps1` 全量：1700 回归 + 795 UI + 两轮冒烟（2495 PASS / 0 FAIL）。
+- `build-obfuscated.ps1 -VersionTag 3.0.15` 出包（Release 构建 → 混淆 → IL 探针 `BAD_METHODS=0` →
+  冒烟 → zip 含 `KxSecurityNative.dll`）；复核混淆产物 `IrisVision.exe` COR flags 仍无 32 位优先；
+  `run-e2e-obf.ps1` 对混淆产物 40/40。
+
+## V3.0.14（2026-12-24）升级 kaleidoscope 子模块到 V2.11.2 并适配原生授权核（KxSecurityNative.dll）
+
+> **来源**：同步拉取 `ThirdParty/kaleidoscope` 子模块最新代码（V1.14.5 → V2.11.2，2026-12-24）。
+> 其中 **V2.10.10 授权核下沉原生 DLL** 是破坏性升级：`LicenseGate` 改为 `KxSecurityNative.dll`
+> 的 P/Invoke 薄封装（`KxNative.cs` 按 .def 序号 1..15 加载，只从进程 BaseDirectory 按绝对路径加载）；
+> `LicenseCodec` 只保留产品常量 + 前缀/显示名/设备码拼装转发 native，Base32/payload/验签与
+> `LicenseIssuerCore` 移出 `Kaleidoscope.Security.dll`（仅签发工具与测试源码链接 `LicenseCodec.Full.cs`）。
+> 其余版本（V2.10.11 产品表加 AgingTestSystem、V2.10.12 完整库 Release 自动混淆、V2.11.0~2.11.2
+> 库内加固工具链、V2.10.4~2.10.9 WPF 控件/窗口圆角）不影响本宿主 WinForms 业务代码。
+
+### 改动范围
+
+1. **`IrisVision/IrisVision.csproj` — 构建期自动产出并部署授权原生核**
+   - 新增 `BuildKxSecurityNative`（`BeforeTargets="BeforeBuild"`）：调用库
+     `Tools/build-native.ps1 -Configuration $(Configuration)` 产出对应配置的 x64
+     `KxSecurityNative.dll`（plain；首次需 VS“C++ 的桌面开发”工作负载；产物已 gitignore）。
+   - 新增 `CopyKxSecurityNative`（`AfterTargets="Build"`）：拷到 `$(TargetDir)`（`bin\Debug`/`bin\Release`）。
+   - **红线**：`KxNative` 只在 exe 同目录按绝对路径加载，缺失时所有授权判定按未激活从严锁定
+     （`LicenseGate.Refresh` 在 `EnsureNative()` 处早退，Debug 开发兜底也不会生效）。
+2. **`IrisVision/build-obfuscated.ps1` — 发布链随包携带原生核**
+   - 第 3 步从 `bin\Release` 拷贝 `KxSecurityNative.dll` 进 `bin\Obfuscated`（缺则抛错中止发布）。
+   - 第 5 步打包清单加入 `KxSecurityNative.dll`（zip 内与 `IrisVision.exe` 同级）。
+3. **测试适配（库移除托管全量 API + 新增原生契约）**
+   - `tests.ps1`：编译 TestRunner 前先用 Roslyn csc 把库 `LicenseCodec.Full.cs` +
+     `LicenseIssuerCore.cs` 现编成临时 `bin\Debug\cc_test_kxfull.dll`（`/r:KxFull=...` 别名引用，
+     跑完与 runner 一起删除）。
+   - `TestRunner.cs`：`extern alias KxFull;`（`FullCodec`/`FullIssuer` 别名）；㉑ 组把已移出主库的
+     `TryParseDeviceCode`/`DeviceChecksum`/`Base32*`/`EncodeActivationCode`/`TryDecodeActivationCode`/
+     `VerifyActivation`/`BuildPayload`/`TryParsePayload`/`DateToDays`/`DaysToDate`/`TypePermanent`/`TypeTrial`
+     改走 Full 实现，`LicenseGate` 与精简版 `LicenseCodec`（native 转发）仍走 `Kaleidoscope.Security.dll`。
+   - ㉑ 组新增 8 条断言：`AgingTestSystem` 产品表 3 条（0x4154 / AGING / 展示名）、原生设备码与托管
+     全量实现逐字一致、`KxSecurityNative.dll` 位于进程目录、原生授权核已加载且指纹可采集（8 位 hex）、
+     原生指纹→设备码链路（IRIS- 四段）、未激活时 `CheckFeature(1)` 拒绝。
+   - UiProbe ⑤ 组授权探针（`LicenseGate.StateIniPathOverride` 隔离 + ActivationForm）在原生核下
+     原样通过，无需改动。
+4. **文档同步**：`AGENTS.md`（子模块版本 V2.11.2 + 授权铁律补原生核部署/算法双份同源/测试编译口径
+   + 测试数 1697）、`docs/IrisVision.md`（授权部分与第八部分）、`README.md`（版本徽章 / tests 徽章 /
+   发布包内容）、程序集版本 `3.0.13.0 → 3.0.14.0`。
+
+### 为什么这么做 / 优化点
+
+- 升级库版本后**不做原生核适配就等于整机授权判定失效**（连 Debug 开发兜底也会因 native 加载失败早退）；
+  构建期自动编译 + 拷贝、发布链强制校验随包，避免换机/新环境漏 DLL。
+- 授权原生核行为对宿主透明：门禁语义不变（无启动闸/不拦生产/只置灰系统配置菜单），主程序入口
+  `LicenseRuntime` 无需修改；`LicenseRuntime`/主窗体/激活窗调用点零改动。
+- 库新增的 `LicenseGate.CheckFeature(int)` 多点特性校验本宿主暂未接入（继续使用 `IsProductionAllowed`）；
+  库内 `Tools/harden-release.ps1`（guard native + 反调试 + `integrity.dat` 签名链）为可选加固，需厂商私钥，
+  本版本未接入；完整库的 Release 自动混淆（V2.10.12）不适用于本宿主分层引用路径，发布链保持既有
+  `obfuscar.xml` 仅混淆 `IrisVision.exe`。
+
+### 验证
+
+- Debug 构建 0 error，`bin\Debug\KxSecurityNative.dll` 已就位；`run-all.ps1` 全量通过
+  （构建 + 1697 条用例 + 795 条 UI + 两轮冒烟，39.3s；㉑ 授权组 93 条全 PASS）。
+- `IrisVision/build-obfuscated.ps1` 全流程通过（Release 构建 → Obfuscar → 补依赖含
+  `KxSecurityNative.dll` → IL 探针 BAD_METHODS=0 → 冒烟 → zip），zip 内含 `KxSecurityNative.dll`；
+  `run-e2e-obf.ps1` 对混淆产物 40/40 通过。
+
+## V3.0.13（2026-12-24）PLC 主站写入追踪日志（补上"PLC 到底有没有写请求"的最后一层盲区）
+
+> **来源**：复盘 V3.0.12 现场日志（`Desktop\log\运行日志_20261224.log`）时发现——现有件轨迹/读失败
+> 日志能证明"上位机每 100ms 轮询时请求是 0、轮询正常（9.1 次/秒）、0 条读失败"，但**看不到 PLC
+> 主站到底有没有往从站写 40003=1**：轮询只是 100ms 采样快照，PLC 写 1 后毫秒级又写 0（窄脉冲）
+> 会被采样错过；PLC 写到别的地址也毫无痕迹。本次补上**主站写入原始事件**日志，下次现场可一眼区分
+> "PLC 从未写" / "写了又立刻清 0" / "写错地址"。
+
+### 改动范围
+
+1. **`Services/PlcService.cs` — 订阅保持寄存器 BeforeWrite，记录主站每次写入的值变化**
+   - `EnsureConnected` 建 `SlaveDataStore` 后订阅 `_dataStore.HoldingRegisters.BeforeWrite += OnMasterHoldingWrite`：
+     NModbus 3.0.83 从站处理主站 FC6 单写 / FC16 多写都走接口 `IPointSource<ushort>.WritePoints`，
+     同步回调 BeforeWrite（起始地址 + 写入值数组）——发生在收到主站请求的当下，**不受 100ms
+     轮询采样限制**，窄脉冲两条变化都能抓到。
+   - 新增 `OnMasterHoldingWrite`：读一次写前值（同线程重入 PointSource 锁安全），**只记值变化**
+     （同值重复写跳过，防 PLC 等结果期间周期重写同值刷屏），Info 格式：
+     `PLC 主站写入 D3（协议 40003）: 0 → 1（相机[下相机] 拍照请求）`；语义名未命中的地址标
+     `（未登记地址）`（PLC 写错地址一眼可见）。读旧值/写日志任何异常都被吞掉，不影响从站写入与应答。
+   - `SetCameraResultAddresses` 顺带登记每台相机的请求/结果地址语义名（`相机[名称] 拍照请求/结果`），
+     `DescribeRegister` 另按 `PlcConfig` 字段判扫码请求/扫码结果/型号序号/产品型号字符串。
+   - 上位机自身写入（`WriteLocal/WriteLocalMulti`）加 `[ThreadStatic] _localWriteDepth` 守卫（且本 fork
+     的公共 `PointSource.WritePoints` 不走事件），绝不把上位机写结果误记成主站写入。
+   - 纯观测：不改协议、不改握手时序、不写任何寄存器。
+   - 现场排查口径（例 Z121-A 下相机点位1 晚到/无图）：有 `D3: 0 → 1` → PLC 发过，往下查受理/相机/取图；
+     只看到 `0 → 1` 紧接 `1 → 0`（远小于轮询）→ PLC 窄脉冲被撤回；整个等待窗口无 D3 写入 → PLC 根本
+     没写 40003=1（查 PLC 梯形图条件）；看到别的地址被写 → PLC 地址映射写错。
+
+### 测试与回归
+
+- TestRunner 新增 ㊶ 组 `TestPlcMasterWriteTrace`（13 条，归 `plc` 模块）：真起临时空闲端口从站 +
+  真实 Modbus 主站连入——FC6 写 D3 0→1 / 1→0 日志带协议号与 `相机[下相机] 拍照请求`；同值重复写
+  （1→1）不刷日志；毫秒级窄脉冲（写 1 紧接写 0）两条都抓到；未登记地址 D99 记录并标 `未登记地址`；
+  FC16 多寄存器写 D20/D21 逐寄存器记录；D1 标注 `扫码请求`；上位机自身 WriteScanResult/WriteRegister/
+  WriteProductModel 不产生"主站写入"日志；从站落值正确（D3=0/D20=7/D21=8）；源码锚点（订阅/线程守卫/
+  方法体纯观测）。
+- 文档同步：`docs/IrisVision.md` §5.5/第八部分、`AGENTS.md` 件轨迹段、`README.md` 版本徽章；
+  程序集版本 `3.0.12.0 → 3.0.13.0`。
+
+## V3.0.12（2026-12-24）相机通道握手与照片管线解耦（治 14 号窗口漏触发 → MES 延迟）+ 主界面出图提速
+
+> **来源（客户现场反馈三连）**：
+> ① **MES 上报延迟**："第一箱做完了还没上传给 MES，开始做第二箱才上传上一箱条码"；
+> ② **Z121-A 又出现 14 号窗口（下相机点位 1）没触发/无图像**，怀疑 PLC 没发请求；
+> ③ **主界面加载/显示存图慢、发卡**。
+>
+> **根因链（①与②是同一件事）**：Z121-A 的 14 号窗口 = 相机ID 1（下相机）/点位1，
+> 在整件应检集合里。S7 `Aggregate` 只在"应检点位全部到齐"时结算；缺它就永远差 1 点 → 不结算
+> → 只能等下一件扫码 `BeginPiece` 按已检测结果结算上一批（本日志里 #6/#7 则是操作员手动【结算本件】
+> 或 5 分钟超长兜底提前结算）。
+>
+> **现场日志复盘（`Desktop\log\运行日志_20261224.log`，2026-12-24 14:28~17:57，Z121-A 共 8 件）**：
+> - **不是上位机阻塞/漏触发**：所有缺"下相机点位1"的等待窗口里上位机均处于空闲正常轮询
+>   （`空闲等待中 … 本段轮询 547 拍，约 9.1 次/秒；上位机轮询正常，PLC 未发扫码/拍照请求`，
+>   全程 **0 条** `读不到 PLC 数据区`）；只要 PLC 写出 40003=1，上位机立刻受理（如 #5 17:28:43.289
+>   受理 → 0.37s 完成 PW,005+T2 判定 → 归档/显示正常）。全天下相机点位1 的拍照/判定/归档/显示
+>   （含半截 jpeg 补发显示）均成功。
+> - **是 PLC 晚发下相机点位1（40003=1）**：每件点位顺序固定为 上相机1、下相机2、下相机3、上相机2..18，
+>   **下相机点位1 总是最后才来且延迟不定**：#2 晚 3分07s、#3 晚 2分30s、#4 晚 16分21s（后又间隔
+>   21分钟再一轮）、#5 晚 33s、#6 晚 4分05s、#7 晚 5分39s、#8 晚 30s。等待期间主机无任何动作。
+> - **MES 延迟实证**：#5 16/16 到齐 17:28:43.658 → 17:28:43.870 写 DB1/Read_ready →
+>   17:28:44.882 MES COMPLETE（到齐即传约 1.2s）；#8 17:52:14.364 齐 → 17:52:14.427 写 DB1 →
+>   17:52:15.665 MES COMPLETE。而 #6 等到 17:33:28 操作员手动结算（15/16）才发；#7 等到 17:50:06
+>   5 分钟超长兜底（15/16）才发；#4 16:53:50 超长兜底（15/16）才发。**若既不手动也不到 5 分钟，
+>   上一件就一直不上传，直到下一件扫码请求进来才结算上一件**——与客户描述完全一致。
+> - **日志新暴露的 PLC 侧节拍问题**：每件结算后 PLC 仍**在没有新 40001 扫码请求的情况下重复下发
+>   整套点位**（#4 17:05:14~17:06:08、#5 17:28:48~17:29:44、#6 17:36:04~17:36:57、#8 17:52:18~17:53:14
+>   等），这些点位被 S7 以"本批已结算"忽略但仍拍照归档、覆盖窗口图片；其中 #6 17:44:10 下相机点位1
+>   都是同一件的额外一轮，随后才开始新件扫码。
+> - **提前结算的数据风险（现场 #7 已发生）**：#7 17:50:06 超长兜底按已收 15 点判 **OK** 发 MES，
+>   39 秒后 17:50:46 下相机点位1 才回来且判定 **NG** → 因本批已结算被忽略 → **MES 记录 OK、实物 NG**。
+>   同类风险也存在于操作员手动结算（#6 若晚到点位为 NG 同样会发 OK）。本次把"已发 OK、晚到 NG"的
+>   忽略日志升级为 **WARN【数据不一致风险】** 醒目留证（不改结论，MES 可能已取走）。
+>
+> **结论**：本次 14 号窗口/ MES 延迟的根因在 **PLC 侧 40003=1（下相机点位1）请求时机/重复轮拍逻辑**
+> （请 PLC 工程师核对：为何点位1 不随其它点位下发、前置条件是什么、为何结算后无新扫码仍整套重拍）。
+> 下方 V3.0.12 的主机侧"通道握手即释放 + 跨相机并行"仍是正确且保留的鲁棒性改进（消除主机可能
+> 挡门的窗口，并新增挂起/撤回留证，便于下次一眼区分"PLC 没发"与"发了又撤回"）；主界面出图提速也保留。
+
+### 改动范围
+
+1. **`Services/ProductionCoordinator.cs` — 握手与照片管线解耦（核心）**
+   - 新增私有 `ShotState`（CamIdx/StationNo/WindowIndex/ChanResult/TaskDone/ResultWriteTicks）：
+     原协调器级 `_chanResult/_taskDone/_pendStation/_chanResultWriteUtc` 拆进"本拍自己的对象"。
+     拍照 Task 只改自己捕获的那一份，通道释放后下一拍用新对象，互不污染。
+   - `StepCameraChannel` 释放条件由 `_taskDone && (_resultCleared || _reqAdvancedSeen)` 改为
+     **`_resultCleared || _reqAdvancedSeen`**（拿到 PLC 复位回执/观察到位点推进即释放，不再等
+     取图/归档/显示收尾）；结果尽早清 0（V2.14.42）与通道释放统一按握手，节拍不再被 FTP 等图拖住。
+   - 新增按相机的 `_imageBusy[]`（Interlocked）照片管线忙标志：`BeginCameraChannel` 正常路径置 1、
+     `DoCameraShot` finally 最末清 0。`PollNewRequest`：
+     * **同相机**上一拍取图未收尾 → 该相机新请求挂起（记 `_blockedReqStation/_blockedReqSinceUtc`），
+       防同相机并发取图/删源混图（等价旧 `_taskDone` 闸门）；等待≥1s 受理时打 Info 留痕；
+     * **跨相机不阻塞**：当前相机忙时 `continue` 看下一台相机，下相机请求立即可受理；
+     * **挂起期间请求被 PLC 清零**（撤回/脉冲）→ 打 **Warn**「…在等待上一拍取图收尾期间被清零…
+       未触发…疑似 PLC 侧撤回/超时清请求」——现场一眼区分"PLC 没发"与"发了又撤回"；
+     * 扫码请求也等 `AnyImageBusy()` 收尾后受理（防上一件迟到图在 `RoundStarted` 清窗后出现，
+       与旧版行为一致）；有挂起请求时不计入空闲心跳。
+   - `_seqNo` 改 `Interlocked.Increment`（跨相机并发 Task 不抢号）；`LoadThumbnailSafe` 同步提速
+     （见第 3 点，缩短同相机照片管线占用时间）。
+   - `BeginCameraChannel` 的 skip(3) 分支同样构造 `ShotState(ChanResult=3, TaskDone=true)`，零 Task。
+2. **`Controls/CameraDisplayControl.cs` — 显示双缓冲**
+   - 构造期用反射把 `_pictureBox.DoubleBuffered` 置 `true`（WinForms 标准做法；`DoubleBuffered`
+     是 protected 属性），换图缩放重绘不闪、主界面更顺。不改任何对外行为/接口。
+3. **`Services/ProductionCoordinator.cs` — 缩略图管线提速（V2.13.2 首次换实现）**
+   - `LoadThumbnailSafe`：`Image.FromStream(fs, false, false)`（跳过 GDI+ 图像数据校验）+
+     `InterpolationMode.HighQualityBilinear` + `CompositingQuality.HighSpeed` +
+     `PixelOffsetMode.HighQuality` + 输出 `PixelFormat.Format32bppPArgb`。
+   - 本机实测（2592×1944 合成 JPEG → 最大边 1280）：旧 `FromStream + HighQualityBicubic +
+     CompositingQuality.HighQuality` 约 **146~154ms/张**；新实现约 **67~70ms/张（约 2.2 倍）**，
+     显示观感几乎无差；预乘位图让 PictureBox Zoom 绘制更快、显存更省。同时缩短照片管线占用，
+     让同相机下一请求更早受理。
+4. **`Services/S7RelayService.cs` — 已结算后晚到 NG 的 WARN 留证（不改判定）**
+   - `SetResultCore` 的 `_resultReady`（已结算）分支：原一律 Info「已忽略」；现当 `normalized==2`（NG）
+     且本批已结算判定为 `1`（OK）时改打 **WARN【数据不一致风险】**「本批已按 OK(1) 结算并可能已发
+     MES…晚到点位…判定=NG(2) 被忽略——MES 侧结论已是 OK、实物该点位为 NG；请勿在应检点位未到齐时
+     提前结算，并排查 PLC 是否晚发/漏发该点位请求」。结论仍绝不改写（V2.18.5 红线不变），仅让现场
+     在日志/排查中一眼看到此类质量风险。
+
+### 为什么这么改
+
+- 旧"通道释放等 `_taskDone`"的初衷是防**同相机**并发取图/删源混图，却把**跨相机**也一起串行化了；
+  上相机末点（window13/点位18）拍完要等 FTP 图 3~5s，这期间 PLC 若已发下相机首点（window14/点位1）
+  请求会读不到（主机侧潜在挡门窗口，本次现场日志中该次未触发：主机空闲等待、PLC 晚发）。改为握手
+  即释放 + 按相机 `_imageBusy` 串行：同相机防混图不变、跨相机不再互相阻塞，挂起/撤回留证日志
+  可在现场直接区分"PLC 没发"与"发了又撤回"。
+- MES 延迟不是 S7 发送慢（到齐后 200ms 周期内即写 DB1 置 READY，现场 #5/#8 实测到齐→MES COMPLETE
+  约 1.2~1.5s），而是该件长期缺下相机点位1 凑不齐；且超长兜底/手动结算在"缺点位时按已收结果判
+  定"存在把缺的 NG 点漏成 OK 的风险——需 PLC 侧修正点位1 请求时机，现场不要随意手动结算缺点位件。
+- 出图慢的主要开销在 GDI+ 的 HighQualityBicubic 超采样，显示用缩略图无需为此买单；
+  换 HighQualityBilinear + PArgb 实测快 2.2 倍，且不改变缩略图尺寸上限 1280（全屏看缺陷仍清晰）。
+
+### 测试与回归
+
+- TestRunner 新增 ㊵ 组 `TestCameraChannelDecouple`（25 条，归 `plc` / `camera` 模块）：
+  * 行为：`TaskDone=false` 收到复位回执即释放通道并清 40005=0（不再等 Task）/ 同相机取图忙请求
+    挂起（`_blockedReqStation` 记点位）→ 挂起期间请求被清零打 Warn 留证 / 上相机忙时下相机点位1
+    请求照常受理（跨相机并行）/ 忙标志清 0 后同相机请求恢复受理；
+  * 源码锚点：StepCameraChannel 释放条件只看握手、PollNewRequest 同相机挂起+跨相机并行+撤回 Warn、
+    DoCameraShot finally 清 `_imageBusy`、`_seqNo` 原子自增、LoadThumbnailSafe 三处提速参数、
+    CameraDisplayControl 双缓冲；
+  * 真实解码：临时 2000×1500 JPEG → 缩略图 1280×960 且 `Format32bppPArgb`。
+- 同步更新 ㊲ 组 1 条：`_idleSinceUtc = default(DateTime);` 计数 2→3（新增 PollNewRequest 挂起分支，
+  防挂起等待被空闲心跳误报）。
+- ㉓ 组 S7 新增 1 条：已结算 OK 后晚到 NG 被忽略时 WARN「数据不一致风险」留证（2026-12-24 现场 #7）。
+- 文档同步：`docs/IrisVision.md` §5.3/§5.4/第八部分、`AGENTS.md` 红线段、`README.md` 版本徽章；
+  程序集版本 `3.0.11.0 → 3.0.12.0`。
+
 ## V3.0.11（2026-12-21）扫码读码残余风险一次性清理（忽略名单/重连触发/重试间隔/弹窗时机/竞态/串号）
 
 > **来源**：对扫码读码链路（`ScannerTcpService` → `ProductionCoordinator` → `MainForm` 显示与补录）
@@ -70,7 +308,8 @@
   （首拍立即重试、1.5s 内不重发、伪造到期后第 2/3 次、耗尽写 2 后触发事件、等补录期不重开），
   并更新源码锚点（无自动 LON、迁移、门控重排、快照 SN、UI 不再回写等）；`UiProbe.TestSerialDialogs`
   增加 `acceptSerials=false` 不误关窗口 2 条。全量 `run-all.ps1`：TestRunner **1650** 条、UiProbe
-  **795** 条、两轮冒烟全部通过。
+  **795** 条、两轮冒烟全部通过；`run-e2e-obf.ps1` 的 mock 扫码枪同步改为"每次收到 LON 都推码"
+  （取消自动 LON 后首次 LON 即业务触发，旧 mock 跳过首次导致第二件前超时假失败），混淆包 e2e 40/40 通过。
 
 ## V3.0.10（2026-12-21）扫码审计/延迟回读 + 旧码门控（清码时机）+ 未受理码显示 + 报表查询按钮修复
 

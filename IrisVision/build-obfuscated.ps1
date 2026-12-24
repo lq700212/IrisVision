@@ -117,6 +117,13 @@ foreach ($name in $KxLayerDlls) {
 $UiDll = Join-Path $ReleaseDir "Kaleidoscope.UI.WinForms.dll"
 if (-not (Test-Path $UiDll)) { throw "缺少 UI 控件库：$UiDll（Release 构建未生成）" }
 Copy-Item $UiDll $OutDir -Force
+# V3.0.14：授权原生核（kaleidoscope V2.10.10+ 下沉，LicenseGate 是它的 P/Invoke 薄封装）。
+# KxNative 只在 exe 同目录（BaseDirectory）按绝对路径加载 KxSecurityNative.dll，
+# 漏拷会让发布版全部授权判定按"未激活"锁定。Release 构建已由 IrisVision.csproj 的
+# BuildKxSecurityNative/CopyKxSecurityNative 目标产 plain x64 版并放到 bin\Release。
+$KxNativeDll = Join-Path $ReleaseDir "KxSecurityNative.dll"
+if (-not (Test-Path $KxNativeDll)) { throw "缺少授权原生核：$KxNativeDll（Release 构建未产出；先构建 IrisVision Release）" }
+Copy-Item $KxNativeDll $OutDir -Force
 # SQLite 原生 interop：运行时按进程位数从 exe 目录的 x64/x86 子目录加载，缺了报表库打不开
 foreach ($arch in @("x64", "x86")) {
     $srcDir = Join-Path $KxLibsDir $arch
@@ -189,6 +196,7 @@ $PackFiles = @(
     (Join-Path $OutDir "Kaleidoscope.Security.dll"),
     (Join-Path $OutDir "Kaleidoscope.Hsl.dll"),
     (Join-Path $OutDir "Kaleidoscope.UI.WinForms.dll"),
+    (Join-Path $OutDir "KxSecurityNative.dll"),
     (Join-Path $OutDir "System.Data.SQLite.dll"),
     (Join-Path $OutDir "x64"),
     (Join-Path $OutDir "x86")
@@ -202,7 +210,7 @@ Write-Host "`n混淆发布完成！`n  - 混淆目录：$OutDir`n  - 上传包�
 Write-Host "  上传包内含：IrisVision.exe（已混淆）/ Newtonsoft.Json.dll / NModbus.dll /"
 Write-Host "             HslCommunication.dll / System.Data.SQLite.dll /"
 Write-Host "             Kaleidoscope.Core|Stores|Security|Hsl.dll（库按需分层）/"
-Write-Host "             Kaleidoscope.UI.WinForms.dll（圆角控件库）/"
+Write-Host "             Kaleidoscope.UI.WinForms.dll（圆角控件库）/ KxSecurityNative.dll（授权原生核）/"
 Write-Host "             x64|x86\SQLite.Interop.dll / IrisVision.exe.config[ / hsl.dat]"
 Write-Host "  [体积治理 V2.18.13] 发布包**不再含** GxIAPINET / Mv3dLpNet / MvCameraControl /"
 Write-Host "             NModbus.Serial —— 本工程用不到这些厂商 SDK 与 Modbus RTU（省约 3MB）。"

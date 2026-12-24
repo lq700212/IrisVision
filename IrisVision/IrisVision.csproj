@@ -13,6 +13,13 @@
     <AutoGenerateBindingRedirects>true</AutoGenerateBindingRedirects>
     <Deterministic>true</Deterministic>
     <LangVersion>7.3</LangVersion>
+    <!-- 必须 64 位进程（V3.0.15 血泪）：本工程 AnyCPU Exe 未显式设 Prefer32Bit 时，MSBuild
+         默认生成 32BITPREFERRED（32 位进程），而库 V2.10.10+ 的原生授权核 KxSecurityNative.dll
+         只有 x64（LoadLibraryEx 在 32 位进程加载 x64 DLL 必失败 → 激活窗报"无法加载授权组件
+         KxSecurityNative.dll"、授权判定恒为未激活）。显式 false 后 AnyCPU 在 64 位 Windows
+         上以 64 位运行；与 x64 SQLite interop 也一致。禁止改回 true（TestRunner ㉑ 组读 exe
+         COR 标志防回退）。 -->
+    <Prefer32Bit>false</Prefer32Bit>
     <!-- 软件主图标（V2.16.5 光阑视界 IrisVision）：exe 文件图标 / 资源管理器 /
          桌面快捷方式 / 任务栏（运行中 + 固定）的图标全部从这里来，单一来源。
          源图 Resources\app.png（1600px），app.ico 含 16~256 共 7 层多尺寸：
@@ -347,4 +354,17 @@
     </EmbeddedResource>
   </ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
+  <!-- 授权原生核（kaleidoscope V2.10.10+ 下沉；IrisVision V3.0.14 适配）：
+       LicenseGate 已改为 KxSecurityNative.dll（x64）的 P/Invoke 薄封装，KxNative 只在进程
+       BaseDirectory（exe 同目录）按绝对路径加载它；缺失时所有授权判定按"未激活"从严锁定
+       （包括 Debug 开发兜底都不会生效）。所以普通构建必须先让库脚本产出 plain 版，再拷到输出目录；
+       发布链（build-obfuscated.ps1）会把同一份 DLL 带进混淆目录并打进 release zip。
+       ⚠ 原生产物/obj 由库 .gitignore 排除，不入库；VS 需安装"C++ 的桌面开发"工作负载。 -->
+  <Target Name="BuildKxSecurityNative" BeforeTargets="BeforeBuild" Condition="'$(DesignTimeBuild)' != 'true'">
+    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)\..\ThirdParty\kaleidoscope\Tools\build-native.ps1&quot; -Configuration $(Configuration)" />
+  </Target>
+  <Target Name="CopyKxSecurityNative" AfterTargets="Build">
+    <Copy SourceFiles="$(MSBuildProjectDirectory)\..\ThirdParty\kaleidoscope\native\KxSecurityNative\bin\$(Configuration)\KxSecurityNative.dll"
+          DestinationFolder="$(TargetDir)" SkipUnchangedFiles="true" />
+  </Target>
 </Project>

@@ -81,8 +81,8 @@ $Modules = [ordered]@{
         Ui     = @('TestReportForm', 'TestScreenFit')
     }
     'plc' = @{
-        Desc   = 'PLC 协议：ASCII 打包 / 从站往返 / 协调器 / S7 中转 / 扫码审计与旧码门控'
-        Runner = @('TestAsciiPacking', 'TestPlcSlaveRoundTrip', 'TestCoordPure', 'TestCoordDeliver', 'TestS7Relay', 'TestPieceTraceLog', 'TestScanResultHold', 'TestScanAuditAndDisplay')
+        Desc   = 'PLC 协议：ASCII 打包 / 从站往返 / 协调器 / S7 中转 / 扫码审计与旧码门控 / 主站写入追踪'
+        Runner = @('TestAsciiPacking', 'TestPlcSlaveRoundTrip', 'TestCoordPure', 'TestCoordDeliver', 'TestS7Relay', 'TestPieceTraceLog', 'TestScanResultHold', 'TestScanAuditAndDisplay', 'TestCameraChannelDecouple', 'TestPlcMasterWriteTrace')
         Ui     = @()
     }
     'scan' = @{
@@ -91,8 +91,8 @@ $Modules = [ordered]@{
         Ui     = @('TestSerialDialogs')
     }
     'camera' = @{
-        Desc   = '相机指令与判定 / 存图归档与清理'
-        Runner = @('TestCameraParseResult', 'TestCameraCmdValidate', 'TestImageTemplate', 'TestImageFiles', 'TestImageCleanup')
+        Desc   = '相机指令与判定 / 存图归档与清理 / 相机通道握手解耦与出图提速'
+        Runner = @('TestCameraParseResult', 'TestCameraCmdValidate', 'TestImageTemplate', 'TestImageFiles', 'TestImageCleanup', 'TestCameraChannelDecouple')
         Ui     = @()
     }
     'auth' = @{

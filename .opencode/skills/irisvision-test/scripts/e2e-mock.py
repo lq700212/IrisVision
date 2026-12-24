@@ -287,10 +287,10 @@ class ModbusMaster:
 class ScannerServer(threading.Thread):
     """
     模拟基恩士 SR 系列（TCP 无协议模式）：
-      - 上位机连上后，ScannerTcpService.TryConnect 会自动发一次 LON（打开激光）
-      - 协调器每次 BeginScanChannel 会再 SendTrigger 发 LON
-      - 真实扫码枪每次触发都重新读码 —— 所以第 2 次起的**每次** LON 都推一条码
-        （首版只推一次，导致"第二件扫码"等 25s 超时，误判成产品缺陷）
+      - V3.0.11 起上位机连接/重连成功**不再自动发 LON**（避免重连立刻读回上一件旧码），
+        触发指令只在每件受理扫码请求、等码期连接恢复补发、读码失败重试时发送
+      - 真实扫码枪每次收到 LON 都重新读码并推一条码（所以每次 LON 都推码；
+        旧版 mock 把首次 LON 当"服务自动发的"跳过，V3.0.11 取消自动 LON 后首次即业务触发）
     """
 
     def __init__(self, port, sn):
@@ -367,8 +367,6 @@ class ScannerServer(threading.Thread):
             self.lon_count += 1
             n = self.lon_count
         log(f"扫码枪收到 LON（第 {n} 次）")
-        if n < 2:
-            return      # 首次 LON 是服务自动发的（打开激光），不推码
         time.sleep(0.25)  # 模拟真实读码耗时（上限 4s 超时的 1/16，不影响节拍）
         try:
             conn.sendall((self.sn + "\r\n").encode("ascii"))

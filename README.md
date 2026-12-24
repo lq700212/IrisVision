@@ -6,11 +6,11 @@
 它派两台基恩士相机切程序开拍，每张图一个 OK/NG 徽标落进大屏窗口矩阵，
 判定立刻写回 PLC 放行，图片按 SN 全量归档。**
 
-![version](https://img.shields.io/badge/version-V3.0.11-blue)
+![version](https://img.shields.io/badge/version-V3.0.15-blue)
 ![framework](https://img.shields.io/badge/-.NET%20Framework%204.7.2%20WinForms-5C2D91?logo=dotnet)
 ![language](https://img.shields.io/badge/language-C%23%207.3-239120?logo=csharp)
 ![platform](https://img.shields.io/badge/platform-Windows-0078D6?logo=windows)
-![tests](https://img.shields.io/badge/tests-1650%20regression%20%2B%20795%20UI-passing)
+![tests](https://img.shields.io/badge/tests-1700%20regression%20%2B%20795%20UI-passing)
 
 Windows 桌面程序，第三方 DLL 随仓库 `libs/` 与 `ThirdParty/kaleidoscope` 子模块拷贝——
 **离线可编译，不依赖 NuGet**（首次拉代码先执行 `git submodule update --init`）。
@@ -117,11 +117,12 @@ PLC 一发拍照请求，窗口逐格出图、右下角 OK/NG 徽标变色：
 ## 快速开始
 
 ```powershell
-# ① 构建（产物 IrisVision\bin\Debug\IrisVision.exe，启动即用）
+# ① 构建（产物 IrisVision\bin\Debug\IrisVision.exe + 授权原生核 KxSecurityNative.dll；启动即用）
+#    构建前自动调库脚本 Tools/build-native.ps1 编出 x64 KxSecurityNative.dll，首次需要 VS“C++ 的桌面开发”工作负载
 & "D:\Program Files\Microsoft Visual Studio\18\Enterprise\MSBuild\Current\Bin\MSBuild.exe" `
   IrisVision/IrisVision.csproj /p:Configuration=Debug /p:Platform=AnyCPU /t:Build /nologo /v:m /m
 
-# ② 自动化验证（构建 → 1467 条回归用例 → 788 条 UI 探针 → 两轮进程冒烟，一条命令全绿）
+# ② 自动化验证（构建 → 1700 条回归用例 → 795 条 UI 探针 → 两轮进程冒烟，一条命令全绿）
 powershell -ExecutionPolicy Bypass -File ".opencode\skills\irisvision-test\scripts\run-all.ps1"
 
 # ②' 小改动只跑相关组（按模块别名 / 按方法名 / 查清单；几秒到几十秒出结果）
@@ -140,6 +141,8 @@ powershell -ExecutionPolicy Bypass -File ".\IrisVision\tools\Create-DesktopShort
 - **授权**：设备码形如 `IRIS-XXXXXXXX-XXXXXXXX-XXXX`，报给厂商用
   `ThirdParty/kaleidoscope/Tools/LicenseIssuer`（签发工具，私钥不入库）生成激活码；
   程序内主界面【设置】→【软件授权】粘贴即可。未激活只置灰【系统配置】，**不拦生产**。
+  授权核自库 V2.10.10 起为原生 `KxSecurityNative.dll`（x64），**必须与 `IrisVision.exe` 同目录部署**
+  （构建/发布脚本已自动带上；缺失会按未激活锁定）。
 
 ## 30 秒看懂一轮生产
 
@@ -191,6 +194,33 @@ PLC 写 40001=1（扫码请求）
 > 且"人工补录"弹窗改到结果 2 真的写进 40004 之后才弹；
 > ④ 修掉几处窄时序/串号竞态：SN 交接加锁 + 收码/清残留顺序重排、UI 不再异步回写 `LatestSerialNumber`、
 > 拍照取图归档全程用开拍时的 SN 快照、人工补录做格式/忽略名单校验且检测进行中拒绝修改。
+>
+> **V3.0.12 相机通道握手解耦 + 出图提速**：旧版相机通道要等拍照 Task 完全收尾（FTP 取图+归档 3~5s）
+> 才释放，上相机末点（窗口13）等图期间连下相机首点（窗口14/下相机点位1）的 PLC 请求都读不到
+> （主机侧潜在挡门窗口）。现在通道拿到 PLC 复位回执立即释放（不再等取图收尾），同相机下一请求由
+> `_imageBusy` 挂起串行（防同相机并发取图混图），**跨相机并行**；挂起期间请求被 PLC 清零会打 Warn
+> 明确区分"PLC 没发"与"发了又撤回"；已结算后晚到 NG 被忽略会打 WARN【数据不一致风险】。
+> ⚠️ **2026-12-24 现场日志实证**：本次 #5~#8 的 14 号窗口无图/MES 延迟是 **PLC 晚发 40003=1**
+> （下相机点位1 总排在最后，晚 30 秒~16 分钟；等待期间主机空闲正常轮询、0 次读失败、点位一到即
+> 完成拍照归档），且 PLC 常在无新扫码请求时重跑整套点位；请 PLC 侧修正点位1 下发时机与重复轮拍。
+> 同版本：`LoadThumbnailSafe` 换 `HighQualityBilinear + PArgb`（出图约快 2.2 倍），
+> `CameraDisplayControl` 开双缓冲，主界面换图更流畅。
+>
+> **V3.0.13 PLC 主站写入追踪日志**：PLC 主站每次写保持寄存器（FC6/FC16）现场同步记一条值变化
+> `PLC 主站写入 D3（协议 40003）: 0 → 1（相机[下相机] 拍照请求）`（未登记地址标"未登记地址"；
+> 同值重复写不刷屏；上位机自身写入不误报），**不受 100ms 轮询采样限制**——下次现场可一眼区分
+> "PLC 根本没写 40003=1" / "写了又毫秒级清 0（窄脉冲被撤回）" / "写错地址"。纯观测不改协议，
+> 详见 `docs/IrisVision.md` §5.5.8。
+>
+> **V3.0.14 升级 kaleidoscope 子模块到 V2.11.2 + 适配原生授权核**：库 V2.10.10 起授权核下沉
+> 原生 `KxSecurityNative.dll`（x64，`LicenseGate` 变为 P/Invoke 薄封装，授权判定/验签/指纹/水位都在
+> 原生核内）；宿主构建自动编译并拷贝到输出目录，`build-obfuscated.ps1` 随包打包
+> （**必须与 `IrisVision.exe` 同目录**，缺失按未激活锁定）；测试适配托管/原生双实现，
+> 详见 `CHANGELOG.md`。
+>
+> **V3.0.15 修复授权窗"无法加载 KxSecurityNative.dll"**：V3.0.14 的 AnyCPU exe 默认
+> 32 位优先（`32BITPREFERRED`），加载 x64 原生核失败；现显式 `Prefer32Bit=false` 锁定 64 位进程，
+> 测试/冒烟补防回退断言。**V3.0.14 的 release 包已作废，请用 V3.0.15 包。**
 
 ## 现场设备对表
 
@@ -312,6 +342,8 @@ IP / 编号 / 目录只在 `CameraConfig.DefaultCameras()` 与 `appconfig.json` 
 - 设备码 `IRIS-XXXXXXXX-XXXXXXXX-XXXX`（产品前缀 + CPU 指纹 + 30 天档挑战 + 校验和），
   报给厂商用 `ThirdParty/kaleidoscope/Tools/LicenseIssuer` 签发激活码；主程序只内置公钥，
   私钥只存在厂商电脑（DPAPI 保护、不入库），**数学上无法伪造**。
+- 门禁判定在原生核 `KxSecurityNative.dll`（x64，与 exe 同目录）；托管层 `LicenseGate` 只是薄封装，
+  原生核里包含验签、指纹、状态机与防回拨水位，反编译托管程序集看不到授权逻辑。
 - 入口：【设置】→【软件授权】（人人可开，无需登录）。未激活每小时提醒一次、只置灰
   【系统配置】菜单项，**不拦生产**；激活后关窗即解灰，无需重启。
 
@@ -321,7 +353,7 @@ IP / 编号 / 目录只在 `CameraConfig.DefaultCameras()` 与 `appconfig.json` 
 & ".\IrisVision\build-obfuscated.ps1"
 ```
 
-- 流程：Release 构建 → Obfuscar 混淆 → 补第三方 dll + config → **IL 健康探针** → 启动保活冒烟
+- 流程：Release 构建 → Obfuscar 混淆 → 补第三方 dll + config + `KxSecurityNative.dll` → **IL 健康探针** → 启动保活冒烟
   → 自动打包 `IrisVision\bin\IrisVision_{版本号}_release.zip`（版本号取最近 git tag；
     混淆名对照表 `Mapping.txt` 只留在 `bin\Obfuscated\` 内部排查用，不进发布包）。
 - **IL 探针不可跳过**：`tools/Check-ObfuscatedIl.ps1` 对全部方法强制 JIT，任何坏方法立即中止发布。

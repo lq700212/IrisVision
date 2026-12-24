@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -30,8 +31,14 @@ namespace IrisVision.Services
     ///   └───────────────────────────────────────────────────────────────────────┘
     ///   结果值：0=默认/复位，1=OK，2=NG，3=点位禁用跳过（V1.12.28：禁用点位不拍照、
     ///   不显示、不计数，直接回 3 让 PLC 走下一工位）。
-///     所有通道互斥串行（一次只处理一个，_activeCh），符合 PLC 串行时序；
+    ///     所有通道互斥串行（一次只处理一个，_activeCh），符合 PLC 串行时序；
     ///     请求只有被"认领"的通道处理，其余通道的请求在活动通道完成前不抢占。
+    ///     【V3.0.12 相机通道释放只看握手、不再等拍照 Task 收尾】判定即写 → PLC 读走结果复位
+    ///     请求 → 通道立即释放；上一拍的取图/归档/显示仍在后台继续（Task 只改自己那一拍的
+    ///     ShotState），【跨相机】下一请求立即受理（消除"上相机末点等图期间挡住下相机点位1
+    ///     请求"的主机侧潜在窗口；2026-12-24 现场日志显示该次为主机空闲、PLC 晚发 40003=1）；
+    ///     【同相机】下一请求由 _imageBusy 挂起等上一拍照片管线收尾（防同相机并发取图/删源混图，
+    ///     与旧 _taskDone 闸门等价但不互相阻塞）。
     ///     【V2.14.41 复位确认"边沿记忆"】三拍握手中"PLC 复位请求=0"是即逝中间态（PLC 读到
     ///     结果后写 0、随即写下一拍新请求）。PLC 轮询周期缩短时"0"窗口可能小于上位机轮询周期，
     ///     用"当前读到==0"判定会永久错过 → 通道锁死、后续请求不受理（现场"PLC 轮询改快拿不到
@@ -55,8 +62,9 @@ namespace IrisVision.Services
     /// 【线程】请求轮询在后台线程（PositionTimer），相机触发/取图/归档在 Task 后台线程。
     ///   V2.13.7 起相机结果"判定即写"：Task 里判定（T2）一返回就立即 WriteCameraResult 落 PLC 结果
     ///   寄存器，不再等取图/归档；取图/归档/显示成为纯异步补充材料（图缺失只影响显示/存图，
-    ///   不回退结果）。_chanResult（volatile）仍由 Task 回传、轮询线程兜底再写一次（幂等），
-    ///   并新增 _taskDone 标记控制通道释放（见 StepCameraChannel）。界面刷新走事件
+    ///   不回退结果）。Task 把结果写到本拍自己的 ShotState（V3.0.12 拆出），轮询线程兜底再写
+    ///   一次（幂等）；通道释放只看握手回执（见 StepCameraChannel），同相机下一请求由 _imageBusy
+    ///   串行把关（见 PollNewRequest）。界面刷新走事件
     ///   （InspectionFinished 由订阅方 Invoke 回 UI 线程）。本类不接触任何控件，纯业务编排。
     /// </summary>
     public class ProductionCoordinator : IDisposable
@@ -121,11 +129,11 @@ namespace IrisVision.Services
         /// 双触发"，比 lock 排队（占着线程池线程陪着卡住的回调）更稳。仅在回调内读写。
         /// </summary>
         private int _polling;
-        private int _seqNo;               // 全局检测序号（非线程敏感，轮询线程自增）
+        private int _seqNo;               // 全局检测序号（V3.0.12 起跨相机并发 Task 共用，用 Interlocked 自增）
 
         // ── V2.7 三通道状态机 ──
-        // 所有状态字段只在"轮询线程"修改；相机拍照 Task 只写 _chanResult（volatile），
-        // 轮询线程读取后落 PLC 结果寄存器，因此 _chStep/_activeCh 无需加锁。
+        // 所有通道状态字段只在"轮询线程"修改；相机拍照 Task 只改【自己那一拍的 ShotState】
+        // （V3.0.12 从协调器级字段拆出，见下），轮询线程读它，因此 _chStep/_activeCh 无需加锁。
         private const int ChNone = -1;    // 无活动通道（空闲，等新请求）
         private const int ChScan = 0;     // 通道① 扫码（40001/40004）
         // ★ 相机通道（V2.13.4 起 _activeCh 直接存【相机ID CameraId】，上=2/下=1；见类头注释）。
@@ -133,20 +141,47 @@ namespace IrisVision.Services
         //   V2.13.4 彻底改为相机ID：PLC 地址由相机配置显式给出，列表顺序自由。
         private volatile int _activeCh = ChNone; // 当前活动通道（ChScan=扫码、>0=相机ID）
         private volatile int _chStep;     // 通道内步骤：见各通道推进逻辑
-        private volatile int _chanResult = -1;   // 相机拍照结果：-1=未出，1=OK，2=NG，3=跳过
-        // V2.13.7：相机拍照 Task 是否【完全】结束（判定+取图+归档+显示都做完）。
-        // 判定即写后结果提前落 PLC、通道可进"等复位"，但【通道释放】必须等 Task 收尾，
-        // 防止"上一拍还在归档、下一拍请求已进来"导致同相机并发取图/混图（见 StepCameraChannel）。
-        private volatile bool _taskDone;
-        private int _pendStation;         // 相机通道当前点位（轮询线程读写）
+
+        /// <summary>
+        /// 单拍相机握手的私有状态（V3.0.12）：把原来协调器级的 _chanResult/_taskDone/_pendStation/
+        /// _chanResultWriteUtc 收进这一拍自己的对象。拍照 Task 只改自己捕获的那一份、通道推进只读
+        /// _shot 指向的当前那一份——这样通道可以在 PLC 复位请求后【立即释放】去受理下一拍，
+        /// 而上一拍还在后台取图/归档的 Task 只收尾它自己的 ShotState，不会污染下一拍。
+        /// </summary>
+        private sealed class ShotState
+        {
+            public int CamIdx;
+            public int StationNo;
+            public int WindowIndex;
+            public volatile int ChanResult = -1;  // -1=未出，1=OK，2=NG，3=跳过（Task 写/轮询线程读）
+            public volatile bool TaskDone;        // 本拍拍照+取图+归档+显示全部收尾（仅日志/诊断用）
+            public long ResultWriteTicks;         // 最近一次写结果（判定即写/step1 兜底）的 UTC Ticks（Interlocked）
+        }
+
+        // 当前相机通道正在握手的那一拍（轮询线程读写；通道释放后置 null，旧 Task 仍持有自己的对象）。
+        private volatile ShotState _shot;
+        // V3.0.12：每台相机"照片管线（取图/归档/显示）是否仍在后台收尾"（0=空闲 1=忙，按相机列表下标）：
+        //   背景：判定即写后 PLC 会立刻读走结果、复位请求并发下一拍；旧实现通道释放要等 _taskDone
+        //   （FTP 取图 3~5s），把【下一台相机】的请求也一起挡在门外——上相机点位18 拍完等图期间
+        //   PLC 发来的下相机点位1 请求会长时间不被受理（主机侧潜在挡门窗口；2026-12-24 现场日志
+        //   显示该次主机空闲等待、PLC 晚发 40003=1，此处仍保留解耦以防主机侧再次挡门）。
+        //   现在通道按握手（复位回执）立即释放，跨相机并行；只有【同一台相机】的下一请求要等它上一拍
+        //   取图收尾（同相机并发取图/删源会混图），由 PollNewRequest 按本数组挂起等待。
+        //   用 int + Interlocked（volatile 不支持数组元素）。
+        private int[] _imageBusy = new int[0];
+        // 挂起请求记账（仅轮询线程读写）：某相机请求已到达但因该相机上一拍取图未收尾而暂时不能受理。
+        // 记录首次见到的点位与时刻：清退后受理时按等待时长留痕；若等待期间被 PLC 清零（撤回/脉冲请求），
+        // 打 Warn 留证据——现场"点位没触发"时据此区分"PLC 没发请求"与"发了又撤回"。
+        private int[] _blockedReqStation = new int[0];
+        private DateTime[] _blockedReqSinceUtc = new DateTime[0];
         // V2.14.41："PLC 已复位请求"的边沿确认标志（仅轮询线程读写）。
         // 背景：三拍握手中的"复位请求=0"是一个【即逝中间态】——PLC 读到结果≠0 后把请求写 0、
         // 随即立刻写下一拍的新请求（≠0）。PLC 扫描周期（轮询时间）越短，"请求=0"保持窗口越窄，
-        // 而上位机按 PollMs(100ms) 轮询、StepCameraChannel 释放又多卡在 _taskDone（FTP 取图 3~5s），
+        // 而上位机按 PollMs(100ms) 轮询、旧版通道释放又多卡在 _taskDone（FTP 取图 3~5s），
         // 旧逻辑"当前读到请求==0"这种瞬态判定必被错过（读到的已是 PLC 写入的下一个请求≠0）→
         // 通道永不复位、后续请求一律不受理 → PLC 拿不到 OK/NG（现场：PLC 轮询改小就丢结果、
         // 改回大值正常）。修复：一旦观察到请求==0 就【永久记下】此标志（PLC 写 0 本身就是"已读走
-        // 本拍结果"的回执），并配"点位推进兜底"（Task 结束且请求变成另一个点位=PLC 必已复位过）。
+        // 本拍结果"的回执），并配"点位推进兜底"（请求变成另一个点位=PLC 必已复位过）。
         // 扫码/相机两通道各一个（见 StepScanChannel/StepCameraChannel 步骤1/2）。
         private bool _scanReqResetSeen;    // 扫码通道（40001）复位确认
         private bool _reqResetSeen;        // 相机通道（40002/40003…）复位确认
@@ -155,12 +190,12 @@ namespace IrisVision.Services
         // 才 WriteCameraResult(0)，中间存在 3~5s 的"残留窗口"——PLC 快轮询时下一拍请求来得早，
         // 会读到上一拍残留值把它当本拍结果消费，本拍真实的 NG 写入后 PLC 已推进、再也读不到
         // （现场："OK 正常、NG 收不到"、log 有写但 PLC 读不到）。修复：观察到"PLC 已读走本拍结果"
-        // （_reqResetSeen，复位回执）就【立即】清 0，把残留窗口缩到 ~100ms；_taskDone 仍保留作
-        // 通道释放闸门（V2.13.7 防同相机并发取图，见 StepCameraChannel 步骤2）。
+        // （_reqResetSeen，复位回执）就【立即】清 0，把残留窗口缩到 ~100ms。
+        // V3.0.12：清 0 与通道释放都以握手为准（不再等 _taskDone）；同相机取图串行改由 _imageBusy 把关。
         private bool _resultCleared;       // 相机通道：本拍结果已提前清零
         // V2.14.44 保护版新增："点位推进推断已观察到"标志（仅轮询线程读写）。
         // 背景：V2.14.41 的复位确认有两条置真来源——① 真看到请求==0（PLC 写 0 本身就是"已读走本拍
-        // 结果"的硬回执）；② 请求推进到别的点位（still>0 且 != _pendStation，推断 PLC 已读走并进入
+        // 结果"的硬回执）；② 请求推进到别的点位（still>0 且 != 本拍点位，推断 PLC 已读走并进入
         // 下一拍）。V2.14.42 让"②推断"也触发【立即清 0】——本意是防结果寄存器残留窗口，但推断≠证据：
         // 若现场 PLC 的"推进请求"与"读走结果"不同拍（先推进、后读），上位机会抢在 PLC 读之前把本拍
         // 1/2 清成 0 → PLC 读不到值（DevTest 读 0）。本版把"清 0"与"推断"解耦：立即清 0 只认①真回执，
@@ -170,12 +205,6 @@ namespace IrisVision.Services
         // 的立即清 0 条件改回 _reqResetSeen || _reqAdvancedSeen（恢复 V2.14.42 原功能），并删掉本注释。
         private bool _reqAdvancedSeen;     // 相机通道：已观察到"请求推进到其它点位"（推断）
 
-        // ── V2.14.43 排查日志字段（不改业务，只给"PLC 读不到 40005"现场留证据）──
-        // 记录"本相机通道最近一次写结果（判定即写 / step1 兜底写）的时刻"，供 step2 清 0 时
-        // 打印"距写结果 Xms"，直观判断清 0 是不是发生在 PLC 读走之前（若清 0 距写结果仅数十 ms，
-        // 而 PLC 还没轮询到 → 就是"写后马上被清、PLC 没机会读"；正常握手应为"PLC 先读走再复位，
-        // 清 0 距写结果至少几百 ms 以上"）。仅轮询线程/Task 写、轮询线程读，毫秒级偏差可接受。
-        private DateTime _chanResultWriteUtc;
         // 相机通道 step2 上一次读到的请求值（仅值变化时打印一条，防 100ms 轮询把日志刷爆）。
         private volatile int _lastStepReqVal = -1;
         // 扫码通道最近一次写扫码结果（1/2）的时刻，复位日志里附"距写结果时长"用。
@@ -480,6 +509,10 @@ namespace IrisVision.Services
             _ftpArrive = new ManualResetEventSlim[n];
             _ftpArrivedPath = new string[n];   // V2.14.37②：形态与 _ftpArrive 对齐，记录"事件实际到达的文件"
             for (int i = 0; i < n; i++) _ftpArrive[i] = new ManualResetEventSlim(false);
+            // V3.0.12：照片管线忙标志 / 挂起请求记账（按相机列表下标对齐，至少 1 个防越界）
+            _imageBusy = new int[n];
+            _blockedReqStation = new int[n];
+            _blockedReqSinceUtc = new DateTime[n];
             if (!_ftpHooked && _imageStore != null)
             {
                 _imageStore.FtpFileArrived += OnFtpFileArrived;
@@ -770,18 +803,35 @@ namespace IrisVision.Services
             // 不改任何受理条件——原来怎么判请求、怎么受理，下面一行都没动。
             string readFail = null;
             // 通道① 扫码请求（40001）
+            // 【V3.0.12】若某相机上一拍照片管线还在后台取图/归档，新件扫码请求也等它收尾再受理
+            // （与旧版"通道未释放不认领新请求"一致）：防上一件的迟到图在 RoundStarted 清窗后才显示。
+            bool pendingBlocked = false;   // 有请求已到达、但对应相机上一拍取图未收尾（挂起等待）
             ok = _plc.ReadScanRequest(out bool scanReq);
             if (!ok) readFail = "扫码请求(40001)";
             if (ok && scanReq)
             {
-                NotePlcReadHealth(true, null);   // 读得到 = 若之前在失败态，这里补"已恢复"
-                BeginScanChannel();
-                return;
+                if (AnyImageBusy())
+                {
+                    pendingBlocked = true;
+                }
+                else
+                {
+                    NotePlcReadHealth(true, null);   // 读得到 = 若之前在失败态，这里补"已恢复"
+                    BeginScanChannel();
+                    return;
+                }
             }
             // 各相机通道（V2.12.6 每相机一路；V2.13.4 起地址全部显式配在相机表，未配置则恒无请求）。
-            // 只认领第一张被触发的相机（互斥串行）。列表顺序仅决定轮询先后，不再决定通道地址。
-            for (int i = 0; i < _cameraCfgs.Count; i++)
+            // 一次只认领第一张可受理的相机请求（通道互斥）；列表顺序仅决定轮询先后，不再决定通道地址。
+            // 【V3.0.12】"可受理"多一条：该相机上一拍的照片管线（取图/归档/显示）必须已收尾——
+            // 同相机并发取图/删源会混图；而【别的相机】上一拍还在取图【不挡】本相机（跨相机并行，
+            // 消除上相机末点等图期间把下相机首点请求挡在门外的主机侧潜在窗口——2026-12-24 现场日志
+            // 实证那次是主机空闲、PLC 晚发 40003=1）。
+            // 扫码请求在挂起等待时（pendingBlocked 已置位）不再看相机请求，避免优先级倒挂。
+            if (!pendingBlocked)
             {
+                for (int i = 0; i < _cameraCfgs.Count; i++)
+                {
                 if (_cameraCfgs[i] == null) continue;   // 空安全：配置被手改成 null 元素时跳过
                 ok = _plc.ReadCameraRequest(_cameraCfgs[i], out int stationNo);
                 if (!ok)
@@ -794,13 +844,50 @@ namespace IrisVision.Services
                 }
                 if (stationNo > 0)
                 {
+                    if (IsImageBusy(i))
+                    {
+                        // 同相机上一拍还在后台取图/归档：先挂起（继续看其它相机，跨相机不受限）。
+                        if (_blockedReqStation[i] != stationNo)
+                        {
+                            _blockedReqStation[i] = stationNo;
+                            _blockedReqSinceUtc[i] = DateTime.UtcNow;
+                        }
+                        pendingBlocked = true;
+                        continue;
+                    }
+                    if (_blockedReqStation[i] == stationNo)
+                    {
+                        // 之前挂起的同一点位等到了取图收尾：等待明显时留一条痕（节拍观察用）
+                        double waitedMs = (DateTime.UtcNow - _blockedReqSinceUtc[i]).TotalMilliseconds;
+                        if (waitedMs >= 1000)
+                            LogHelper.Info($"相机[{CameraLabel(i)}] 点位{stationNo} 请求等待上一拍取图收尾 {waitedMs:F0}ms 后受理"
+                                + "（同相机照片管线串行防混图；跨相机不受此限）");
+                        _blockedReqStation[i] = 0;
+                    }
                     NotePlcReadHealth(true, null);
                     BeginCameraChannel(CameraIdFor(_cameraCfgs[i], i), stationNo);
                     return;
                 }
+                // 【V3.0.12 留证】挂起等待期间请求被清零（未触发）——说明 PLC 侧撤回了请求/超时清掉，
+                // 或写了个脉冲式瞬时值；这是在日志里区分"PLC 没发请求"与"发了又撤回"的关键证据。
+                if (_blockedReqStation[i] > 0)
+                {
+                    LogHelper.Warn($"相机[{CameraLabel(i)}] 点位{_blockedReqStation[i]} 的请求（D{_cameraCfgs[i].PlcRequestAddress}）"
+                        + $"在等待上一拍取图收尾期间被清零（已等 {(DateTime.UtcNow - _blockedReqSinceUtc[i]).TotalMilliseconds:F0}ms，未触发）"
+                        + "——疑似 PLC 侧撤回/超时清请求（协议要求请求保持到读到结果）；该点位本次未拍照");
+                    _blockedReqStation[i] = 0;
+                }
+                }
             }
             // 全部读成功才代表"健康"；任一路读失败即进入/维持失败态（边沿日志，见方法注释）
             NotePlcReadHealth(readFail == null, readFail);
+
+            if (pendingBlocked)
+            {
+                // 有请求在挂起等待上一拍取图收尾：不是空闲，不打空闲心跳/不重置空闲起点
+                _idleSinceUtc = default(DateTime);
+                return;
+            }
 
             // 【V3.0.7 件轨迹·空闲心跳】走到这里 = 本次轮询没有任何 PLC 请求，上位机处于空闲等待。
             // 排查价值（现场"整件 OK 却不放行"）：整件汇总日志之后若只剩这些行，就能证明
@@ -1301,7 +1388,6 @@ namespace IrisVision.Services
             bool skip = !TryResolveActiveWindow(cameraId, stationNo, out int windowIndex);
 
             _activeCh = cameraId;   // 相机通道标识 = 相机ID（V2.13.4，见类头注释）
-            _pendStation = stationNo;
             _reqResetSeen = false;  // V2.14.41：新一轮开始时"PLC 已复位请求"尚未观察（边沿确认，见 StepCameraChannel 步骤2）
             _resultCleared = false; // V2.14.42：新一轮开始时"本拍结果已提前清零"尚未发生（见 StepCameraChannel 步骤2）
             _reqAdvancedSeen = false; // V2.14.44：新一轮开始时"点位推进推断"尚未观察到（见 StepCameraChannel 步骤2）
@@ -1322,9 +1408,15 @@ namespace IrisVision.Services
             if (skip)
             {
                 // 点位禁用/无相机：不拍照、不显示、不计数，直接写结果 3（跳过）告诉 PLC 走下一工位
-                _chanResult = 3;
+                _shot = new ShotState
+                {
+                    CamIdx = camIdx,
+                    StationNo = stationNo,
+                    WindowIndex = windowIndex,
+                    ChanResult = 3,
+                    TaskDone = true
+                };
                 _chStep = 1;
-                _taskDone = true;   // 无 Task 后台工作，通道随时可复位（等 PLC 复位请求即可）
                 LogHelper.Info($"点位{stationNo} 已禁用或无相机，上报跳过(3)（{camLabel}）");
                 // 【V3.0.7 件轨迹】跳过不进应检账本（否则会把分母顶满、提前打"整件完成"）。
                 // 现场若看到这条，说明 PLC 发了一个本型号不拍的请求，属"多发请求"而非"漏拍"。
@@ -1334,14 +1426,50 @@ namespace IrisVision.Services
                 return;
             }
 
-            _chanResult = -1;
+            var shot = new ShotState
+            {
+                CamIdx = camIdx,
+                StationNo = stationNo,
+                WindowIndex = windowIndex
+            };
+            _shot = shot;
             _chStep = 1;    // 步骤1：拍照进行中（判定即写，Task 里判定一出就落结果，不等图归档）
-            _taskDone = false;  // V2.13.7：Task 结束（判定+取图+归档+显示全做完）才允许通道释放
+            // V3.0.12：置该相机"照片管线忙"——本拍 Task 完全收尾（取图/归档/显示）后在 finally 清 0；
+            // 在这期间同相机的新请求由 PollNewRequest 挂起等待（防同相机并发取图混图），其它相机不受限。
+            if (camIdx >= 0 && camIdx < _imageBusy.Length)
+                Interlocked.Exchange(ref _imageBusy[camIdx], 1);
             SetState($"点位{stationNo} 触发 {camLabel} 拍照", $"Point {stationNo}: {camLabel} shooting");
             LogHelper.Info($"***************************流程状态：点位{stationNo} 触发 {camLabel} 拍照（窗口{windowIndex}）*******************************");
 
-            // 触发+取图+归档+显示 全部在后台线程，完成后只回传 _chanResult 给轮询线程
-            System.Threading.Tasks.Task.Run(() => DoCameraShot(camIdx, stationNo, windowIndex));
+            // 触发+取图+归档+显示 全部在后台线程；握手结果只回写本拍自己的 ShotState
+            System.Threading.Tasks.Task.Run(() => DoCameraShot(shot, camIdx, stationNo, windowIndex));
+        }
+
+        /// <summary>某台相机（按列表下标）的上一拍照片管线是否仍在后台收尾（V3.0.12）。</summary>
+        private bool IsImageBusy(int camIdx)
+        {
+            return _imageBusy != null && camIdx >= 0 && camIdx < _imageBusy.Length
+                && Volatile.Read(ref _imageBusy[camIdx]) != 0;
+        }
+
+        /// <summary>是否有任意相机的上一拍照片管线仍在后台收尾（V3.0.12，新件扫码请求的受理门）。</summary>
+        private bool AnyImageBusy()
+        {
+            if (_imageBusy == null) return false;
+            for (int i = 0; i < _imageBusy.Length; i++)
+            {
+                if (Volatile.Read(ref _imageBusy[i]) != 0) return true;
+            }
+            return false;
+        }
+
+        /// <summary>「距写结果 Xms」日志文案（V3.0.12：从 ShotState 的 Interlocked 写时刻算）。</summary>
+        private static string SinceWriteText(ShotState shot)
+        {
+            long ticks = shot != null ? Interlocked.Read(ref shot.ResultWriteTicks) : 0;
+            if (ticks <= 0) return "结果未写";
+            var wrote = new DateTime(ticks, DateTimeKind.Utc);
+            return $"{(int)Math.Max(0, (DateTime.UtcNow - wrote).TotalMilliseconds)}ms(距写结果)";
         }
 
         /// <summary>相机显示名（日志/状态用）：有名称显名称、无名称优先 CameraId 真编号、
@@ -1382,93 +1510,92 @@ namespace IrisVision.Services
 
         /// <summary>相机通道推进：拍照完成出结果 → 写 PLC 结果 → 等 PLC 复位请求 → 复位结果。
         /// 三拍对结果 1/2/3 一视同仁（PLC 读到 3 也必须复位请求，否则通道永不释放，见 §5.3）。
-        /// 【V2.13.4】_activeCh 存相机ID，先反查该相机在列表的位置（取配置/服务实例）。</summary>
+        /// 【V2.13.4】_activeCh 存相机ID，先反查该相机在列表的位置（取配置/服务实例）。
+        /// 【V3.0.12 通道释放只看握手，不再等拍照 Task 完全收尾】：
+        ///   判定即写后 PLC 读走结果 → 复位请求 → 发下一拍；旧实现通道释放还要求 `_taskDone`
+        ///   （FTP 取图+归档 3~5s，最坏 ImageWaitMs=10s），这期间连【另一台相机】的请求都读不到。
+        ///   现场上相机末点拍完等图时，PLC 发来的下相机点位1（14 号窗口）请求会被挡在门外（潜在窗口，
+        ///   若 PLC 等待超时/撤回就丢失；2026-12-24 现场日志实证该次为主机空闲、PLC 晚发 40003=1）。
+        ///   且该点位缺账会让整件凑不齐 → MES 要等下一件开始/手动/5分钟兜底才结算上一件。
+        ///   现在：拿到"PLC 已读走本拍结果"的回执（_resultCleared）或观察到点位推进（_reqAdvancedSeen）
+        ///   就释放通道，下一拍（含跨相机）立即可受理；同相机并发取图/删源的防线改由 _imageBusy
+        ///   （PollNewRequest 同相机挂起）承担——与旧行为在"同相机串行"上等价，但不再互相阻塞。
+        /// </summary>
         private void StepCameraChannel()
         {
             int camIdx = IndexOfCamera(_activeCh);   // 相机ID → 相机列表下标（_activeCh=相机ID）
             var cfg = (camIdx >= 0 && camIdx < _cameraCfgs.Count) ? _cameraCfgs[camIdx] : null;
-            if (cfg == null)
+            ShotState shot = _shot;
+            if (cfg == null || shot == null)
             {
-                // 相机ID对不上任何配置（配置被改/相机被删）：复位通道，避免卡死
+                // 相机ID对不上任何配置（配置被改/相机被删）或握手状态缺失：复位通道，避免卡死
+                int badCh = _activeCh;
                 _activeCh = ChNone;
                 _chStep = 0;
-                _chanResult = -1;
-                LogHelper.Warn($"相机ID={_activeCh} 找不到配置，相机通道已复位");
+                _shot = null;
+                _reqResetSeen = false;
+                _resultCleared = false;
+                _reqAdvancedSeen = false;
+                LogHelper.Warn($"相机ID={badCh} 找不到配置/握手状态，相机通道已复位");
                 return;
             }
+            int pendStation = shot.StationNo;
 
             if (_chStep == 1)
             {
                 // 步骤1：判定已出结果（1=OK / 2=NG / 3=跳过）→ 写本相机通道的结果寄存器。
                 // 【V2.13.7 判定即写】Task 里判定（T2）一返回就 WriteCameraResult 立即落 PLC，
                 // 不等取图/归档（图是异步补的）。这里由轮询线程兜底再写一次（幂等，值不变）：
-                //   ① 万一 Task 提前写失败，这里补上；② skip 分支（_chanResult=3）没有 Task，
+                //   ① 万一 Task 提前写失败，这里补上；② skip 分支（ChanResult=3）没有 Task，
                 //      只有这里能写。写完后进 step2 等 PLC 复位请求。
-                if (_chanResult >= 0)
+                int code = shot.ChanResult;
+                if (code >= 0)
                 {
-                    int code = _chanResult;
-                    _chanResult = -1;
+                    shot.ChanResult = -1;
                     _plc.WriteCameraResult(cfg, code);
-                    _chanResultWriteUtc = DateTime.UtcNow;   // V2.14.43：记写结果时刻（排查日志）
+                    Interlocked.Exchange(ref shot.ResultWriteTicks, DateTime.UtcNow.Ticks);   // V2.14.43：记写结果时刻（排查日志）
                     _chStep = 2;
-                    SetState($"点位{_pendStation} 已上报结果({code})，等待 PLC 复位请求", $"Point {_pendStation} result({code}) sent, waiting for PLC reset");
-                    LogHelper.Info($"相机[{CameraLabel(camIdx)}] 点位{_pendStation} step1 兜底补写结果({code})到 D{cfg.PlcResultAddress}");
+                    SetState($"点位{pendStation} 已上报结果({code})，等待 PLC 复位请求", $"Point {pendStation} result({code}) sent, waiting for PLC reset");
+                    LogHelper.Info($"相机[{CameraLabel(camIdx)}] 点位{pendStation} step1 兜底补写结果({code})到 D{cfg.PlcResultAddress}");
                 }
                 return;
             }
 
             // 步骤2：等 PLC 把请求寄存器复位为 0 → 复位结果寄存器，通道完成。
-            // 【V2.13.7 防并发闸门】除 PLC 复位请求外，还必须等拍照 Task 完全结束（_taskDone）——
-            // 判定即写后 PLC 可能很快读走结果并复位请求，但取图/归档/显示可能还在后台进行；
-            // 若此刻就释放通道，PLC 下一拍请求进来会再开一个 Task，同一相机两个 Task 并发取图/删源
-            // （"处理即删"会互相删掉对方刚归档的图），窗口错乱。等 Task 收尾再放行。
             // 【V2.14.41 复位确认改"边沿记忆 + 点位推进"，根治"PLC 轮询改快后拿不到结果"】
             //   根因：三拍握手的"复位请求=0"是【即逝中间态】——PLC 读到结果≠0 后写 0 复位请求、
             //   随即立刻写下一拍的新请求（新点位≠0）。PLC 扫描周期（轮询时间）越短，"0"保持窗口
-            //   越窄；而本通道释放又受 _taskDone 约束（现场 FTP 取图+归档 3~5s，远晚于 PLC 复位）。
-            //   于是旧判定"当前读到请求==0"在按 PollMs(100ms) 轮询时几乎必被错过（taskDone 完成那拍
-            //   读到的已是 PLC 写入的下一个请求≠0）→ 通道被拖住、结果清除被推迟。
+            //   越窄；旧判定"当前读到请求==0"在按 PollMs(100ms) 轮询时几乎必被错过（下一拍已写入）。
             //   修复：
             //    ① 边沿记忆 _reqResetSeen：一旦观察到请求==0 就永久记下——"PLC 把请求写 0"本身就是
             //       "已读走本拍结果"的回执，观察过一次即长期可信，不再要求"当前值恰好为 0"；
             //    ② 点位推进兜底：请求变成【另一个点位】（still > 0 且 != 本拍点位）→ PLC 必然已：
             //       读过本拍结果 → 复位请求=0 → 进入下一拍并写入新请求，期间复位【确实发生过】→
-            //       同样视为已复位（不再要求 _taskDone：点位推进本身就是"PLC 已放弃本拍、进入下一拍"
-            //       的硬证据）；still==0 或 still==本拍点位（同点位连拍）时继续等真实复位——PLC 可能
-            //       还没读走本拍结果，此时绝不清零，防"把 PLC 没读的结果清掉"（V2.12.5 丢结果红线）。
+            //       同样视为已复位；still==0 或 still==本拍点位（同点位连拍）时继续等真实复位——PLC
+            //       可能还没读走本拍结果，此时绝不清零，防"把 PLC 没读的结果清掉"（V2.12.5 丢结果红线）。
             // 【V2.14.42 结果尽早清零，根治"OK 正常、NG 收不到"（残留窗口）】
-            //   V2.13.7 判定即写把 1/2 落进结果寄存器后，旧实现要等 _taskDone（FTP 取图+归档 3~5s）
-            //   才清 0 —— 结果寄存器存在 3~5s 的"残留窗口"。PLC 快轮询时下一拍请求来得早（<1s），
-            //   在此窗口内读到上一拍残留值 → 把残留当本拍结果消费 → 本拍真实判定（尤其 NG，基恩士
-            //   判定耗时比 OK 长、写入更晚）写进来时 PLC 已推进复位、再也不会读 → NG 丢失。
-            //   修复：拿到"PLC 已读走本拍结果"的回执（_reqResetSeen）就【立即】写 0、_resultCleared=true，
-            //   残留窗口从 3~5s 缩到 -100ms（观察到复位的下个轮询周期）；结果只清一次，通道仍由
-            //   _taskDone 闸门控制释放（防并发取图，V2.13.7 红线不回退），释放时不再重复写 0。
+            //   旧实现要等 _taskDone（FTP 取图+归档 3~5s）才清 0 —— 结果寄存器存在 3~5s 残留窗口，
+            //   PLC 快轮询时下一拍请求来得早（<1s），读到上一拍残留值把它当本拍结果消费，本拍真实
+            //   判定（尤其 NG）写进来时 PLC 已推进、再也不会读。修复：拿到复位回执（_reqResetSeen）
+            //   就【立即】写 0、_resultCleared=true，残留窗口缩到 ~100ms；结果只清一次。
             // ── V2.14.43 排查日志：请求值变化探针 ──
             // step2 每 100ms 轮询一次读请求寄存器，仅当"值变化"时打一条（含"距写结果 Xms"），
-            // 用来看清三步"判定即写 → 请求复位(0) → 清结果"的实际时间跨度，判断清 0 是否早于
-            // PLC 读走——PLC 读不到 40005 时这就是第一手证据（正常应为：PLC 先读走→复位请求，
-            // 清 0 距写结果至少数百 ms；若清 0 距写结果仅几十 ms，说明清 0 抢在 PLC 轮询之前）。
+            // 用来看清三步"判定即写 → 请求复位(0) → 清结果"的实际时间跨度。
             bool resetOkV = _plc.ReadCameraRequest(cfg, out int still);
             if (resetOkV && still != _lastStepReqVal)
             {
                 _lastStepReqVal = still;
-                string sinceV = _chanResultWriteUtc == default(DateTime)
-                    ? "结果未写"
-                    : $"{(int)(DateTime.UtcNow - _chanResultWriteUtc).TotalMilliseconds}ms(距写结果)";
-                LogHelper.Info($"相机[{CameraLabel(camIdx)}] 点位{_pendStation} step2 请求值变化: {still}（{sinceV}）");
+                LogHelper.Info($"相机[{CameraLabel(camIdx)}] 点位{pendStation} step2 请求值变化: {still}（{SinceWriteText(shot)}）");
             }
             // 【V2.14.44 保护版·复位确认拆两档】
             //  ① _reqResetSeen（真回执）：PLC 把请求写成 0 = 已读走本拍结果的硬证据 → 允许立即清 0；
             //  ② _reqAdvancedSeen（推断）：请求推进到别的点位 = 大概率已读走 → 只用作通道释放兜底，
             //     不参与立即清 0（防"PLC 先推进、后读走"却被误判断、抢在 PLC 读之前把 1/2 清掉）。
-            // 改回 V2.14.42 原行为：把下方"立即清 0"与"释放"两处条件里的 _reqAdvancedSeen 语义并回
-            // _reqResetSeen 即可（恢复"推断也立即清 0"），此块两行独立 if 不变。
             if (!_reqResetSeen && resetOkV && still == 0)
             {
                 _reqResetSeen = true;   // ① 真复位回执：PLC 已把请求复位为 0（边沿记忆，永久可信）
             }
-            if (!_reqAdvancedSeen && resetOkV && still > 0 && still != _pendStation)
+            if (!_reqAdvancedSeen && resetOkV && still > 0 && still != pendStation)
             {
                 _reqAdvancedSeen = true; // ② 请求已推进到另一点位：推断 PLC 已读走本拍结果并进入下一拍
             }
@@ -1476,21 +1603,22 @@ namespace IrisVision.Services
             // "推断 _reqAdvancedSeen"不再触发清 0——宁可让值多留一阵，也绝不在 PLC 读走之前抢清。
             if (_reqResetSeen && !_resultCleared)
             {
-                string sinceC = _chanResultWriteUtc == default(DateTime)
-                    ? "结果未写"
-                    : $"{(int)(DateTime.UtcNow - _chanResultWriteUtc).TotalMilliseconds}ms(距写结果)";
-                LogHelper.Info($"相机[{CameraLabel(camIdx)}] 点位{_pendStation} PLC 已读走本拍结果，立即清结果 D{cfg.PlcResultAddress}=0（{sinceC}）");
+                LogHelper.Info($"相机[{CameraLabel(camIdx)}] 点位{pendStation} PLC 已读走本拍结果，立即清结果 D{cfg.PlcResultAddress}=0（{SinceWriteText(shot)}）");
                 _plc.WriteCameraResult(cfg, 0);   // V2.14.42：本拍结果已被 PLC 读走 → 立即清 0 杜绝残留误读
                 _resultCleared = true;
             }
-            // 通道释放：Task 完全结束 且（结果已清 0 或 已观察到点位推进推断）。
-            // V2.14.44 起释放不再绑定"已清 0"：走"推断"放行时结果寄存器残留由下一拍 BeginCameraChannel 清 0
-            // （见 BeginCameraChannel 受理时 WriteCameraResult 0），既防通道卡死、又不抢在 PLC 读走前清值。
-            if (_taskDone && (_resultCleared || _reqAdvancedSeen))
+            // 通道释放（V3.0.12）：握手完成（结果已清 0 或 观察到位点推进）即释放，不再等 _taskDone。
+            // 走"推断"放行时结果寄存器残留由下一拍 BeginCameraChannel 清 0；本拍照片管线仍在后台
+            // 收尾无妨——同相机下一请求会被 _imageBusy 挂起，直到本拍 Task finally 清 0 才受理。
+            if (_resultCleared || _reqAdvancedSeen)
             {
-                LogHelper.Info($"相机[{CameraLabel(camIdx)}] 点位{_pendStation} 通道释放（复位完成），等待 PLC 请求");
+                LogHelper.Info($"相机[{CameraLabel(camIdx)}] 点位{pendStation} 通道释放（复位完成），等待 PLC 请求"
+                    + (shot.TaskDone
+                        ? ""
+                        : "（本拍取图/归档仍在后台收尾：同相机下一请求待其完成才受理，其它相机可立即受理）"));
                 _activeCh = ChNone;
                 _chStep = 0;
+                _shot = null;
                 _reqResetSeen = false;      // 通道释放：下一轮 BeginCameraChannel 重新初始化各标志
                 _resultCleared = false;
                 _reqAdvancedSeen = false;   // V2.14.44：随通道一起复位
@@ -1501,9 +1629,10 @@ namespace IrisVision.Services
         /// <summary>
         /// 单相机单点位拍照全流程（后台 Task 内执行）：
         /// 切程序(如配置) → 触发+读判定 → 取图(轮询 FTP 扫目录 / TCP BR) → 归档 → 显示 → 回结果。
-        /// 任何失败都收敛为结果 2（NG），绝不抛异常（防止 _chanResult 永远不落）。
+        /// 任何失败都收敛为结果 2（NG），绝不抛异常（防止结果永远不落）。
+        /// V3.0.12：新增 shot 参数 = 本拍自己的握手状态（Task 只改它，通道释放后下一拍会用新对象）。
         /// </summary>
-        private void DoCameraShot(int camIdx, int stationNo, int windowIndex)
+        private void DoCameraShot(ShotState shot, int camIdx, int stationNo, int windowIndex)
         {
             var cfg = _cameraCfgs[camIdx];
             var cam = _cameras[camIdx];
@@ -1640,11 +1769,12 @@ namespace IrisVision.Services
                 //  ・code 提前按判定定死（原来在取图后才 code=isOk?1:2），后续取图/归档失败【不回退】
                 //    结果：图中途没到只影响窗口显示/存图，PLC 仍按相机判定收结果（图缺失有日志+警告）。
                 //  ・_plc.WriteCameraResult 内部有锁，与轮询线程 step1 的兜底写同名幂等、安全并发。
-                //  ・通道释放不依赖这次写（见 StepCameraChannel 的 _taskDone 闸门），不会并发混图。
+                //  ・通道释放不依赖这次写（见 StepCameraChannel 的 _resultCleared 闸门），不会并发混图
+                //    （V3.0.12 起同相机并发由 _imageBusy 串行把关，见 PollNewRequest）。
                 code = isOk ? 1 : 2;
-                _chanResult = code;
+                shot.ChanResult = code;
                 _plc.WriteCameraResult(cfg, code);
-                _chanResultWriteUtc = DateTime.UtcNow;   // V2.14.43：记写结果时刻（排查日志）
+                Interlocked.Exchange(ref shot.ResultWriteTicks, DateTime.UtcNow.Ticks);   // V2.14.43：记写结果时刻（排查日志）
                 // 【V2.18.0 S7-300 中转】把本件判定（OK=1 / NG=2，与汇川结果寄存器同一编码）
                 // 交给 S7 中转服务：它只在内存里记最新值，后台线程按周期写 S7-300 的 DB1 → MES 读。
                 // 与上面写汇川 PLC 是两条互不影响的通路（S7 慢/断网都不影响汇川握手节拍）。
@@ -1714,16 +1844,16 @@ namespace IrisVision.Services
                     // 【V2.14.49 半截文件防丢图（后台补发，不阻塞节拍）】jpeg 由 ImageStore 的
                     // FileSystemWatcher Created 事件唤来，而 Created 在"文件创建"瞬间触发、相机推图
                     // 是"先建文件再写入"——事件到达时文件可能仍半截，GDI+ 解码失败（preview=null）。
-                    // 此时【不在这里阻塞等待】——同步 Sleep 会拖慢 _taskDone → 通道释放 → 下一拍
+                    // 此时【不在这里阻塞等待】——同步 Sleep 会拖慢照片管线收尾（同相机下一请求要等它）
                     // 受理，影响节拍。改为：显示事件照抛（UI 计数/徽标不受影响，窗口先空图）→ 归档 →
                     // 归档成功后由后台 Task 读【完整归档副本】解码并补发（见 archived 之后的补发段）：
                     // 归档发生在"补等 iv4p 之后"，jpeg 此时已写完，副本完整可靠；补发在后台线程、
                     // 与协调器节拍完全解耦。正常情况（文件完整）preview 非 null，不走补发。
                     preview = ProductionCoordinator.LoadThumbnailSafe(jpeg);
-                    _seqNo++;
+                    int ftpSeq = Interlocked.Increment(ref _seqNo);   // V3.0.12：跨相机并发 Task 用原子自增
                     var ftpData = new WindowData
                     {
-                        SeqNo = _seqNo,
+                        SeqNo = ftpSeq,
                         IsOk = isOk,
                         ImagePath = jpeg,            // 回退显示用源 jpeg 路径（归档前源尚在）
                         PreviewImage = preview,
@@ -1758,8 +1888,8 @@ namespace IrisVision.Services
                     }
                     LogHelper.Info($"点位{stationNo} 检测完成：{(isOk ? "OK" : "NG")} → {archived}（窗口{windowIndex}）");
                     // 【V2.14.49 后台补发：预览图加载失败（jpeg 半截）时，归档成功后后台读完整归档副本
-                    // 解码并补发给 UI】不阻塞协调器 Task——_taskDone/通道释放/PLC 握手全部照常，节拍
-                    // 零影响；只在该窗口"首次预览解码失败"这一异常时刻触发（正常 preview 非 null 跳过）。
+                    // 解码并补发给 UI】不阻塞协调器 Task——照片管线/握手/节拍全部照常（V3.0.12 起通道
+                    // 释放不依赖 Task 收尾）；只在该窗口"首次预览解码失败"这一异常时刻触发（正常 preview 非 null 跳过）。
                     // 读的是归档副本（补等 iv4p 之后才归档，jpeg 已写完、完整），比回退读"会被删除的
                     // FTP 源文件"可靠得多。
                     if (preview == null && archived != null && !_disposed)
@@ -1799,17 +1929,17 @@ namespace IrisVision.Services
                 {
                     preview?.Dispose(); // TCP 归档失败：提前加载的预览图没被显示事件带走，立即释放防句柄泄漏
                     // 无图 → 结果已在"判定即写"阶段落 PLC（1/2），这里直接返回不改变结果：
-                    // code 保持判定值（isOk?1:2），finally 落 _chanResult 与已写值一致（幂等）。
+                    // code 保持判定值（isOk?1:2），finally 落 ShotState 与已写值一致（幂等）。
                     return;
                 }
 
                 // ④ 显示 + 计数（抛给 UI 线程刷新对应窗口）——TCP 分支（内存写图，取样/归档/显示
                 // 一气呵成极快）在归档完成后统一走到这里；FTP 分支已在上面"显示先行、归档后做"
                 // 提前显示并 return，不走本段。
-                _seqNo++;
+                int tcpSeq = Interlocked.Increment(ref _seqNo);   // V3.0.12：跨相机并发 Task 用原子自增
                 var data = new WindowData
                 {
-                    SeqNo = _seqNo,
+                    SeqNo = tcpSeq,
                     IsOk = isOk,
                     ImagePath = archived,
                     PreviewImage = preview,
@@ -1864,13 +1994,13 @@ namespace IrisVision.Services
                         catch (Exception ex) { LogHelper.Warn("S7 中转记录失败点位失败（不影响汇川流程）：" + ex.Message); }
                     }
                 }
-                _chanResult = code; // 兜底：与判定即写阶段已写出的 PLC 结果一致（幂等）；失败路径靠这里落 NG
-                _taskDone = true;   // V2.13.7：拍照 Task 完全结束（判定+取图+归档+显示），放行通道复位
+                shot.ChanResult = code; // 兜底：与判定即写阶段已写出的 PLC 结果一致（幂等）；失败路径靠这里落 NG
+                shot.TaskDone = true;   // V3.0.12：本拍拍照+取图+归档+显示全部收尾（诊断/日志用）
 
                 // 【V2.18.2 本地报表：点位明细】任何路径（成功/失败/换代放弃/异常）都记一条，
                 // 保证"报表明细条数 = 实际收到的拍照请求数"，排查时能看出"这个点位根本没拍成"。
                 // 判定直接用 code（1=OK、其他按 NG），与写 PLC 的结果寄存器完全一致，不会两处口径打架。
-                // 只入队（微秒级），写库在报表线程；异常吞掉绝不影响 _taskDone/通道释放。
+                // 只入队（微秒级），写库在报表线程；异常吞掉绝不影响通道握手/释放。
                 try
                 {
                     _report?.AddStation(camIdx, camName, stationNo, programNo,
@@ -1884,7 +2014,7 @@ namespace IrisVision.Services
                 // 【V3.0.7 件轨迹】本拍结果记进本件账本并打进度（纯日志，不参与任何判定）。
                 // 为什么放在 finally 最末：成功/失败/换代放弃/异常四种路径都会到这里，
                 // 保证"进度分母 = 应检点位数"能真的被凑满（失败点位也按 NG 记，不藏点）。
-                // 必须在 _taskDone 之后：本段只读 code/camName，不改任何握手状态。
+                // 必须在 shot.TaskDone 之后：本段只读 code/camName，不改任何握手状态。
                 // 【件号守卫】本拍启动时的件号与"现在的件号"不一致 = 上一件的遗留拍（判定即写后
                 //   PLC 就能读走结果发下一件，取图/归档可能拖到下一件开始之后）；这种只打说明、
                 //   不记入当前件账本，否则会把旧拍算成新件进度、甚至提前打出"整件完成"。
@@ -1904,6 +2034,15 @@ namespace IrisVision.Services
                 {
                     LogHelper.Warn("件轨迹记账失败（不影响生产流程）：" + ex.Message);
                 }
+
+                // V3.0.12：本相机照片管线（取图/归档/显示）收尾完成 → 清忙标志；
+                // 同相机下一请求由 PollNewRequest 挂起等待本标志，清 0 后下一拍轮询即可受理。
+                try
+                {
+                    if (camIdx >= 0 && camIdx < _imageBusy.Length)
+                        Interlocked.Exchange(ref _imageBusy[camIdx], 0);
+                }
+                catch { }
             }
         }
 
@@ -2392,6 +2531,13 @@ namespace IrisVision.Services
         /// 与 LoadImageSafe 一样用 FileShare.ReadWrite 打开，文件被占用也能读。
         /// 【上限可调】maxDim 默认 1280：足够普通窗口锐利显示 + 全屏可看清；若现场
         ///   全屏需更大细节可调大（代价是解码/绘制更慢，与本节思想相反，慎用）。
+        /// 【V3.0.12 速度优化（现场"主界面出图慢/卡"）】实测 2592×1944 JPEG→1280 缩略图：
+        ///   旧实现 `Image.FromStream(fs)` + `HighQualityBicubic` + `CompositingQuality.HighQuality`
+        ///   约 150ms/张（GDI+ 的 HighQualityBicubic 会做超采样，是主要开销）；现改为
+        ///   ① `Image.FromStream(fs, false, false)` 跳过图像数据校验（安全场景为自家相机图）；
+        ///   ② `HighQualityBilinear` + `HighSpeed`（缩小一倍以上时观感与双三次几乎无差，实测 ~68ms，
+        ///      快 2.2 倍）；③ 目标位图用 `Format32bppPArgb`（PictureBox 绘制预乘位图更快）。
+        ///   一并把显示链路的感知延迟降下来，同时缩短照片管线占用时间（同相机下一请求更早受理）。
         /// 失败返回 null（不抛异常），由调用方静默降级（窗口保持空态/上一张图）。
         /// </summary>
         /// <param name="path">图片完整路径（jpeg/jpg/png 等 GDI+ 可解码格式）</param>
@@ -2402,7 +2548,7 @@ namespace IrisVision.Services
             try
             {
                 using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
-                using (var src = Image.FromStream(fs))
+                using (var src = Image.FromStream(fs, false, false))
                 {
                     // 等比计算目标尺寸：任意一边超过 maxDim 才缩小，否则按原尺寸拷贝一份；
                     // 拷贝的目的是让返回位图的存活不再依赖已 Dispose 的源流（src 生命周期只在方法内）。
@@ -2413,12 +2559,15 @@ namespace IrisVision.Services
                         w = Math.Max(1, (int)(w * ratio));
                         h = Math.Max(1, (int)(h * ratio));
                     }
-                    var bmp = new Bitmap(w, h);
+                    // V3.0.12：预乘 Alpha 格式（不透明 JPEG 同样适用），PictureBox Zoom 缩放绘制更快
+                    var bmp = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
                     using (var g = Graphics.FromImage(bmp))
                     {
-                        // 高质量双三次重采样：缩小后保细节（现场要看缺陷，宁可多花一点绘制时间）。
-                        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                        g.CompositingQuality = CompositingQuality.HighQuality;
+                        // V3.0.12：实测 HighQualityBicubic 约 150ms/张，HighQualityBilinear 约 68ms/张；
+                        // 缩到 1280 的显示图肉眼几乎无差，优先保证出图速度（现场看缺陷也够清晰）。
+                        g.InterpolationMode = InterpolationMode.HighQualityBilinear;
+                        g.CompositingQuality = CompositingQuality.HighSpeed;
+                        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
                         g.DrawImage(src, 0, 0, w, h);
                     }
                     return bmp;
