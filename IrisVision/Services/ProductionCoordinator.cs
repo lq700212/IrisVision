@@ -260,18 +260,45 @@ namespace IrisVision.Services
         private bool _scanHooked;               // 是否已订阅扫码枪事件（防重复订阅）
         private DateTime _scanArriveUtc;        // 扫码请求受理时刻（判断 SN 等待超时）
         private long _scanAcceptedUtcTicks;     // V3.0.10：最近一次受理 40001=1 的 UTC Ticks（Interlocked 读写，供 UI 展示"空闲期收码距上次受理多久"）
-        // 本件扫码结果已写入 PLC 40004 的值（0=未写，1=OK，2=NG）。两种用途：
+        // 本件扫码结果已写入 PLC 40004 的值（0=未写/已清零，1=OK，2=NG）。两种用途：
         //   ① 「人工补录覆盖」判断（V2.14.33）：扫码失败/超时写了 2 后，PLC 死等补录
         //      （不复位请求、不判 NG），操作员补录完成（_serialReceived 置位）时把 2 覆盖为 1，
         //      PLC 读到 1 才继续 OK 流程；
-        //   ② 记录"40004 上当前挂着哪个值"（V3.0.9 起结果保留到下一件）。
-        // 【V3.0.9 语义变化，改前必读】本字段为 1/2 时表示 40004 上确实还挂着该值——**通道释放时
-        //   不清 0、也不清寄存器**；只有 BeginScanChannel 受理下一件时才连同 40004 一起归 0。
-        //   历史教训：旧逻辑在 StepScanChannel 看到 40001=0 的同一刻就 WriteScanResult(0)，
-        //   而现场 PLC 是"先复位请求、后读结果"，上位机 100ms 内就把 1/2 抢成 0，PLC 永远读到 0
-        //   （现场症状：PLC 报"卡在扫码没拿到结果"，而上位机日志显示结果已写 1）。
+        //   ② 记录"40004 上当前挂着哪个值"（V3.0.9 起通道释放时保留结果；V3.0.16 起整件检测
+        //      完成时清零——下一轮扫码请求到来前 40004 必为 0）。
+        // 【V3.0.16 语义（改前必读）】40004 的归零点只有三处，**绝不在扫码通道释放时清 0**：
+        //   ① 整件检测完成（一轮做完：所有应检点位全部有结果）→ 拍照 Task 通过 LogPieceProgress
+        //      的返回值登记，轮询线程下一拍在 FlushScanResultClearAfterPiece 里把 40004 清 0、
+        //      本字段归 0。现场要求：不在一轮做完后清零的话，上一件留下的 1 会一直挂在 40004 上，
+        //      下一轮 PLC 写 40001=1 的瞬间（上位机 100ms 轮询还没轮到清 0）就读到旧 1，误判
+        //      "扫码已完成"并提前复位 40001 → 扫码触发与下相机点位触发时序错位（现场漏触发）。
+        //   ② 操作员手动【结算本件】成功（整件未凑满就结束一轮：现场测试只拍几个点位 / PLC 漏发
+        //      某点位 / 提前收工）→ UI 调 RequestScanResultClearAfterManualSettle 登记，走同一条
+        //      FlushScanResultClearAfterPiece 清 0（审计原因与日志写"手动结算清零"）。
+        //   ③ 新件受理 BeginScanChannel（收到 40001=1）→ 无条件清 0（兜底：上一件未完成整件/未手动
+        //      结算就换了新件 / 协调器重建（切型号/热更）后从站里还挂着上一代写的 1/2）。
+        //   为什么释放时不清（V3.0.9 历史教训）：现场 PLC 是"先复位 40001、后读 40004"，旧逻辑在
+        //   StepScanChannel 看到 40001=0 的同一刻就 WriteScanResult(0)，上位机 100ms 内就把 1/2
+        //   抢成 0，PLC 永远读到 0（症状："卡在扫码没拿到结果"）；整件检测完成/手动结算时所有已拍
+        //   点位早已消费了本件扫码结果，此时清 0 无任何风险。
         //   仅轮询线程读写，无需加锁。
         private volatile int _scanResultWritten;
+        // ── V3.0.16 整件检测完成 → 清 0 扫码结果 40004（跨线程交接）──
+        // 拍照 Task 线程在 finally 里调 LogPieceProgress；整件刚凑满（返回 true）时登记
+        // 「本件已完成、请把 40004 清 0」，由轮询线程下一拍 FlushScanResultClearAfterPiece 统一写入
+        // ——40004 的所有写入都收口在轮询线程（与 BeginScanChannel/StepScanChannel 同线程），
+        // 不引入 Task 线程与轮询线程抢写 40004 的竞态。
+        // 为什么还要记件号：登记后到轮询线程处理前，PLC 可能已经发来下一件 40001=1（BeginScanChannel
+        // 会 _pieceSeq++ 并清 0/可能已写入新结果）；件号对不上就只丢弃标志，绝不覆盖新件的扫码结果。
+        private volatile bool _scanResultClearPending;
+        private int _scanResultClearPieceSeq;
+        // V3.0.16：清 0 归因——"整件检测完成"（自动，所有应检点位有结果）或"手动结算"（操作员点【结算本件】，
+        // 由 UI 调用 RequestScanResultClearAfterManualSettle 登记）。决定审计原因与件轨迹日志文案。
+        // 写方（拍照 Task / UI 线程）先设件号与归因、再置 volatile _scanResultClearPending=true；
+        // 轮询线程读到 true 后取归因快照再执行清 0。
+        private volatile string _scanResultClearCause;
+        private const string ScanClearCausePieceDone = "整件检测完成";
+        private const string ScanClearCauseManualSettle = "手动结算";
 
         // ── 件轨迹日志（V3.0.7，纯日志，不参与任何业务判定/握手）──
         // 【为什么加这一族】现场"油箱 21 个点位全 OK、软件显示 OK，但产品不自动放行"，
@@ -798,6 +825,10 @@ namespace IrisVision.Services
                 LogHelper.Info($"协调器启动磨合期({_startDrainMs}ms)结束，开始受理 PLC 请求");
             }
 
+            // 【V3.0.16】整件检测完成后把扫码结果 40004 清 0：放在轮询线程最前面、认领任何新请求
+            // 之前执行（与 40004 的其它写入同线程，且先清掉上一轮残留再让 PLC 的下一轮请求进来）。
+            FlushScanResultClearAfterPiece();
+
             bool ok;
             // 【V3.0.8 盲区A】本拍 PLC 数据区读取失败详情（null=全部读成功）。只说"读不到"，
             // 不改任何受理条件——原来怎么判请求、怎么受理，下面一行都没动。
@@ -924,6 +955,71 @@ namespace IrisVision.Services
         }
 
         /// <summary>
+        /// 【V3.0.16】操作员在标题栏【结算本件】手动结算成功后调用：登记"把扫码结果 40004 清 0"，
+        /// 由轮询线程下一拍在 FlushScanResultClearAfterPiece 里执行（与整件检测完成清 0 同一通道）。
+        ///
+        /// 【为什么手动结算也要清】整件检测完成的自动清 0 只在"所有应检点位全部有结果"时发生；
+        /// 现场测试只拍几个点位、PLC 漏发某点位、相机故障提前收工等场景下操作员会点【结算本件】——
+        /// 这一轮工作到此结束（S7 侧已结算入队、后续点位不再计入），40004 若不随之清零就会残留在
+        /// 下一轮 PLC 写 40001=1 的瞬间被读到（误判扫码完成 → 扫码/下相机点位触发时序错位漏触发）。
+        ///
+        /// 【线程】UI 线程调用（点按钮）；只登记字段（先记件号/归因、再置 volatile 标志），
+        /// 真正的 40004 写入仍在轮询线程 FlushScanResultClearAfterPiece 里执行（40004 写入单线程收口）。
+        /// 【件号守卫】记当前 _pieceSeq（Volatile.Read 读轮询线程写的件号）；若随后已进入下一件，
+        /// 轮询线程会只丢弃标志、不覆盖新件扫码结果。
+        /// </summary>
+        public void RequestScanResultClearAfterManualSettle()
+        {
+            _scanResultClearPieceSeq = Volatile.Read(ref _pieceSeq);
+            _scanResultClearCause = ScanClearCauseManualSettle;
+            _scanResultClearPending = true;
+        }
+
+        /// <summary>
+        /// 【V3.0.16】整件检测完成（或手动结算）后把扫码结果 40004 清零（由轮询线程在 PollNewRequest 开头调用）。
+        ///
+        /// 【为什么必须清】PLC 侧要求"做完一轮要把扫码结果清零"：不清的话上一件的 1 会一直挂在
+        /// 40004 上，下一轮 PLC 写 40001=1 的瞬间（上位机 100ms 轮询还没轮到清 0）就读到旧 1，
+        /// 误判"扫码已完成"并提前复位 40001 → 扫码触发与下相机点位触发时序错位（现场表现为漏触发）。
+        /// 在"整件检测完成"（所有应检点位全部有结果）或"操作员手动结算本件"时清 0，下一轮
+        /// 40001=1 到来前 40004 必为干净的 0，PLC 能正确等到本件扫码结果再往下走。
+        ///
+        /// 【为什么不在通道释放时清】现场 PLC 是"先复位 40001、后读 40004"，通道释放时清 0 会把
+        /// 还没被 PLC 读走的结果抢掉（V3.0.9 现场事故"卡在扫码没拿到结果"）。整件检测完成 / 手动结算时
+        /// 所有已拍点位早已消费了扫码结果，此时清 0 无任何风险。
+        ///
+        /// 【线程】只由轮询线程调用（40004 的写入全部收口在轮询线程）。
+        /// 【件号守卫】登记标志的件号与当前 _pieceSeq 不一致 = 已经进入下一件（BeginScanChannel
+        ///   已无条件清 0、且可能写了新件扫码结果）→ 只丢弃标志，绝不覆盖新件结果。
+        /// 【幂等】标志消费即清；没有待清登记时什么都不做（轮询每拍调用零开销）。
+        /// </summary>
+        private void FlushScanResultClearAfterPiece()
+        {
+            if (!_scanResultClearPending) return;
+            int seq = _scanResultClearPieceSeq;
+            string cause = _scanResultClearCause;
+            _scanResultClearPending = false;            // 只处理一次（无论下面是否真清）
+            if (_plc == null) return;
+            if (seq != _pieceSeq) return;               // 已进入下一件：不能覆盖新件的扫码结果
+
+            bool manualSettle = cause == ScanClearCauseManualSettle;
+            int had = _scanResultWritten;
+            _plc.SetNextScanResultReason(manualSettle
+                ? (had != 0 ? $"手动结算清零（清掉本轮残留 {had}）" : "手动结算清零")
+                : (had != 0
+                    ? $"整件检测完成清零（一轮做完清 0，清掉上一轮残留 {had}）"
+                    : "整件检测完成清零（一轮做完清 0）"));
+            _plc.WriteScanResult(0);
+            _scanResultWritten = 0;                     // 40004 已归 0，本字段同步归 0（下一件受理会重新写）
+            _scanResultWriteUtc = default(DateTime);    // 写结果时刻同步清（下一件从头记）
+            LogHelper.Info($"【件轨迹】#{seq} {(manualSettle ? ScanClearCauseManualSettle : ScanClearCausePieceDone)} → 扫码结果 40004 已清零 0"
+                + (had != 0 ? $"（清掉本件留下的 {had}）" : "（本件未写结果/已为 0）")
+                + (manualSettle
+                    ? "：手动结算后本轮结束，下一轮扫码请求前 40004 为干净的 0（V3.0.16）"
+                    : "：下一轮扫码请求前 40004 为干净的 0，避免 PLC 把上一件残留误当本件结果（V3.0.16）"));
+        }
+
+        /// <summary>
         /// 【V3.0.8 盲区A，纯日志】记录"本拍 PLC 数据区读取是否成功"的状态边沿。
         ///
         /// 【为什么需要】旧实现里 `if (ok &amp;&amp; stationNo &gt; 0)` 不成立就静默跳过：PLC 从站还没建站
@@ -1018,14 +1114,15 @@ namespace IrisVision.Services
             _serialErrorSeen = false;       // V2.14.30：新一轮开始清"读码失败"标志，防上一轮残留误判
             _scanFailPending = false;       // V3.0.11：清"读码失败待重试"状态
             _lastScanFailText = "";
-            // 【V3.0.9 扫码结果保留到下一件——复位点搬到这里】上一件的 40004（1/2）一直留在从站，
-            // 供 PLC 在任意时刻读取（现场 PLC 是"先复位 40001、后读 40004"，旧逻辑在通道释放处就清 0，
-            // 会把结果抢掉，PLC 报"卡在扫码没拿到结果"）。
-            // 为什么在这里清最安全：PLC 已经发来新件请求（40001=1），说明上一件的判定它不再需要，
-            // 此刻归零不会丢任何"还没被读走"的结论。
-            // ⚠️ 已知边界：PLC 写 40001=1 到上位机轮询读到之间（≤PollMs，默认 100ms），40004 仍是
-            //    上一件的值；正常 PLC 刚发请求不会立刻去读结果，故可接受。若现场 PLC 真这么干，
-            //    需要在 PLC 侧改成"请求上升沿之后才读结果"。
+            // 【V3.0.16：这里的无条件清 0 是"兜底"，主清零时机在整件检测完成时】
+            // 正常一轮（所有应检点位全部拍完）结束时，FlushScanResultClearAfterPiece 已经把 40004
+            // 清 0，下一件 40001=1 到来时从站里是干净的 0（现场要求：一轮做完必须清零，否则上一件
+            // 残留的 1 会在 PLC 写 40001=1 的瞬间被读到 → 误判扫码完成 → 扫码触发/下相机点位触发
+            // 时序错位漏触发）。
+            // 这里仍无条件清 0：兜住"上一件未完成整件就换了新件"或协调器重建（切型号/热更）后从站里
+            // 还挂着上一代协调器写的 1/2（字段归 0 但寄存器有值）的情况，保证本件结果没出时寄存器就是 0。
+            // ⚠️ 已知边界（正常一轮不发生）：PLC 写 40001=1 到上位机轮询读到之间（≤PollMs，默认 100ms），
+            //    若上一件没走到"整件检测完成"，40004 仍可能是上一件的值——一定要清零就在整件结束时清。
             int prevScanResult = _scanResultWritten;
             // V3.0.10 审计原因：区分"上一件残留"与"协调器重建后从站里还挂着上一代的 1/2"，
             // 写 0 的审计日志里一眼看出这次清 0 是在清谁（只读观测，下面的无条件写 0 语义不变）。
@@ -1044,6 +1141,7 @@ namespace IrisVision.Services
                 LogHelper.Info($"新件开始：协调器重建后清掉从站残留的扫码结果 {plcRawScanResult}（40004 复位 0）");
             _scanResultWritten = 0;         // 本件扫码结果尚未写入（上一件的值已在上方随寄存器一起复位）
             _scanResultWriteUtc = default(DateTime);   // V3.0.9：本件写结果时刻从头记，避免沿用上一件的时刻
+            _scanResultClearPending = false; // V3.0.16：新件已开始，上一件遗留的"整件完成清零"登记作废
             _scanReqResetSeen = false;      // V2.14.41：新一轮开始时"PLC 已复位请求"尚未观察（边沿确认）
             Interlocked.Exchange(ref _scanRetryCount, 0);  // V2.15.24：重试计数器归零（Interlocked 保证跨线程可见性）
             _lastScanRetryUtc = DateTime.MinValue;  // V2.15.24：首次失败立即重试，无需等待间隔
@@ -1144,7 +1242,7 @@ namespace IrisVision.Services
             }
         }
 
-        /// <summary>扫码通道推进：等 SN → 写型号+结果 → 等 PLC 复位请求 → **保留结果**（V3.0.9 起下一件开始时才清 0）。</summary>
+        /// <summary>扫码通道推进：等 SN → 写型号+结果 → 等 PLC 复位请求 → **保留结果**（V3.0.9 起通道释放不清 0；V3.0.16 起整件检测完成时清零，见 FlushScanResultClearAfterPiece）。</summary>
         private void StepScanChannel()
         {
             if (_chStep == 0)
@@ -1284,7 +1382,9 @@ namespace IrisVision.Services
             }
 
             // 步骤1：等 PLC 把请求 40001 复位为 0（说明已读走结果/型号）→ **保留结果 40004**（V3.0.9，
-            // 不再清 0——现场 PLC 是"先复位请求、后读结果"，清 0 会把结果抢掉；下一件开始时才清）。
+            // 不再清 0——现场 PLC 是"先复位请求、后读结果"，清 0 会把结果抢掉；V3.0.16 起改由
+            // 整件检测完成时清零（FlushScanResultClearAfterPiece），下一件 BeginScanChannel 仍无条件
+            // 兜底清 0）。
             // 【V2.14.33 人工补录覆盖（协议配合点）】PLC 侧协议：上位机只写 1/2，PLC 拿到 2
             // 会"死等补录"——不复位请求、不判 NG，直到上位机把 40004 覆盖成 1 才走 OK 流程。
             // 因此这里必须先检查：本轮结果写了 2（扫码失败/超时）且操作员已补录（SetManualSerial
@@ -1340,19 +1440,21 @@ namespace IrisVision.Services
             }
             if (_scanReqResetSeen)
             {
-                // 【V3.0.9 不在这里清 40004，改到下一件 BeginScanChannel 才清】
-                // 旧实现这里立刻 `_plc.WriteScanResult(0)`，而现场 PLC 的动作顺序是
+                // 【V3.0.9 不在这里清 40004；V3.0.16 起改在整件检测完成时清零】
+                // 旧实现（V3.0.9 之前）这里立刻 `_plc.WriteScanResult(0)`，而现场 PLC 的动作顺序是
                 // "先复位 40001、后读 40004"——上位机 100ms 内就把 1/2 抢成 0，PLC 永远读到 0，
                 // 现场表现为"复位了扫码请求、却说卡在扫码没拿到结果"。
                 // 现在结果保留在寄存器上，PLC 任何时候来读都能读到该件的真实判定；
-                // `_scanResultWritten` 同步保留（别置 0），下一件开始时由 BeginScanChannel 一起复位。
+                // 整件检测完成（所有应检点位全部有结果）时由轮询线程 FlushScanResultClearAfterPiece
+                // 清 0，下一轮扫码请求前 40004 必为 0；`_scanResultWritten` 这里同样保留（别置 0），
+                // 下一件 BeginScanChannel 又会无条件兜底清 0。
                 int kept = _scanResultWritten;
                 _activeCh = ChNone;
                 _scanReqResetSeen = false;        // V2.14.41：通道释放，下一轮 BeginScanChannel 重新初始化
                 SetState("等待 PLC 请求", "Waiting for PLC request");
                 LogHelper.Info("PLC 已复位扫码请求，扫码结果保留 "
                     + (kept == 0 ? "0（本件未出结果）" : kept + " 供 PLC 随时读取")
-                    + "（下一件开始时才复位 0）"
+                    + "（整件检测完成时清零 0；下一件受理时也会兜底清 0）"
                     + (_scanResultWriteUtc == default(DateTime)
                         ? "（结果未写）"
                         : $"（{(int)(DateTime.UtcNow - _scanResultWriteUtc).TotalMilliseconds}ms 距写结果）"));
@@ -2022,7 +2124,17 @@ namespace IrisVision.Services
                 {
                     if (pieceSeqAtStart == _pieceSeq)
                     {
-                        LogPieceProgress(pieceSeqAtStart, camIdx, camName, stationNo, code);
+                        bool pieceJustCompleted = LogPieceProgress(pieceSeqAtStart, camIdx, camName, stationNo, code);
+                        if (pieceJustCompleted)
+                        {
+                            // V3.0.16：一轮做完（整件检测完成）→ 登记"把扫码结果 40004 清 0"，
+                            // 由轮询线程下一拍在 FlushScanResultClearAfterPiece 里执行（40004 的所有
+                            // 写入都收口在轮询线程，避免 Task 线程与轮询线程抢写）。先记件号/归因、再置标志
+                            // （volatile 写释放），保证轮询线程读到 true 时件号/归因也可见。
+                            _scanResultClearPieceSeq = pieceSeqAtStart;
+                            _scanResultClearCause = ScanClearCausePieceDone;
+                            _scanResultClearPending = true;
+                        }
                     }
                     else
                     {
@@ -2047,8 +2159,8 @@ namespace IrisVision.Services
         }
 
         /// <summary>
-        /// 件轨迹记账 + 进度日志（V3.0.7，纯日志）：把本拍结果写进 <see cref="_pieceStationResults"/>，
-        /// 打一条"进度 X/N"，凑满应检集合时再打一条"整件检测完成"。
+        /// 件轨迹记账 + 进度日志（V3.0.7，只记账+日志，绝不写 PLC）：把本拍结果写进
+        /// <see cref="_pieceStationResults"/>，打一条"进度 X/N"，凑满应检集合时再打一条"整件检测完成"。
         ///
         /// 【为什么单独抽方法】finally 里既要区分"本件拍"与"上一件遗留拍"，又要让异常不影响
         /// 生产（外层 try/catch）；抽出来后 finally 只留一个 if/else，可读性好、也不容易在
@@ -2056,14 +2168,20 @@ namespace IrisVision.Services
         /// 【判据红线】整件完成 = **应检集合全部到齐**（与 S7 中转 IsPieceComplete 同口径），
         /// 绝不用"已收拍数 ≥ 应检数"数个数——PLC 若多发一个禁用点位（跳过写 3），数个数会提前凑满。
         /// 【线程】由拍照 Task 线程调用；内部只碰 _pieceLogLock 保护的两个集合与只读字段。
+        /// 【V3.0.16 返回值】返回 true = **本次调用刚好凑满整件（首次）**——调用方据此登记
+        /// "整件检测完成 → 清 0 扫码结果 40004"（见 DoCameraShot finally / FlushScanResultClearAfterPiece）。
+        /// 本方法体内仍然**绝不写任何 PLC 寄存器**（纯观测红线，㊲ 组源码切片断言守门）：
+        /// 标志的登记由调用方做、真正的 40004 写入由轮询线程做。
         /// </summary>
-        private void LogPieceProgress(int pieceSeq, int camIdx, string camName, int stationNo, int code)
+        private bool LogPieceProgress(int pieceSeq, int camIdx, string camName, int stationNo, int code)
         {
             var cfg = (camIdx >= 0 && camIdx < _cameraCfgs.Count) ? _cameraCfgs[camIdx] : null;
             string statKey = new StationKey(cfg != null ? CameraIdFor(cfg, camIdx) : camIdx + 1, stationNo).ToString();
             int doneNow, expectedNow;
             string missing = null;      // 汇总前若还缺点位，把名字列出来（便于现场一眼看出漏哪拍）
             bool complete;
+            bool justCompleted = false; // V3.0.16：本次调用刚凑满整件（首次）→ 返回给调用方登记清 0
+            bool anyNg = false;
             lock (_pieceLogLock)
             {
                 _pieceStationResults[statKey] = code;   // 同拍重发按 key 覆盖，不会重复计数
@@ -2083,6 +2201,18 @@ namespace IrisVision.Services
                         missing = missing == null ? expectKey : missing + "、" + expectKey;
                     }
                 }
+                // 整件凑满（首次）：判定/置位/定 NG 都在锁内一次完成——两相机并发 Task 同时收尾时
+                // 只有一个调用方能拿到 justCompleted=true（旧写法在锁外判 _pieceSummaryLogged 有竞争）。
+                if (complete && !_pieceSummaryLogged)
+                {
+                    _pieceSummaryLogged = true;
+                    justCompleted = true;
+                    foreach (var expectKey in _pieceExpectedKeys)
+                    {
+                        int v;
+                        if (_pieceStationResults.TryGetValue(expectKey, out v) && v != 1) { anyNg = true; break; }
+                    }
+                }
             }
             LogHelper.Info($"【件轨迹】#{pieceSeq} 点位进度 {Math.Min(doneNow, expectedNow)}/{expectedNow}："
                 + $"相机[{camName}] 点位{stationNo} → {DescribeCode(code)}");
@@ -2098,15 +2228,8 @@ namespace IrisVision.Services
             // 整件凑满：打一条"上位机侧到此全部完成"的汇总。只打一次（_pieceSummaryLogged）。
             // 这条是现场"检测完不放行"时最关键的分界线——它的时间戳之后，上位机再无任何
             // 主动动作，产品不放行只可能是 PLC 侧还在等别的东西。
-            if (complete && !_pieceSummaryLogged)
+            if (justCompleted)
             {
-                _pieceSummaryLogged = true;
-                bool anyNg = false;
-                foreach (var expectKey in _pieceExpectedKeys)
-                {
-                    int v;
-                    if (_pieceStationResults.TryGetValue(expectKey, out v) && v != 1) { anyNg = true; break; }
-                }
                 double secs = _pieceStartedUtc == default(DateTime)
                     ? 0
                     : (DateTime.UtcNow - _pieceStartedUtc).TotalSeconds;
@@ -2116,6 +2239,7 @@ namespace IrisVision.Services
                     + " → 上位机侧检测已全部结束，此后只等待 PLC 发下一拍请求"
                     + "（若产品此时不放行，请查 PLC 侧放行条件，上位机已无未完成动作）");
             }
+            return justCompleted;
         }
 
         /// <summary>结果码 → 日志文字（件轨迹/进度日志统一口径，避免各处写法不一致）。</summary>

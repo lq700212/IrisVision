@@ -2852,6 +2852,15 @@ namespace IrisVision.Views
                 return;
             }
 
+            // 【V3.0.16】手动结算成功 = 本轮结束（S7 侧已定稿入队、后续点位不再计入）：
+            // 整件检测完成的自动清 0 只在"所有应检点位全部有结果"时发生；现场测试只拍几个点位、
+            // PLC 漏发某点位、相机故障提前收工等情况操作员靠【结算本件】收尾时，整件不会凑满——
+            // 这里让协调器登记"清 0 扫码结果 40004"，由轮询线程下一拍执行（与整件完成清 0 同一路径，
+            // 带件号守卫防误清新件），避免上一件残留的 1 在下一轮 PLC 写 40001=1 的瞬间被读到
+            // （误判扫码完成 → 扫码/下相机点位触发时序错位漏触发）。失败不影响结算本身。
+            try { _coordinator?.RequestScanResultClearAfterManualSettle(); }
+            catch (Exception ex) { LogHelper.Warn("手动结算后登记清零扫码结果失败（不影响结算）：" + ex.Message); }
+
             // 摘要文本：SN + 已收/应检点位 + 判定（应检清单未知时只报已收数，不显示 5/0）。
             string resultText = info.Result == 1 ? "OK" : (info.Result == 2 ? "NG" : info.Result.ToString());
             string progressZh = info.ExpectedStations > 0

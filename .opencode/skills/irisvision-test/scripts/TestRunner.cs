@@ -5849,20 +5849,25 @@ internal static class TestRunner
                 captured.Clear();
                 fSummary.SetValue(coord, false);
 
-                InvokePrivateInstance(coord, "LogPieceProgress", 7, 0, "上相机", 1, 1);
+                object firstRet = InvokePrivateInstance(coord, "LogPieceProgress", 7, 0, "上相机", 1, 1);
                 Check("进度日志：1/2 且未报整件完成",
                     captured.Any(s => s.Contains("点位进度 1/2"))
                     && !captured.Any(s => s.Contains("整件检测完成")));
+                Check("未凑满应检集合时 LogPieceProgress 返回 false（V3.0.16：不触发整件完成清零）",
+                    firstRet is bool && !(bool)firstRet);
 
                 // ★ 核心负向：PLC 多发一个禁用点位（跳过写 3）。此刻已收拍数(2) = 应检数(2)，
                 //   但应检集合里的"点位2"还没落地——数个数就会在这里误报"整件完成"。
-                InvokePrivateInstance(coord, "LogPieceProgress", 7, 0, "上相机", 3, 3);
+                object skipRet = InvokePrivateInstance(coord, "LogPieceProgress", 7, 0, "上相机", 3, 3);
                 Check("跳过(3) 不计入应检分母：已收 2 拍 = 应检 2 仍缺点位时明确告警",
                     captured.Any(s => s.Contains("仍缺点位")));
                 Check("★ 数个数会误判：应检集合未凑满时绝不打“整件检测完成”",
                     !captured.Any(s => s.Contains("整件检测完成")));
+                Check("跳过(3) 凑不满应检集合时 LogPieceProgress 返回 false", skipRet is bool && !(bool)skipRet);
 
-                InvokePrivateInstance(coord, "LogPieceProgress", 7, 0, "上相机", 2, 2);
+                object completeRet = InvokePrivateInstance(coord, "LogPieceProgress", 7, 0, "上相机", 2, 2);
+                Check("应检集合凑满后 LogPieceProgress 返回 true（V3.0.16：调用方据此登记清 0 扫码结果）",
+                    completeRet is bool && (bool)completeRet);
                 Check("应检集合凑满后才打整件检测完成（含整件判定与耗时）",
                     captured.Any(s => s.Contains("整件检测完成")
                         && s.Contains("整件判定=NG(2)")
@@ -5871,9 +5876,10 @@ internal static class TestRunner
                     captured.Any(s => s.Contains("请查 PLC 侧放行条件")));
 
                 int summaries = captured.Count(s => s.Contains("整件检测完成"));
-                InvokePrivateInstance(coord, "LogPieceProgress", 7, 0, "上相机", 2, 2);
+                object againRet = InvokePrivateInstance(coord, "LogPieceProgress", 7, 0, "上相机", 2, 2);
                 Eq("整件完成汇总只打一次（同拍重发不重复刷）",
                     summaries, captured.Count(s => s.Contains("整件检测完成")));
+                Check("同拍重发时 LogPieceProgress 返回 false（不重复触发清零登记）", againRet is bool && !(bool)againRet);
 
                 // ══ ②-b V3.0.8 补盲区 A（PLC 读失败边沿日志，真实调 NotePlcReadHealth）══════════
                 // 旧代码 `if (ok && stationNo > 0)` 不成立就静默跳过：PLC 从站未建站（_dataStore 为 null）
@@ -5952,7 +5958,7 @@ internal static class TestRunner
 
         // 日志方法只读不写：切片取 LogPieceProgress 方法体，确认没有任何 PLC 写入调用。
         // （这条防的是"以后顺手在汇总里补写一个结果寄存器"，那会把纯观测代码变成业务逻辑。）
-        int logAt = coordSrc.IndexOf("private void LogPieceProgress", StringComparison.Ordinal);
+        int logAt = coordSrc.IndexOf("private bool LogPieceProgress", StringComparison.Ordinal);
         int nextAt = coordSrc.IndexOf("private static string DescribeCode", StringComparison.Ordinal);
         string logBody = logAt >= 0 && nextAt > logAt
             ? coordSrc.Substring(logAt, nextAt - logAt) : "";
@@ -5995,22 +6001,31 @@ internal static class TestRunner
             camSrc.Contains("if (staleTotal > 0)"));
     }
 
-    // ───────── ㊳ V3.0.9 扫码结果保留到下一件（现场"PLC 卡在扫码"根因）─────────
+    // ───────── ㊳ V3.0.9/V3.0.16 扫码结果 40004：释放不清 0 / 整件完成清 0 / 新件兜底清 0 ─────────
     /// <summary>
-    /// 扫码结果 40004 的保留语义（V3.0.9，现场事故 2026-12-15）：
-    /// 现场 PLC 的动作顺序是"先复位 40001=0、后读 40004"，旧实现在 `StepScanChannel` 一看到
-    /// 40001=0 就在同一轮（≤PollMs ≈100ms）`WriteScanResult(0)` 抢清 → PLC 无论何时读都是 0，
-    /// 现场症状即"卡在扫码没拿到结果"（而上位机日志显示 40520ms 前就写了 1）。
-    /// PLC 侧已明确"不会清扫码结果寄存器"，所以 40004 上 1→0 只能是上位机自己写的。
-    /// 现约定：结果保留到下一件开始——`BeginScanChannel`（受理 40001=1）**无条件**复位 0，
-    /// `StepScanChannel` 释放分支不写任何寄存器。本组两头都钉：
-    ///   ① 行为（注入 DataStore 真实调私有方法，验"释放不清 / 新件必清"）；
-    ///   ② 源码锚点（防有人把清 0 加回释放分支，或把新件清 0 改成有条件的）。
+    /// 扫码结果 40004 的清除语义（V3.0.9 打底 + V3.0.16 定稿）：
+    ///
+    /// 【V3.0.9 现场事故，2026-12-15】现场 PLC 的动作顺序是"先复位 40001=0、后读 40004"，
+    /// 旧实现在 `StepScanChannel` 一看到 40001=0 就在同一轮（≤PollMs ≈100ms）`WriteScanResult(0)`
+    /// 抢清 → PLC 无论何时读都是 0，症状即"卡在扫码没拿到结果"。故**通道释放分支绝不清 0**。
+    ///
+    /// 【V3.0.16 现场新要求，2026-12-24】PLC 侧要求"做完一轮（一个工件）需要把扫码结果清零"：
+    /// V3.0.9 把清除点放在「下一件 BeginScanChannel 受理 40001=1 时」，但 PLC 写完 40001=1 的
+    /// 瞬间（上位机 100ms 轮询还没轮到清 0）就读到上一件残留的 1 → 误判"扫码已完成"并提前复位
+    /// 40001 → 扫码触发与下相机点位触发时序错位（现场漏触发）。
+    /// 现约定：**整件检测完成（所有应检点位全部有结果、一轮做完）时**由轮询线程
+    /// `FlushScanResultClearAfterPiece` 把 40004 清 0（下一轮 40001=1 到来前必为干净 0）；
+    /// `LogPieceProgress` 返回 true 时由拍照 Task 登记待清标志（件号快照守卫：已进入下一件则丢弃，
+    /// 绝不覆盖新件结果）；`BeginScanChannel` 仍**无条件**兜底清 0（上件未完成整件 / 协调器重建残留）。
+    ///
+    /// 本组三头都钉：
+    ///   ① 行为（注入 DataStore 真实调私有方法，验"释放不清 / 整件完成清 0 / 未完成不清 / 件号守卫 / 新件必清"）；
+    ///   ② 源码锚点（防有人把清 0 加回释放分支、把整件完成清 0 删掉或改成有条件的新件清 0）。
     /// 相机结果不受影响：判定即写 + 收到复位回执立即清 0（V2.14.42，同件多次拍照防丢 NG）。
     /// </summary>
     private static void TestScanResultHold()
     {
-        Group("㊳ V3.0.9 扫码结果保留到下一件（释放分支不清 0 / BeginScanChannel 无条件清 0）");
+        Group("㊳ V3.0.9/V3.0.16 扫码结果：释放不清 0 / 整件检测完成清 0 / BeginScanChannel 无条件兜底清 0");
 
         var plcCfg = new PlcConfig();
         NModbus.Data.PointSource<ushort> regs;
@@ -6057,8 +6072,9 @@ internal static class TestRunner
             Eq("释放分支：40004 仍保留本件结果 1（V3.0.9 现场事故根因，绝不在这里清 0）", 1, (int)scanResult);
             Eq("释放分支：_scanResultWritten 同步保留 1（供日志与补录判据）", 1, (int)fWritten.GetValue(coord));
             Eq("释放分支：通道已释放（_activeCh = ChNone = -1）", -1, (int)fActive.GetValue(coord));
-            Check("释放分支：日志明确“扫码结果保留 1 …（下一件开始时才复位 0）”（现场可 grep）",
-                captured.Any(s => s.Contains("扫码结果保留 1") && s.Contains("下一件开始时才复位 0")));
+            Check("释放分支：日志明确“扫码结果保留 1 …（整件检测完成时清零 0；下一件受理时也会兜底清 0）”（现场可 grep）",
+                captured.Any(s => s.Contains("扫码结果保留 1")
+                    && s.Contains("整件检测完成时清零 0；下一件受理时也会兜底清 0")));
 
             // ══ ② 行为：新件开始（40001=1）→ 无条件复位 0 ═══════════════════════
             // 场景 A：同一协调器，字段与寄存器都挂着 1（正常"一件一结"）。
@@ -6078,6 +6094,133 @@ internal static class TestRunner
             InvokePrivateInstance(coord, "BeginScanChannel");
             plc.ReadRegister(resultAddr, out scanResult);
             Eq("新件开始(场景B 重建后字段归0)：40004 仍被无条件清 0", 0, (int)scanResult);
+
+            // ══ ②-b V3.0.16 行为：整件检测完成（一轮做完）→ 轮询线程把 40004 清 0 ═══════════
+            // 现场要求"做完一轮需要清零"：不清则上一件残留 1 会被下一轮 PLC 写 40001=1 的瞬间读到
+            // → 误判扫码已完成、提前复位 40001 → 扫码触发/下相机点位触发时序错位（漏触发）。
+            var fExpected = t.GetField("_pieceExpectedKeys", NF);
+            var fResults = t.GetField("_pieceStationResults", NF);
+            var fPiece = t.GetField("_pieceSeq", NF);
+            var fSummary = t.GetField("_pieceSummaryLogged", NF);
+            var fClearPending = t.GetField("_scanResultClearPending", NF);
+            var fClearSeq = t.GetField("_scanResultClearPieceSeq", NF);
+            bool hasPieceFields = fExpected != null && fResults != null && fPiece != null
+                && fSummary != null && fClearPending != null && fClearSeq != null;
+            Check("整件清零：反射字段齐备（应检集合/结果账本/件号/汇总标记/待清标志/待清件号）", hasPieceFields);
+            if (hasPieceFields)
+            {
+                var expected = (HashSet<string>)fExpected.GetValue(coord);
+                var results = (Dictionary<string, int>)fResults.GetValue(coord);
+                // 先跑两拍取实际 key（不硬编码 StationKey 文本），再把应检集合收成这两拍
+                fSummary.SetValue(coord, true);   // 取 key 阶段压住"整件完成"
+                InvokePrivateInstance(coord, "LogPieceProgress", 5, 0, "上相机", 1, 1);
+                string key1 = results.Keys.FirstOrDefault();
+                InvokePrivateInstance(coord, "LogPieceProgress", 5, 0, "上相机", 2, 2);
+                string key2 = results.Keys.FirstOrDefault(k => k != key1);
+                expected.Clear();
+                if (key1 != null) expected.Add(key1);
+                if (key2 != null) expected.Add(key2);
+                results.Clear();
+                fPiece.SetValue(coord, 5);
+                fSummary.SetValue(coord, false);
+                fClearPending.SetValue(coord, false);
+
+                // 本件扫码结果挂着 1（上一轮扫码写的）
+                plc.WriteRegister(resultAddr, 1);
+                fWritten.SetValue(coord, 1);
+                fWriteUtc.SetValue(coord, DateTime.UtcNow);
+
+                // ① 只收到 1/2 拍：未完成整件 → 返回 false，绝不清 0
+                object halfRet = InvokePrivateInstance(coord, "LogPieceProgress", 5, 0, "上相机", 1, 1);
+                Eq("整件清零：只收到 1/2 拍时 LogPieceProgress 返回 false（未完成整件）", false, (bool)halfRet);
+                InvokePrivateInstance(coord, "FlushScanResultClearAfterPiece");
+                plc.ReadRegister(resultAddr, out scanResult);
+                Eq("整件清零：未完成整件时不清 0（40004 仍保留 1）", 1, (int)scanResult);
+                Eq("整件清零：未完成整件时 _scanResultWritten 保持 1", 1, (int)fWritten.GetValue(coord));
+
+                // ② 凑满应检集合：返回 true，但 LogPieceProgress 自身只记账不写 PLC（40004 仍 1）
+                captured.Clear();
+                object fullRet = InvokePrivateInstance(coord, "LogPieceProgress", 5, 0, "上相机", 2, 2);
+                Eq("整件清零：凑满应检集合时 LogPieceProgress 返回 true（刚完成整件）", true, (bool)fullRet);
+                plc.ReadRegister(resultAddr, out scanResult);
+                Eq("整件清零：LogPieceProgress 本身不写 40004（仍 1，只记账红线）", 1, (int)scanResult);
+
+                // ③ 模拟 DoCameraShot finally 的登记动作（件号 + 待清标志）→ 轮询线程 Flush 清 0
+                fClearSeq.SetValue(coord, 5);
+                fClearPending.SetValue(coord, true);
+                captured.Clear();
+                InvokePrivateInstance(coord, "FlushScanResultClearAfterPiece");
+                plc.ReadRegister(resultAddr, out scanResult);
+                Eq("整件清零：FlushScanResultClearAfterPiece 把 40004 清 0（一轮做完清 0）", 0, (int)scanResult);
+                Eq("整件清零：_scanResultWritten 同步归 0", 0, (int)fWritten.GetValue(coord));
+                Eq("整件清零：_scanResultWriteUtc 同步重置为 default", default(DateTime), (DateTime)fWriteUtc.GetValue(coord));
+                Eq("整件清零：待清标志消费后归 false（幂等，不重复清）", false, (bool)fClearPending.GetValue(coord));
+                Check("整件清零：审计日志带原因=整件检测完成清零（含清掉上一轮残留 1）",
+                    captured.Any(s => s.Contains("写入=0")
+                        && s.Contains("（原因=整件检测完成清零（一轮做完清 0，清掉上一轮残留 1））")));
+                Check("整件清零：件轨迹日志写明整件检测完成 → 扫码结果 40004 已清零 0（现场可 grep）",
+                    captured.Any(s => s.Contains("整件检测完成 → 扫码结果 40004 已清零 0")
+                        && s.Contains("清掉本件留下的 1")));
+
+                // 幂等：标志已消费，再调 Flush 不产生额外 PLC 写入/日志
+                captured.Clear();
+                InvokePrivateInstance(coord, "FlushScanResultClearAfterPiece");
+                Eq("整件清零：再调 Flush 幂等（无新审计日志）", 0,
+                    captured.Count(s => s.Contains("扫码结果写入审计")));
+
+                // ④ 负向（件号守卫）：登记的是件 #5，但当前 _pieceSeq 已是 6（新件已开始、已写 1）
+                //    → 必须丢弃标志、绝不把新件的 1 清成 0
+                plc.WriteRegister(resultAddr, 1);
+                fWritten.SetValue(coord, 1);
+                fPiece.SetValue(coord, 6);
+                fClearSeq.SetValue(coord, 5);
+                fClearPending.SetValue(coord, true);
+                InvokePrivateInstance(coord, "FlushScanResultClearAfterPiece");
+                plc.ReadRegister(resultAddr, out scanResult);
+                Eq("整件清零：件号已前进（新件已开始）→ 丢弃上一件清 0 标志，新件结果 1 不被覆盖", 1, (int)scanResult);
+                Eq("整件清零：件号不匹配时 _scanResultWritten 保持新件的 1", 1, (int)fWritten.GetValue(coord));
+                Eq("整件清零：件号不匹配时待清标志也被消费掉（不残留）", false, (bool)fClearPending.GetValue(coord));
+
+                // ⑤ 新件受理 BeginScanChannel 会清掉上一件遗留的待清登记（不让旧件登记续命到新件）
+                fClearPending.SetValue(coord, true);
+                InvokePrivateInstance(coord, "BeginScanChannel");
+                Eq("整件清零：BeginScanChannel 清掉上一件遗留的待清登记", false, (bool)fClearPending.GetValue(coord));
+
+                // ⑥ V3.0.16 手动结算（【结算本件】）也要把 40004 清 0：整件未凑满（现场测试只拍几个点位 /
+                //    PLC 漏发点位 / 提前收工）时操作员手动结算收尾，同样走 Flush 清 0（归因=手动结算）
+                plc.WriteRegister(resultAddr, 1);
+                fWritten.SetValue(coord, 1);
+                fWriteUtc.SetValue(coord, DateTime.UtcNow);
+                fPiece.SetValue(coord, 8);
+                fClearPending.SetValue(coord, false);
+                captured.Clear();
+                coord.RequestScanResultClearAfterManualSettle();
+                Eq("手动结算清零：登记后待清标志=true", true, (bool)fClearPending.GetValue(coord));
+                Eq("手动结算清零：登记件号=当前件号 8", 8, (int)fClearSeq.GetValue(coord));
+                InvokePrivateInstance(coord, "FlushScanResultClearAfterPiece");
+                plc.ReadRegister(resultAddr, out scanResult);
+                Eq("手动结算清零：Flush 把 40004 清 0", 0, (int)scanResult);
+                Eq("手动结算清零：_scanResultWritten 同步归 0", 0, (int)fWritten.GetValue(coord));
+                Eq("手动结算清零：_scanResultWriteUtc 同步重置为 default", default(DateTime), (DateTime)fWriteUtc.GetValue(coord));
+                Check("手动结算清零：审计原因=手动结算清零（清掉本轮残留 1）",
+                    captured.Any(s => s.Contains("写入=0")
+                        && s.Contains("（原因=手动结算清零（清掉本轮残留 1））")));
+                Check("手动结算清零：件轨迹日志=手动结算 → 扫码结果 40004 已清零 0",
+                    captured.Any(s => s.Contains("手动结算 → 扫码结果 40004 已清零 0")
+                        && s.Contains("清掉本件留下的 1")));
+
+                // 负向：手动结算登记的是件 #9，处理前已进入件 #10（新件已写 1）→ 丢弃标志、不覆盖新件结果
+                plc.WriteRegister(resultAddr, 1);
+                fWritten.SetValue(coord, 1);
+                fPiece.SetValue(coord, 9);
+                fClearPending.SetValue(coord, false);
+                coord.RequestScanResultClearAfterManualSettle();   // 登记件号=9
+                fPiece.SetValue(coord, 10);                        // 模拟处理前又进入下一件
+                InvokePrivateInstance(coord, "FlushScanResultClearAfterPiece");
+                plc.ReadRegister(resultAddr, out scanResult);
+                Eq("手动结算清零：件号前进（新件已开始）→ 不覆盖新件结果 1", 1, (int)scanResult);
+                Eq("手动结算清零：件号不匹配时 _scanResultWritten 保持 1", 1, (int)fWritten.GetValue(coord));
+            }
 
             // ══ ③ 源码契约（防回退：现场依赖这些动作，改掉就等于撤回本次修复）═══
             string repoRoot = Path.GetFullPath(Path.Combine(
@@ -6104,15 +6247,54 @@ internal static class TestRunner
                 !stepBody.Contains("_plc.WriteScanResult(0);"));
             Check("源码：StepScanChannel 释放分支不把 _scanResultWritten 置 0（保留供观察/补录）",
                 !stepBody.Contains("_scanResultWritten = 0"));
-            Check("源码：释放日志保留“扫码结果保留 …（下一件开始时才复位 0）”文案",
-                stepBody.Contains("扫码结果保留") && stepBody.Contains("下一件开始时才复位 0"));
+            Check("源码：释放日志保留“扫码结果保留 …（整件检测完成时清零 0；下一件受理时也会兜底清 0）”文案",
+                stepBody.Contains("扫码结果保留") && stepBody.Contains("整件检测完成时清零 0；下一件受理时也会兜底清 0"));
 
             int fieldAt = coordSrc.IndexOf("private volatile int _scanResultWritten;", StringComparison.Ordinal);
             int fieldDocAt = fieldAt > 400 ? coordSrc.LastIndexOf("// 本件扫码结果已写入 PLC 40004", fieldAt, StringComparison.Ordinal) : -1;
             string fieldDoc = fieldAt > 0 && fieldDocAt >= 0
                 ? coordSrc.Substring(fieldDocAt, fieldAt - fieldDocAt) : "";
-            Check("源码：_scanResultWritten 字段注释写明 V3.0.9“保留到下一件”语义（防后人按旧语义改回）",
-                fieldDoc.Contains("V3.0.9") && fieldDoc.Contains("下一件"));
+            Check("源码：_scanResultWritten 字段注释写明 V3.0.16“整件完成清零 + 释放不清”语义（防后人按旧语义改回）",
+                fieldDoc.Contains("V3.0.16") && fieldDoc.Contains("整件检测完成")
+                && fieldDoc.Contains("绝不在扫码通道释放时清 0"));
+
+            // ── V3.0.16 源码锚点：整件检测完成 → 轮询线程 Flush 清 0 40004 ──
+            int flushAt = coordSrc.IndexOf("private void FlushScanResultClearAfterPiece()", StringComparison.Ordinal);
+            int flushEnd = flushAt >= 0 ? coordSrc.IndexOf("private void NotePlcReadHealth(", flushAt, StringComparison.Ordinal) : -1;
+            string flushBody = flushAt >= 0 && flushEnd > flushAt ? coordSrc.Substring(flushAt, flushEnd - flushAt) : "";
+            Check("源码：FlushScanResultClearAfterPiece 可切出（防改名导致假绿）", flushBody.Length > 0);
+            Check("源码：整件完成清 0 走轮询线程（Flush 内 WriteScanResult(0) + _scanResultWritten=0 + 重置写时刻）",
+                flushBody.Contains("_plc.WriteScanResult(0);") && flushBody.Contains("_scanResultWritten = 0;")
+                && flushBody.Contains("_scanResultWriteUtc = default(DateTime);"));
+            Check("源码：整件完成清 0 有件号守卫（已进入下一件只丢弃标志、不覆盖新件结果）",
+                flushBody.Contains("if (seq != _pieceSeq) return;"));
+
+            int pollAt = coordSrc.IndexOf("private void PollNewRequest()", StringComparison.Ordinal);
+            string pollBody = pollAt >= 0 && flushAt > pollAt ? coordSrc.Substring(pollAt, flushAt - pollAt) : "";
+            Check("源码：PollNewRequest 认领新请求前调用 FlushScanResultClearAfterPiece（先清上一轮残留）",
+                pollBody.Length > 0 && pollBody.Contains("FlushScanResultClearAfterPiece();"));
+
+            int rShotAt = coordSrc.IndexOf("private void DoCameraShot(", StringComparison.Ordinal);
+            int rLogAt = coordSrc.IndexOf("private bool LogPieceProgress(", rShotAt, StringComparison.Ordinal);
+            string shotBody = rShotAt >= 0 && rLogAt > rShotAt ? coordSrc.Substring(rShotAt, rLogAt - rShotAt) : "";
+            Check("源码：DoCameraShot finally 在 LogPieceProgress 返回 true 时登记待清标志（件号+归因+标志）",
+                shotBody.Contains("bool pieceJustCompleted = LogPieceProgress(")
+                && shotBody.Contains("_scanResultClearPieceSeq = pieceSeqAtStart;")
+                && shotBody.Contains("_scanResultClearCause = ScanClearCausePieceDone;")
+                && shotBody.Contains("_scanResultClearPending = true;"));
+
+            // ── V3.0.16 手动结算（【结算本件】）也清 0 ──
+            Check("源码：Coordinator 提供 public RequestScanResultClearAfterManualSettle（登记手动结算归因）",
+                coordSrc.Contains("public void RequestScanResultClearAfterManualSettle()")
+                && coordSrc.Contains("_scanResultClearCause = ScanClearCauseManualSettle;"));
+            string settleMainPath = Path.Combine(repoRoot, @"IrisVision\Views\MainForm.cs");
+            string settleMainSrc = File.Exists(settleMainPath) ? File.ReadAllText(settleMainPath, Encoding.UTF8) : "";
+            int settleAt = settleMainSrc.IndexOf("private void SettleCurrentPiece()", StringComparison.Ordinal);
+            int settleEnd = settleAt >= 0 ? settleMainSrc.IndexOf("private void ShowStatusMessage(", settleAt, StringComparison.Ordinal) : -1;
+            string settleBody = settleAt >= 0 && settleEnd > settleAt
+                ? settleMainSrc.Substring(settleAt, settleEnd - settleAt) : "";
+            Check("源码：MainForm.SettleCurrentPiece 手动结算成功后登记清 0 扫码结果（RequestScanResultClearAfterManualSettle）",
+                settleBody.Length > 0 && settleBody.Contains("RequestScanResultClearAfterManualSettle()"));
         }
         finally
         {
@@ -6426,8 +6608,8 @@ internal static class TestRunner
             int seq1 = (int)fPiece.GetValue(coord);
             Check("复位边沿：首次观察到 40001=0 留回执日志（含件号/本件结果/距写结果 ms）",
                 relLogs.Any(s => s.Contains("【件轨迹】#" + seq1 + " 观察到 PLC 复位扫码请求边沿（40001=0）：本件结果=1，距写结果 ")));
-            Check("释放：日志=扫码结果保留 1 供 PLC 随时读取（下一件开始时才复位 0）",
-                relLogs.Any(s => s.Contains("PLC 已复位扫码请求，扫码结果保留 1 供 PLC 随时读取（下一件开始时才复位 0）")));
+            Check("释放：日志=扫码结果保留 1 供 PLC 随时读取（整件检测完成时清零 0；下一件受理时也会兜底清 0）",
+                relLogs.Any(s => s.Contains("PLC 已复位扫码请求，扫码结果保留 1 供 PLC 随时读取（整件检测完成时清零 0；下一件受理时也会兜底清 0）")));
             Check("释放：通道完成日志含 SN=SN-NEW-1", relLogs.Any(s => s.Contains("扫码通道已完成并释放：SN=SN-NEW-1")));
             Check("释放后：IsScanChannelActive == false 且 IsWaitingForSerial == false",
                 !coord.IsScanChannelActive && !coord.IsWaitingForSerial);
@@ -6955,7 +7137,7 @@ internal static class TestRunner
             int pollAt = coordSrc.IndexOf("private void PollNewRequest()", StringComparison.Ordinal);
             int healthAt = coordSrc.IndexOf("private void NotePlcReadHealth(", StringComparison.Ordinal);
             string pollBody = pollAt >= 0 && healthAt > pollAt ? coordSrc.Substring(pollAt, healthAt - pollAt) : "";
-            int doEndAt = coordSrc.IndexOf("private void LogPieceProgress(", doShotAt, StringComparison.Ordinal);
+            int doEndAt = coordSrc.IndexOf("private bool LogPieceProgress(", doShotAt, StringComparison.Ordinal);
             string shotBody = doShotAt >= 0 && doEndAt > doShotAt ? coordSrc.Substring(doShotAt, doEndAt - doShotAt) : "";
             Check("源码锚点可切出（StepCameraChannel / PollNewRequest / DoCameraShot）",
                 stepBody.Length > 0 && pollBody.Length > 0 && shotBody.Length > 0);

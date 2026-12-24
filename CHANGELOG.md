@@ -1,5 +1,84 @@
 # 版本改动记录
 
+## V3.0.16（2026-12-24）一轮做完（整件检测完成）或手动【结算本件】时清零扫码结果 40004，防 PLC 把上一件残留误当本件结果（漏触发）
+
+> **来源（2026-12-24 现场日志 + PLC 反馈）**：PLC 明确"**做完一轮需要把扫码结果清零**，不然会导致
+> 扫码触发的时序和下相机点位触发的时序出现问题（漏触发）"。
+> **现场日志证据（件 #5 开始前后）**：
+> ```
+> 21:02:39.171 PLC 主站写入 D1（协议 40001）：0 → 1（扫码请求）
+> 21:02:39.191 扫码结果写入审计：D4（协议 40004）写前=1 → 写入=0 → 立即回读=0（原因=新件开始（上一件曾写 1））
+> 21:02:39.192 扫码枪(TCP)触发指令已发送：LON
+> 21:02:39.271 PLC 主站写入 D1（协议 40001）：1 → 0（扫码请求）   ← 结果还没写出来（39.299 才写 1）
+> 21:02:39.299 扫码结果写入审计：D4（协议 40004）写前=0 → 写入=1
+> 21:02:41.970 PLC 主站写入 D3（协议 40003）：0 → 2（相机[下相机] 拍照请求） ← 下相机点位1 漏掉
+> ```
+> **根因**：V3.0.9 把 40004 清零点放在「下一件 BeginScanChannel 受理 40001=1 时」。但 PLC 写
+> 40001=1 的瞬间到上位机轮询读到（≤PollMs=100ms）再清 0 之间，40004 仍挂着上一件的 1——PLC 在
+> 这 0~100ms 窗口里读到旧 1 就误判"扫码已完成"、提前复位 40001 并推进状态机 → 扫码触发与下相机
+> 点位触发时序错位（本案下相机点位1 被漏掉）。日志里 PLC 在 39.271（结果写入前 28ms）就复位
+> 40001 即是该误判的直接证据。
+
+### 改动范围
+
+1. **`Services/ProductionCoordinator.cs` — 整件检测完成（所有应检点位全部有结果 = 一轮做完）时清零 40004**
+   - `LogPieceProgress` 由 `void` 改 `bool`：返回 true = **本次调用恰好凑满整件（首次）**；
+     "是否完成/是否已打汇总/整件判定" 全部收进 `_pieceLogLock` 锁内一次判定置位（两相机并发
+     Task 同时收尾时也只有一个调用方能拿到 true；旧写法在锁外判 `_pieceSummaryLogged` 有竞争）。
+     方法体内**仍不写任何 PLC**（纯观测红线，㊲ 组切片断言守住）。
+   - `DoCameraShot` finally：`LogPieceProgress(...)` 返回 true 时登记 `_scanResultClearPieceSeq =
+     pieceSeqAtStart; _scanResultClearCause = "整件检测完成"; _scanResultClearPending = true;`
+     （先记件号/归因再置 volatile 标志）。
+   - 新增 `FlushScanResultClearAfterPiece()`（轮询线程调用）：消费待清标志 → 件号不符（已进入
+     下一件，BeginScanChannel 已清 0/可能写了新结果）只丢弃标志绝不覆盖新件 → 件号相符才
+     `SetNextScanResultReason("整件检测完成清零…")` + `_plc.WriteScanResult(0)` +
+     `_scanResultWritten = 0` + `_scanResultWriteUtc = default`，并打件轨迹日志
+     `【件轨迹】#N 整件检测完成 → 扫码结果 40004 已清零 0（清掉本件留下的 1）…`。
+     **为什么放轮询线程**：40004 的所有写入收口在同一条轮询线程（与 BeginScanChannel /
+     StepScanChannel 串行），不引入拍照 Task 与轮询线程抢写 40004 的竞态。
+   - `PollNewRequest()` 在磨合期判定之后、认领任何新请求之前调用 `FlushScanResultClearAfterPiece()`
+     （先清上一轮残留，再让 PLC 下一轮的 40001=1 进来）。
+   - **不变的红线**：`StepScanChannel` 释放分支仍**绝不清 0**（V3.0.9 现场事故：PLC 先复位 40001
+     再读 40004，清 0 会抢掉结果）；`BeginScanChannel` 仍**无条件**字面 `_plc.WriteScanResult(0);`
+     兜底（上件未完成整件就换新件 / 协调器重建后从站挂旧值），并清掉上一件遗留的待清登记；
+     释放日志文案改为 `…扫码结果保留 N 供 PLC 随时读取（整件检测完成时清零 0；下一件受理时也会兜底清 0）`。
+   - 为什么整件完成时清 0 安全：此时所有点位早已拍完，PLC 必然已读走并消费了本件的扫码结果
+     （不像通道释放时可能还在"复位请求→读结果"之间）。
+   - **手动【结算本件】也清 0（整件未凑满就收尾的场合）**：`MainForm.SettleCurrentPiece` 在
+     `_s7Relay.ForceSettleCurrentPiece(...)` 返回 settled=true 之后调新增的
+     `ProductionCoordinator.RequestScanResultClearAfterManualSettle()`（public，UI 线程登记
+     `_scanResultClearPieceSeq = Volatile.Read(ref _pieceSeq)` + `_scanResultClearCause = "手动结算"` +
+     pending=true）→ 轮询线程走同一条 `FlushScanResultClearAfterPiece` 清 0（审计原因
+     「手动结算清零（清掉本轮残留 N）」、件轨迹日志「手动结算 → 扫码结果 40004 已清零 0」；
+     同样带件号守卫，处理前已进入下一件则只丢弃标志、不覆盖新件结果）。为什么不补这刀不够：
+     整件检测完成的自动清 0 只在"所有应检点位全部有结果"时发生；现场测试只拍几个点位、PLC 漏发
+     某点位、相机故障提前收工等靠【结算本件】收尾的场景整件永远不会凑满，40004 残留 1 的窗口
+     就还在（手动结算 = 本轮定稿/结束，后续点位不再计入）。
+2. **回归锁**
+   - `TestRunner.cs` ㊲ 组：`LogPieceProgress` 返回 false（1/2 拍、跳过(3)、同拍重发）/ true（凑满应检集合）
+     4 条返回值断言；两处 `private void LogPieceProgress` 源码切片改 `private bool LogPieceProgress`。
+   - ㊳ 组新增 ②-b 行为块 + 源码锚点（共 +33 条 → 50 条）：未完成整件不清 0 / 凑满返回 true 且
+     LogPieceProgress 自身不写 40004 / Flush 清 0 + `_scanResultWritten=0` + 写时刻重置 + 审计原因 +
+     件轨迹日志 / 幂等 / 件号守卫（新件结果 1 不被覆盖）/ BeginScanChannel 清遗留登记 / 源码：
+     Flush 可切出且含写 0+件号守卫、PollNewRequest 调 Flush、DoCameraShot finally 登记件号+归因+标志；
+     **手动结算清零行为 9 条**（`RequestScanResultClearAfterManualSettle` 登记件号/标志 → Flush 清 0 +
+     状态归 0 + 审计原因「手动结算清零（清掉本轮残留 1）」+ 日志「手动结算 → 扫码结果 40004 已清零 0」/
+     件号前进不覆盖新件结果）+ 源码锚点 2 条（Coordinator 有 public
+     `RequestScanResultClearAfterManualSettle` / `MainForm.SettleCurrentPiece` 结算成功后调它）。
+   - ㊴ 组：释放日志文案断言同步为 V3.0.16 文案。
+3. 程序集版本 `3.0.15.0 → 3.0.16.0`；文档同步：`AGENTS.md`（PLC 握手协议红线 V3.0.16 段 / 测试数
+   1700 → 1737）、`docs/IrisVision.md`（§5.5 表 + §5.3 时序图说明 + §1 结算本件 + 第八部分 V3.0.16）、
+   `README.md`（版本徽章 / 业务流图 / 亮点段）、`.opencode/skills/irisvision-test/SKILL.md`（e2e 口径注）。
+
+### 验证
+
+- Debug 构建 0 error；`run-all.ps1` 全量通过（构建 + 1737 条回归 + 795 条 UI + 两轮冒烟，38.4s；回归 1737 PASS / 0 FAIL）。
+- `build-obfuscated.ps1 -VersionTag 3.0.16` 出包（IL 探针 `BAD_METHODS=0`，zip 含 `KxSecurityNative.dll`）；
+  `run-e2e-obf.ps1` 对混淆产物 **43/43** 通过：e2e 把 U171-A 缩成 2 个应检点位（两台相机各 1 拍），
+  第一件拍完 2 拍即整件检测完成 → 新增/更新断言验证 40004 清 0（`wait_until(40004==0)`、第二件开始前
+  为干净 0、日志「整件检测完成 → 扫码结果 40004 已清零 0」、审计原因「整件检测完成清零（一轮做完清 0，清掉上一轮残留 1）」
+  且不再出现"上一件曾写 1"兜底分支）；`e2e-mock.py --keep` 顺带把被测 `Logs/Config` 拷到工作目录便于事后排查。
+
 ## V3.0.15（2026-12-24）修复授权窗"无法加载 KxSecurityNative.dll"：宿主显式锁定 64 位进程（Prefer32Bit=false）
 
 > **现象（2026-12-24 截图）**：【设置】→【软件授权】激活状态显示"无法读取本机设备指纹"，
