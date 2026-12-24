@@ -983,15 +983,32 @@ internal static class TestRunner
             Eq("BeginPiece 后判定未出（resultReady=false）", false, ReadPrivateBool(agg, "_resultReady"));
             agg.SetResult(1, 2, 1);                  // 点位 上2/1 OK
             Eq("拍 1/3 点位：仍未结算", false, ReadPrivateBool(agg, "_resultReady"));
-            agg.SetResult(2, 2, 2);                  // 点位 上2/2 NG
-            Eq("拍 2/3 点位：仍未结算", false, ReadPrivateBool(agg, "_resultReady"));
+            agg.SetResult(1, 2, 2);                  // 点位 上2/2 OK（全 OK 件：仍要等收齐）
+            Eq("拍 2/3 点位（全 OK）：仍未结算", false, ReadPrivateBool(agg, "_resultReady"));
             // 重复上报同一点位（PLC 重发/握手重试）：只合并判定，不推进进度
             agg.SetResult(1, 2, 2);
             Eq("重复上报不推进进度（仍 2/3，_resultReady=false）", false, ReadPrivateBool(agg, "_resultReady"));
             agg.SetResult(1, 1, 1);                  // 点位 下1/1 OK（收齐）
             Eq("收齐 3 个点位：已结算", true, ReadPrivateBool(agg, "_resultReady"));
-            Eq("NG 优先：整件判定=NG(2)（重复上报的 OK 不能抹掉前面的 NG）",
-                2, ReadPrivateInt(agg, "_result"));
+            Eq("全 OK 收齐：整件判定=OK(1)", 1, ReadPrivateInt(agg, "_result"));
+
+            // 【V3.0.17 NG 早发】NG 优先不可回退 → 一旦出现 NG，整件判定已确定为 NG(2)，
+            // 立即结算入队发 MES，不再等剩余点位（现场 2026-12-24 日志：首个点位 NG 也要等 ~55s 全拍完才发）。
+            var pieceNgEarly = new List<StationKey>
+            {
+                new StationKey(2, 1), new StationKey(2, 2), new StationKey(1, 1)
+            };
+            agg.BeginPiece(pieceNgEarly, "SN-NGEARLY");
+            agg.SetResult(1, 2, 1);                  // 上2/1 OK → 1/3
+            Eq("NG 早发前：全 OK 进度 1/3 尚未结算", false, ReadPrivateBool(agg, "_resultReady"));
+            agg.SetResult(2, 2, 2);                  // 上2/2 NG → 2/3 出现 NG → 立即结算
+            Eq("NG 早发：出现 NG 后不等剩余点位立即结算（_resultReady=true）", true, ReadPrivateBool(agg, "_resultReady"));
+            Eq("NG 早发：整件判定=NG(2)", 2, ReadPrivateInt(agg, "_result"));
+            var pendingNgEarly = ReadPendingResults(agg);
+            Check("NG 早发：已入待发送队列（队尾 NG）",
+                pendingNgEarly.Count > 0 && pendingNgEarly[pendingNgEarly.Count - 1] == 2);
+            agg.SetResult(1, 1, 1);                  // 晚到的剩余点位（OK）不能改判
+            Eq("NG 早发后晚到点位不改写判定（仍 NG(2)）", 2, ReadPrivateInt(agg, "_result"));
 
             // 不在应检清单内的点位：忽略，不推进进度（防型号切换瞬间的脏请求提前凑满）
             var pieceB = new List<StationKey> { new StationKey(2, 1), new StationKey(2, 2) };
@@ -1017,8 +1034,8 @@ internal static class TestRunner
             // 同 SN 重做（打手动后重扫 / 某点位 NG 重拍）：上一批作废、重新从第一个点位累计
             var pieceC = new List<StationKey> { new StationKey(2, 1), new StationKey(2, 2) };
             agg.BeginPiece(pieceC, "SN-C");
-            agg.SetResult(2, 2, 1);                  // 第一个点位 NG
-            Eq("重做前：未结算", false, ReadPrivateBool(agg, "_resultReady"));
+            agg.SetResult(2, 2, 1);                  // 第一个点位 NG → V3.0.17 NG 早发已结算
+            Eq("重做前：NG 早发已结算（_resultReady=true）", true, ReadPrivateBool(agg, "_resultReady"));
             agg.BeginPiece(pieceC, "SN-C");          // 同 SN 重新扫码 → 作废上一批
             Eq("同 SN 重做：上一批作废，进度归零（未结算）", false, ReadPrivateBool(agg, "_resultReady"));
             agg.SetResult(1, 2, 1);
@@ -1028,13 +1045,13 @@ internal static class TestRunner
             // 下一件到达时上一批没拍完：按已检测结果结算（绝不丢数据）
             var pieceD = new List<StationKey> { new StationKey(2, 1), new StationKey(2, 2) };
             agg.BeginPiece(pieceD, "SN-D");
-            agg.SetResult(2, 2, 1);                  // 只拍 1/2，且 NG
-            Eq("下一件前：未结算", false, ReadPrivateBool(agg, "_resultReady"));
+            agg.SetResult(2, 2, 1);                  // 只拍 1/2，且 NG → NG 早发立即结算入队
+            Eq("下一件前：NG 早发已结算", true, ReadPrivateBool(agg, "_resultReady"));
             agg.BeginPiece(new List<StationKey> { new StationKey(2, 1) }, "SN-E");   // 新 SN 到达
             // 上一批的结算结果进"待发送队列"（V2.18.5）：_result/_resultReady 已被新件重置，
             // 所以要看队尾那条记录，而不是读 _result（那永远是当前新件的 0）。
             var pendingAfterNext = ReadPendingResults(agg);
-            Check("新 SN 到达：上一批按已拍结果结算并入队", pendingAfterNext.Count > 0);
+            Check("新 SN 到达：上一批结算记录在待发送队列（NG 已入队）", pendingAfterNext.Count > 0);
             Eq("上一批判定=NG(2)（只拍了一个点位，NG 优先）",
                 2, pendingAfterNext[pendingAfterNext.Count - 1]);
 
@@ -1042,8 +1059,8 @@ internal static class TestRunner
             var pieceF = new List<StationKey> { new StationKey(2, 1), new StationKey(2, 2) };
             agg.BeginPiece(pieceF, "SN-F");
             agg.SetResult(1, 2, 1);                  // 点位1 OK
-            agg.SetStationFailed(2, 2);              // 点位2 触发/切程序失败 → 按 NG
-            Eq("失败点位计入后收齐：已结算", true, ReadPrivateBool(agg, "_resultReady"));
+            agg.SetStationFailed(2, 2);              // 点位2 触发/切程序失败 → 按 NG → NG 早发结算
+            Eq("失败点位按 NG 计入并触发结算：已结算", true, ReadPrivateBool(agg, "_resultReady"));
             Eq("失败点位让整件判 NG(2)", 2, ReadPrivateInt(agg, "_result"));
 
             // 手动强制结算（ForceSettleCurrentPiece，V2.18.5；V2.18.12 加带摘要的重载）
@@ -1200,6 +1217,71 @@ internal static class TestRunner
         }
         catch (Exception ex) { Check("PerStation 清零语义测试不应抛异常 (异常:" + ex.GetType().Name + ")", false); }
         finally { clrPer.Dispose(); }
+
+        // ⑮-c V3.0.17 写入时机优化（缩短 MES 等待）：
+        //   ① 整件结算入队 / NG 早发 / 新件清零 → 立刻 WakeWriteNow() 把写线程下一拍提前到 1ms
+        //      （不再等 WriteIntervalMs=200ms 整拍；现场日志实测整件完成→写 DB1 原延迟 34~191ms）。
+        //   ② 行为验证：注入一个 5000ms 周期的定时器，调 SetResult/BeginPiece 后 300ms 内必被提前触发。
+        //   ③ 源码锚点：WakeWriteNow 存在且在 SetResultCore/BeginPiece/ForceSettleCurrentPiece 调用；
+        //      NG 早发判据行在 SetResultCore 里（防后人删掉早发/唤醒又退回"等全拍完才发 MES"）。
+        Group("㉓-d V3.0.17 写入时机优化（结算/NG早发/新件清零立刻唤醒写线程 + NG 早发）");
+        {
+            const BindingFlags WNF = BindingFlags.NonPublic | BindingFlags.Instance;
+            var wake = new S7RelayService(new S7RelayConfig
+            {
+                Enabled = true, IpAddress = "127.0.0.1", TimeoutMs = 500,
+                WriteIntervalMs = 5000, ResultMode = S7ResultModes.Aggregate, ClearOnNewPiece = true
+            });
+            int fired = 0;
+            try
+            {
+                var timer = new System.Threading.Timer(_ => Interlocked.Increment(ref fired), null, 5000, 5000);
+                typeof(S7RelayService).GetField("_writeTimer", WNF).SetValue(wake, timer);
+                Check("注入探针定时器：5000ms 周期未到前 fired=0", Volatile.Read(ref fired) == 0);
+
+                // ① 新件清零（BeginPiece 置 _needClear）→ 立刻唤醒
+                wake.BeginPiece(new List<StationKey> { new StationKey(2, 1), new StationKey(2, 2) }, "SN-WAKE");
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                while (Volatile.Read(ref fired) == 0 && sw.ElapsedMilliseconds < 800) Thread.Sleep(10);
+                Check("① 新件清零也立刻唤醒写线程（BeginPiece 后 fired>0，不等 5000ms 周期）", Volatile.Read(ref fired) > 0);
+
+                // ② 未结算（全 OK 只拍 1/2）→ 不唤醒
+                Interlocked.Exchange(ref fired, 0);
+                wake.SetResult(1, 2, 1);
+                Thread.Sleep(120);
+                Check("② 尚未结算：不唤醒写线程（fired 仍 0）", Volatile.Read(ref fired) == 0);
+
+                // ③ 收齐（2/2 全 OK）→ 结算入队 → 立刻唤醒
+                wake.SetResult(1, 2, 2);
+                sw.Restart();
+                while (Volatile.Read(ref fired) == 0 && sw.ElapsedMilliseconds < 800) Thread.Sleep(10);
+                Check("③ 整件结算入队后立刻唤醒写线程（不等 WriteIntervalMs=5000ms）", Volatile.Read(ref fired) > 0);
+
+                // ④ NG 早发：新批次只拍 1/2 就 NG → 立即结算 + 立刻唤醒
+                Interlocked.Exchange(ref fired, 0);
+                wake.BeginPiece(new List<StationKey> { new StationKey(2, 1), new StationKey(2, 2) }, "SN-WAKE-NG");
+                Interlocked.Exchange(ref fired, 0);   // 清掉新件清零触发的唤醒，只看 NG 早发
+                wake.SetResult(2, 2, 2);
+                sw.Restart();
+                while (Volatile.Read(ref fired) == 0 && sw.ElapsedMilliseconds < 800) Thread.Sleep(10);
+                Check("④ NG 早发：出现 NG 立即结算并唤醒写线程（不等剩余点位/不等周期）", Volatile.Read(ref fired) > 0);
+            }
+            catch (Exception ex) { Check("唤醒写线程行为测试不应抛异常 (异常:" + ex.GetType().Name + ")", false); }
+            finally { wake.Dispose(); }
+        }
+
+        string s7Path = Path.Combine(Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, @"..\..\..")), @"IrisVision\Services\S7RelayService.cs");
+        string s7Src = File.Exists(s7Path) ? File.ReadAllText(s7Path, Encoding.UTF8) : "";
+        Check("源码可读：S7RelayService.cs", s7Src.Length > 0);
+        Check("源码 S7RelayService：WakeWriteNow 方法存在（Timer.Change(1, period)）",
+            s7Src.Contains("private void WakeWriteNow()") && s7Src.Contains("t.Change(1, period)"));
+        Check("源码 S7RelayService：SetResultCore 入队后调用 WakeWriteNow",
+            s7Src.Contains("if (enqueued) WakeWriteNow();"));
+        Check("源码 S7RelayService：BeginPiece / ForceSettleCurrentPiece 也唤醒写线程",
+            s7Src.Contains("if (wakeWrite) WakeWriteNow();") && s7Src.Contains("if (settled) WakeWriteNow();"));
+        Check("源码 S7RelayService：NG 早发判据（_aggNg && !_resultReady && _expectedStations.Count > 0）",
+            s7Src.Contains("bool ngEarly = _aggNg && !_resultReady && _expectedStations.Count > 0;")
+            && s7Src.Contains("本件出现 NG → 整件判定已确定为 NG(2)"));
 
         // ⑯ S7 信号编解码（V2.18.6 引入 / V2.18.7 改按位 / V2.18.8 按点表真实类型 / V2.18.9 String[18]）
         // 【为什么单独测】测试页"手发信号"要现场可见即所得，字节一旦写错就是整晚排查：
@@ -7110,9 +7192,9 @@ internal static class TestRunner
             InvokePrivateInstance(coord, "PollNewRequest");
             Eq("跨相机并行：上相机取图忙不挡下相机请求（下相机通道被受理）", 1, (int)fActive.GetValue(coord));
             Eq("跨相机并行：挂起的上相机点位仍在记录", 3, blocked[0]);
-            Eq("下相机 skip 受理：_chStep=1", 1, (int)fStep.GetValue(coord));
+            Eq("下相机 skip 受理：V3.0.17 当拍写 3 并直接进 step2（不等下一拍）", 2, (int)fStep.GetValue(coord));
             ushort dnResVal; plc.ReadRegister(dnRes, out dnResVal);
-            Eq("下相机 skip 受理：结果寄存器先清 0（step1 再写 3）", 0, (int)dnResVal);
+            Eq("下相机 skip 受理：结果寄存器当拍已写 3（跳过）", 3, (int)dnResVal);
 
             // ══ ④ 同相机取图收尾（_imageBusy 清 0）后，挂起请求恢复受理 ══
             plc.WriteRegister(upReq, 2);
@@ -7149,6 +7231,9 @@ internal static class TestRunner
                 && pollBody.Contains("AnyImageBusy()"));
             Check("源码 DoCameraShot：finally 清 _imageBusy（同相机照片管线串行把关）",
                 shotBody.Contains("Interlocked.Exchange(ref _imageBusy[camIdx], 0);"));
+            Check("源码 BeginCameraChannel：skip(3) 当拍写 3 并进 step2（V3.0.17 省每禁用点 100ms）",
+                coordSrc.Contains("_plc.WriteCameraResult(_cameraCfgs[camIdx], 3);")
+                && coordSrc.Contains("ChanResult = -1,          // 已在受理当拍写完"));
             Check("源码 DoCameraShot：全局序号原子自增（跨相机并发 Task 不抢号）",
                 coordSrc.Contains("Interlocked.Increment(ref _seqNo)"));
             Check("源码 LoadThumbnailSafe：跳过图像校验 + HighQualityBilinear + PArgb（出图提速）",

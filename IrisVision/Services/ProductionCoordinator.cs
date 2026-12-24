@@ -1509,22 +1509,31 @@ namespace IrisVision.Services
             string camLabel = CameraLabel(camIdx);
             if (skip)
             {
-                // 点位禁用/无相机：不拍照、不显示、不计数，直接写结果 3（跳过）告诉 PLC 走下一工位
-                _shot = new ShotState
+                // 点位禁用/无相机：不拍照、不显示、不计数，直接写结果 3（跳过）告诉 PLC 走下一工位。
+                // 【V3.0.17 当拍即写】旧实现只设 ChanResult=3 + _chStep=1，要等下一个 100ms 轮询拍
+                // 才由 StepCameraChannel 步骤1 把 3 写进 PLC——每个禁用点位白等一拍（现场 Z121-A 每件
+                // 仍有 12/14/15/16/17 五个禁用点位被 PLC 逐个请求，合计多等 ~0.5s/件）。
+                // 现在受理当拍直接写 3 并进步骤2 等复位（与拍照点位的"判定即写"同一原则）。
+                var skipShot = new ShotState
                 {
                     CamIdx = camIdx,
                     StationNo = stationNo,
                     WindowIndex = windowIndex,
-                    ChanResult = 3,
+                    ChanResult = -1,          // 已在受理当拍写完，步骤1 不再重复写
                     TaskDone = true
                 };
-                _chStep = 1;
+                _shot = skipShot;
+                _plc.WriteCameraResult(_cameraCfgs[camIdx], 3);
+                Interlocked.Exchange(ref skipShot.ResultWriteTicks, DateTime.UtcNow.Ticks);
+                _chStep = 2;
                 LogHelper.Info($"点位{stationNo} 已禁用或无相机，上报跳过(3)（{camLabel}）");
                 // 【V3.0.7 件轨迹】跳过不进应检账本（否则会把分母顶满、提前打"整件完成"）。
                 // 现场若看到这条，说明 PLC 发了一个本型号不拍的请求，属"多发请求"而非"漏拍"。
                 LogHelper.Info($"【件轨迹】#{_pieceSeq} 点位{stationNo}（{camLabel}）跳过：窗口禁用/未配，"
                     + "上报 3，不计入本件应检分母");
                 SetState($"点位{stationNo} 已禁用，跳过拍照", $"Point {stationNo} disabled, shot skipped");
+                SetState($"点位{stationNo} 已上报结果(3)，等待 PLC 复位请求", $"Point {stationNo} result(3) sent, waiting for PLC reset");
+                LogHelper.Info($"相机[{camLabel}] 点位{stationNo} step1 兜底补写结果(3)到 D{_cameraCfgs[camIdx].PlcResultAddress}");
                 return;
             }
 
@@ -1645,11 +1654,12 @@ namespace IrisVision.Services
 
             if (_chStep == 1)
             {
-                // 步骤1：判定已出结果（1=OK / 2=NG / 3=跳过）→ 写本相机通道的结果寄存器。
+                // 步骤1：判定已出结果（1=OK / 2=NG）→ 写本相机通道的结果寄存器。
                 // 【V2.13.7 判定即写】Task 里判定（T2）一返回就 WriteCameraResult 立即落 PLC，
                 // 不等取图/归档（图是异步补的）。这里由轮询线程兜底再写一次（幂等，值不变）：
-                //   ① 万一 Task 提前写失败，这里补上；② skip 分支（ChanResult=3）没有 Task，
-                //      只有这里能写。写完后进 step2 等 PLC 复位请求。
+                // 万一 Task 提前写失败，这里补上；写完后进 step2 等 PLC 复位请求。
+                // 【V3.0.17】skip(3) 分支已在 BeginCameraChannel 受理当拍直接写完并置 _chStep=2，
+                // 不再经过这里（省掉每禁用点位 100ms 的一拍等待）。
                 int code = shot.ChanResult;
                 if (code >= 0)
                 {

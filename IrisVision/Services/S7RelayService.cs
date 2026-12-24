@@ -48,7 +48,7 @@ namespace IrisVision.Services
     /// │  ─────────────────                ────────────────                 ────── │
     /// │  扫码/补录 ──BeginPiece(清单,SN)─►  重置本批应检点位集合               │
     /// │  点位判定   ──SetResult/失败────►  累加已完成点位（去重/NG 优先）       │
-    /// │                                    │ 集合补齐/下一件/手动/超长兜底 → 结算 │
+    /// │                                    │ 集合补齐/NG 早发/下一件/手动/超长 → 结算│
     /// │                                    ▼                                 │
     /// │                                  待发送队列 _pending（逐件发，不互相覆盖）│
     /// │                                    │                                 │
@@ -288,6 +288,35 @@ namespace IrisVision.Services
         }
 
         /// <summary>
+        /// 【V3.0.17】业务侧刚产生"要写进 DB1 的新数据"时，立刻把后台写线程的下一次触发提前到 1ms 后，
+        /// 不再干等 WriteIntervalMs（默认 200ms）整拍。
+        ///
+        /// 【为什么需要】现场日志实测：整件 16/16 到齐（S7 结算入队）→ 写 DB1 并置 Read_ready
+        /// 要等 34~191ms（赶上 200ms 定时器的那一拍）；新件清零也一样。数据其实早已就绪，
+        /// 这段等待纯粹是"等定时器"——唤醒后"到齐→写 DB1"压缩到 ~1ms（加上写线程调度）。
+        ///
+        /// 【调用点（唯一入口，勿在别处另加）】
+        ///   - SetResultCore：Aggregate 收齐 / 从未 BeginPiece 的兜底 / PerStation 入队后；
+        ///   - BeginPiece：上一批未拍完结算入队、或新件清零标志置位后；
+        ///   - ForceSettleCurrentPiece：手动【结算本件】入队后。
+        ///
+        /// 【线程安全】Timer.Change 线程安全；WriteCycle 已有 _writing 重入令牌（上一轮没写完则跳过本轮，
+        /// 绝不会并发写 S7）；服务未 Start（_writeTimer==null）或已 Dispose（抛 ObjectDisposedException）
+        /// 时静默忽略——测试/未启用场景调用无副作用。
+        /// 【为什么只提前"下一次"、之后仍按 period】心跳/握手检查仍需周期节奏；结算/清零是事件驱动，
+        /// 只把这一拍提前即可，不改变 WriteIntervalMs 语义。
+        /// </summary>
+        private void WakeWriteNow()
+        {
+            Timer t = _writeTimer;
+            if (t == null) return;
+            int period = Math.Max(100, Math.Min(5000, _cfg.WriteIntervalMs));
+            try { t.Change(1, period); }
+            catch (ObjectDisposedException) { }
+            catch (InvalidOperationException) { }
+        }
+
+        /// <summary>
         /// 更新本件 SN（协调器 DeliverSerialNumber 调用，后台线程）。
         /// 只写缓存并标记"数据待取"，真正的写盘由后台线程按周期完成——微秒级返回，
         /// 绝不影响协调器的 40004 握手节拍。
@@ -327,7 +356,9 @@ namespace IrisVision.Services
         ///     重发 2 次 + 漏发 1 次，个数照样凑满，整件被当成"完整"发出去。
         ///   - 不在本件应检清单里的点位只记 WARN、不计入（型号切换瞬间/配置没更新的脏请求），
         ///     否则计数虚高会让本件提前结算、后面的真实点位被漏算。
-        /// 结算判据见 <see cref="IsPieceComplete"/>：已完成集合覆盖应检清单才结算。
+        /// 结算判据见 <see cref="IsPieceComplete"/>：已完成集合覆盖应检清单才结算（OK 件）；
+        /// 【V3.0.17 NG 早发】一旦本批出现 NG（NG 优先、不可回退），整件判定已确定为 NG(2)，
+        /// 立即结算入队发 MES，不再等剩余点位全部拍完（缩短现场等 MES 的时间）。
         /// </summary>
         /// <param name="code">判定：1=OK，其它=NG</param>
         /// <param name="cameraId">点位所属相机 ID（CameraConfig.CameraId）</param>
@@ -359,6 +390,7 @@ namespace IrisVision.Services
             int normalized = isOk ? 1 : 2;
             string log = null;   // 先在锁内拼好日志文本，锁外再写盘（日志 IO 不占业务锁）
             string warn = null;  // 队列溢出等异常告警，同样锁外写
+            bool enqueued = false; // V3.0.17：本次是否刚结算入队（锁外据此唤醒写线程，立刻写 DB1）
 
             if (!S7ResultModes.IsAggregate(_cfg.ResultMode))
             {
@@ -370,6 +402,7 @@ namespace IrisVision.Services
                     _result = normalized;
                     _resultReady = true;
                     warn = EnqueueSettledLocked(_serial, normalized);
+                    enqueued = true;
                 }
                 log = $"S7 中转：收到点位判定={ResultText(normalized)}"
                     + $"（ResultMode=PerStation，已入待发送队列，下个写入周期即写 DB{_cfg.DataBlock}.DBD{_cfg.ResultOffset}）";
@@ -386,6 +419,7 @@ namespace IrisVision.Services
                         _result = normalized;
                         _resultReady = true;
                         warn = EnqueueSettledLocked(_serial, normalized);
+                        enqueued = true;
                         log = $"S7 中转：收到判定={ResultText(normalized)}"
                             + "（从未 BeginPiece，按整件唯一一个点位立即结算）";
                     }
@@ -409,8 +443,9 @@ namespace IrisVision.Services
                         else
                         {
                             log = $"S7 中转：收到点位 {key} 判定={ResultText(normalized)}，但本批已结算"
-                                + $"（SN=\"{_pieceSerial}\"，判定={ResultText(_result)}），已忽略——"
-                                + "要重测请重新扫码（同 SN 重做会作废上一批并重新累计）";
+                                + $"（SN=\"{_pieceSerial}\"，判定={ResultText(_result)}"
+                                + (_result == 2 ? "，V3.0.17：NG 已提前结算" : "")
+                                + "），已忽略——要重测请重新扫码（同 SN 重做会作废上一批并重新累计）";
                         }
                     }
                     else if (!hasKey)
@@ -431,21 +466,46 @@ namespace IrisVision.Services
                         if (!isOk) _aggNg = true;   // 重复上报也要合并 NG（NG 优先绝不丢失）
                         _aggLastUtc = DateTime.UtcNow;
 
-                        if (!added)
-                        {
-                            // 重复点位：只合并判定，不推进计数（V2.18.5 去重核心）
-                            log = $"S7 中转：点位 {key} 重复上报（PLC 重发/握手重试），已去重——"
-                                + $"仅合并判定={ResultText(normalized)}，本件进度 {_doneStations.Count}/{_expectedStations.Count}";
-                        }
-                        else if (IsPieceComplete())
+                        bool complete = added && IsPieceComplete();
+                        // 【V3.0.17 NG 早发（缩短 MES 等待的关键优化）】
+                        // 现场 2026-12-24 日志：单件 16 个应检点位要拍 ~55 秒，而 S7 只在"全部点位到齐"
+                        // 才结算 → 首个点位就 NG 的件也要等 55 秒后才写 DB1（#1/#2 实测 54.6~54.7s）。
+                        // 但整件判定规则是"任一 NG 即 NG（NG 优先且不可回退）"——一旦本批已出现 NG，
+                        // 最终结论必然是 NG，剩余点位拍出什么都不会改变它。故 NG 一出现就立即结算入队发 MES。
+                        // 【与"缺 NG 点判 OK"的数据风险的区别】那只发生在"OK 件提前结算"——本分支只处理
+                        // 已出现 NG 的件，结论只会是 NG(2)、与最终一致；OK 件仍必须等应检集合全部到齐
+                        // （V2.18.5 红线不动：缺点位时不能把未检出的 NG 误判成 OK）。
+                        // 应检清单为空（点位数未知）时不走早发，仍按原兜底逻辑（无法确认这是整件判定）。
+                        bool ngEarly = _aggNg && !_resultReady && _expectedStations.Count > 0;
+
+                        if (complete)
                         {
                             // 所有点位都到齐 → 结算整件最终判定（NG 优先），并排进待发送队列
                             _result = _aggNg ? 2 : 1;
                             _resultReady = true;
                             warn = EnqueueSettledLocked(_pieceSerial, _result);
+                            enqueued = true;
                             log = $"S7 中转：本件 {_doneStations.Count}/{_expectedStations.Count} 个点位已全部完成，"
                                 + $"汇总判定={ResultText(_result)}"
                                 + $"（ResultMode=Aggregate，已入待发送队列，接下来写 DB{_cfg.DataBlock}.DBD{_cfg.ResultOffset}）";
+                        }
+                        else if (ngEarly)
+                        {
+                            // V3.0.17：NG 出现即结算（整件判定已确定为 NG(2)，不等剩余点位）
+                            _result = 2;
+                            _resultReady = true;
+                            warn = EnqueueSettledLocked(_pieceSerial, _result);
+                            enqueued = true;
+                            log = $"S7 中转：本件出现 NG → 整件判定已确定为 NG(2)（NG 优先不可回退），"
+                                + $"立即结算入队发 MES、不再等剩余点位"
+                                + $"（已收 {_doneStations.Count}/{_expectedStations.Count}，缺点位：{MissingStationsText()}；"
+                                + $"SN=\"{_pieceSerial}\"，ResultMode=Aggregate，接下来写 DB{_cfg.DataBlock}.DBD{_cfg.ResultOffset}）";
+                        }
+                        else if (!added)
+                        {
+                            // 重复点位：只合并判定，不推进计数（V2.18.5 去重核心）
+                            log = $"S7 中转：点位 {key} 重复上报（PLC 重发/握手重试），已去重——"
+                                + $"仅合并判定={ResultText(normalized)}，本件进度 {_doneStations.Count}/{_expectedStations.Count}";
                         }
                         else
                         {
@@ -459,6 +519,9 @@ namespace IrisVision.Services
 
             if (log != null) LogHelper.Info(log);
             if (warn != null) LogHelper.Warn(warn);
+            // V3.0.17：结算入队后立刻唤醒写线程（把"整件完成→写 DB1/READY"从最多等一个
+            // WriteIntervalMs=200ms 周期压到 ~1ms；现场日志实测原延迟 34~191ms）。
+            if (enqueued) WakeWriteNow();
         }
 
         /// <summary>
@@ -492,6 +555,8 @@ namespace IrisVision.Services
         /// 本件是否已收齐应检点位（Aggregate 结算判据，V2.18.5）。
         /// 由于 <see cref="_doneStations"/> 只收 <see cref="_expectedStations"/> 内的点位，
         /// 数量相等即"全部到齐"；清单为空（点位数未知）时永远返回 false，只靠兜底结算。
+        /// 【V3.0.17】本判据只管 OK 件的"收齐才结算"；NG 件在首个 NG 出现时即已结算入队
+        /// （NG 优先不可回退，见 SetResultCore 的 ngEarly 分支）。
         /// </summary>
         private bool IsPieceComplete()
         {
@@ -598,6 +663,7 @@ namespace IrisVision.Services
             string log = null;
             string warn = null;
             int expectedCount = 0;
+            bool wakeWrite = false;   // V3.0.17：本方法里结算上一批入队 / 置新件清零标志 → 锁外唤醒写线程
 
             lock (_stateLock)
             {
@@ -621,6 +687,7 @@ namespace IrisVision.Services
                         _result = _aggNg ? 2 : 1;
                         _resultReady = true;
                         warn = EnqueueSettledLocked(_pieceSerial, _result);
+                        wakeWrite = true;
                         log = $"S7 中转：下一件开始（新 SN=\"{s}\"），上一批只完成 {_doneStations.Count}/{_expectedStations.Count} 个点位，"
                             + $"按已检测结果结算判定={ResultText(_result)}（缺点位：{MissingStationsText()}）";
                     }
@@ -655,12 +722,14 @@ namespace IrisVision.Services
                 // 不置 READY）。仅 Aggregate + 配置开启时置位；真正的写由写线程在
                 // "队列空 + 不在等 MES 取走 + 本件未结算"的安全窗口执行（见 _needClear 字段注释）。
                 _needClear = _cfg.ClearOnNewPiece && S7ResultModes.IsAggregate(_cfg.ResultMode);
+                if (_needClear) wakeWrite = true;   // V3.0.17：新件清零也唤醒（不等一个周期）
             }
 
             if (log != null) LogHelper.Info(log);
             if (warn != null) LogHelper.Warn(warn);
             LogHelper.Info($"S7 中转：新批次开始——SN=\"{s}\"，应检 {expectedCount} 个点位"
                 + (expectedCount == 0 ? "（点位数未知，只靠下一批到达/超长兜底结算）" : ""));
+            if (wakeWrite) WakeWriteNow();   // V3.0.17：上一批入队 / 新件清零 → 立刻写 DB1
         }
 
         /// <summary>
@@ -713,6 +782,7 @@ namespace IrisVision.Services
             }
             if (log != null) LogHelper.Warn(log);
             if (warn != null) LogHelper.Warn(warn);
+            if (settled) WakeWriteNow();   // V3.0.17：手动结算入队 → 立刻写 DB1
             return settled;
         }
 
@@ -723,8 +793,9 @@ namespace IrisVision.Services
         /// 和"本件已经拍完"完全一样。若照 V2.18.1 的 3 秒空闲就结算，暂停超过 3 秒就会把
         /// "只拍了前几个点位"的结果提前发给 MES，恢复后剩余点位再也改不了这个结论。
         ///
-        /// 【现在的语义】结算主判据是"应检点位集合全部到齐"（<see cref="IsPieceComplete"/>），
-        /// 次判据是"下一批开始"（见 <see cref="BeginPiece"/>）。本方法只是最后一道自愈：
+        /// 【现在的语义】结算主判据是"应检点位集合全部到齐"（<see cref="IsPieceComplete"/>，OK 件）+
+        /// "出现 NG 即结算"（V3.0.17 NG 早发，NG 件），次判据是"下一批开始"（见 <see cref="BeginPiece"/>）。
+        /// 本方法只是最后一道自愈：
         /// 这一件彻底没人管了（相机全坏、产线散场、PLC 永久漏发），也保证 MES 最终能收到数据。
         /// 默认超时 5 分钟（配置 aggregateIdleMs），正常生产永远不会触发——它只兜异常。
         /// </summary>

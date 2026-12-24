@@ -6,11 +6,11 @@
 它派两台基恩士相机切程序开拍，每张图一个 OK/NG 徽标落进大屏窗口矩阵，
 判定立刻写回 PLC 放行，图片按 SN 全量归档。**
 
-![version](https://img.shields.io/badge/version-V3.0.16-blue)
+![version](https://img.shields.io/badge/version-V3.0.17-blue)
 ![framework](https://img.shields.io/badge/-.NET%20Framework%204.7.2%20WinForms-5C2D91?logo=dotnet)
 ![language](https://img.shields.io/badge/language-C%23%207.3-239120?logo=csharp)
 ![platform](https://img.shields.io/badge/platform-Windows-0078D6?logo=windows)
-![tests](https://img.shields.io/badge/tests-1737%20regression%20%2B%20795%20UI-passing)
+![tests](https://img.shields.io/badge/tests-1753%20regression%20%2B%20795%20UI-passing)
 
 Windows 桌面程序，第三方 DLL 随仓库 `libs/` 与 `ThirdParty/kaleidoscope` 子模块拷贝——
 **离线可编译，不依赖 NuGet**（首次拉代码先执行 `git submodule update --init`）。
@@ -235,6 +235,12 @@ PLC 写 40001=1（扫码请求）
 > **V3.0.16 一轮做完清零扫码结果 40004**：PLC 要求"做完一轮需要清零，否则扫码触发与下相机点位
 > 触发时序错位（漏触发）"；整件检测完成或操作员手动【结算本件】成功时轮询线程清 0，释放时仍保留
 > （V3.0.9），新件受理兜底清 0，详见 `CHANGELOG.md` V3.0.16。
+>
+> **V3.0.17 缩短 MES 上传等待**：现场日志显示 2 分钟来自整件检测 ~55s + PLC 件间隔（S7 上传本身
+> 1.5~2.5s）。上位机侧压掉三处等待：① **NG 早发**——整件判定任一 NG 即 NG 且不可回退，出现 NG
+> 立即结算发 MES，不再等剩余点位（现场首个点位就 NG 的件从 ~55s 缩到 ~2s；OK 件仍等应检集合
+> 全部到齐，红线不动）；② **结算/新件清零/手动结算后立刻唤醒写线程**（不等 200ms 写入周期）；
+> ③ 禁用/跳过点位(3) 受理当拍写结果（省 100ms/点）。详见 `CHANGELOG.md` V3.0.17。
 
 ## 现场设备对表
 

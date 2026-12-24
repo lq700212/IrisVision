@@ -1,5 +1,80 @@
 # 版本改动记录
 
+## V3.0.17（2026-12-24）缩短 MES 上传等待：NG 早发 + 结算/清零立刻唤醒写线程 + 跳过点位当拍写 3
+
+> **来源（现场反馈）**："MES 数据上传有点慢，要等 2 分钟"（现场日志 `Desktop\log\运行日志_20261224.log`，
+> 21:50~22:00，Z121-A 共 3 件）。
+>
+> **现场日志分析（先定位，再动手）**：
+> - **上传段本身不慢**：整件 16/16 到齐 → 写 DB1/READY → MES 回 COMPLETE 实测仅 **1.5~2.5 秒**——
+>   #1 21:53:06.964 结算 → 21:53:07.155 写 DB1 并置 READY → 21:53:09.217 MES COMPLETE；
+>   #2 21:55:08.395 → 21:55:10.860；#3 21:56:22.282 → 21:56:23.750。S7 中转段没有 2 分钟。
+> - **单件检测 ~55 秒**（#1 54.7s、#2 54.6s、#3 56.2s）：16 个应检点位 + 5 个禁用/未配点位
+>   （12/14/15/16/17，PLC 仍在逐个请求、上位机回 3 跳过），PLC 请求间隔 ~2.6s/次 占大头
+>   （上位机拍照 0.5~1s/点位）。
+> - **相邻两条 MES 记录间隔 ~2 分钟**（#1 21:53:09 → #2 21:55:10 = 121.6s）：#1 整件完成后 PLC
+>   隔 65 秒才发下一件 40001=1（日志里 `空闲等待 60s … PLC 未发扫码/拍照请求`）。属 PLC/产线节拍。
+>
+> **结论**：2 分钟 = **整件检测 55s + PLC 件间隔**（或客户 MES 自身刷新周期），不是上位机上传慢。
+> **但上位机侧确有可压缩的等待**，本次改三处：
+>
+> 1. **`Services/S7RelayService.cs` — NG 早发（最关键，NG 件从 ~55s → ~2s 到 MES）**
+>    - 旧逻辑：Aggregate 只在"应检点位集合全部到齐"才结算（`IsPieceComplete`）→ 首个点位就 NG 的件
+>      也要等 16 个点位全部拍完（#1/#2 实测 54.6~54.7s 才写 DB1 给 MES）。
+>    - 新逻辑（V3.0.17）：整件判定是"任一 NG 即 NG（NG 优先、不可回退）"——一旦本批已出现 NG
+>      （含 `SetStationFailed` 失败点位按 NG 计入），整件结论已确定是 NG(2)，**立即结算入队发 MES**，
+>      不再等剩余点位（`SetResultCore` 新增 `ngEarly = _aggNg && !_resultReady && _expectedStations.Count > 0` 分支）。
+>    - **红线不动**：OK 件仍必须等应检集合全部到齐才结算（缺点位时不能把未检出的 NG 误判成 OK，
+>      V2.18.5 红线）；应检清单为空/未知不走早发；已结算后晚到点位一律忽略不改写结论；协议/寄存器不变。
+>    - 日志：`S7 中转：本件出现 NG → 整件判定已确定为 NG(2)（NG 优先不可回退），立即结算入队发 MES、
+>      不再等剩余点位（已收 x/y，缺点位：…）`；已结算后晚到点位的忽略日志注明「V3.0.17：NG 已提前结算」。
+> 2. **`Services/S7RelayService.cs` — 结算/入队后立刻唤醒写线程（压掉 0~200ms 整拍等待）**
+>    - 新增 `WakeWriteNow()`：`Timer.Change(1, period)` 把后台写线程下一拍提前到 1ms 后
+>      （之后仍按 `writeIntervalMs` 周期跑，心跳/握手节奏不变；`_writing` 重入令牌 & null/Disposed 防护）。
+>    - 调用点：`SetResultCore`（Aggregate 收齐 / NG 早发 / 从未 BeginPiece 兜底 / PerStation 入队后）、
+>      `BeginPiece`（上一批结算入队 / 新件清零标志置位后）、`ForceSettleCurrentPiece`（手动结算入队后）。
+>    - 现场日志实测"整件完成→写 DB1/READY"原延迟 34~191ms（等 200ms 定时器整拍）→ 唤醒后 ~1ms 起。
+> 3. **`Services/ProductionCoordinator.cs` — 禁用/跳过点位(3) 受理当拍写结果**
+>    - `BeginCameraChannel` 的 `skip` 分支：原来设 `ChanResult=3, _chStep=1`，要等下一个 100ms
+>      轮询拍才由 `StepCameraChannel` 步骤1 写 3；现在**受理当拍直接 `WriteCameraResult(cfg, 3)`**
+>      并进 `_chStep=2` 等复位（与拍照点位"判定即写"同一原则），每个禁用点位省 ~100ms
+>      （Z121-A 每件 12/14/15/16/17 五个禁用点合计 ~0.5s/件）。
+>
+> **顺带发现（需现场/PLC 侧确认，未改代码）**：
+> - Z121-A 已从 V3.0.0 默认点位表移除 12/14/15/16/17，但 PLC 仍在逐点请求它们（回 3 后推进）——
+>   这些请求占用单件 ~12~14 秒；若 PLC 程序按新型号点位表去掉这 5 个请求，单件节拍可再缩 ~13s。
+> - 现场 MES 若对 DB1 的刷新/入库是 60 秒周期（文档 8.2.3：MES 连接验证周期 60s），最坏要等 1~2 个
+>   周期才在自家界面显示——日志里 MES 回 COMPLETE 仅 1.5~2.5s，说明 DB1 已被及时读走，后续显示
+>   延迟在 MES 侧，上位机无法再快。
+> - 现场日志 #2/#3 连续两件 SN 相同（`0789012612233057J`，先 NG 后 OK）——扫码枪读到旧码/未换码，
+>   与上传速度无关，但 MES 侧同 SN 两条记录值得留意。
+>
+> ### 改动范围
+>
+> 1. `IrisVision/Services/S7RelayService.cs`：`SetResultCore` 加 `enqueued`/`ngEarly`（NG 早发）、
+>    `BeginPiece`/`ForceSettleCurrentPiece` 唤醒、新增 `WakeWriteNow()`；注释同步（类头流程图 /
+>    `SetResultCore` / `IsPieceComplete` / `TrySettleAggregateByTimeout`）。
+> 2. `IrisVision/Services/ProductionCoordinator.cs`：`BeginCameraChannel` skip(3) 当拍写。
+> 3. **回归锁**：`TestRunner.cs` ㉓ 组 Aggregate 断言重排（全 OK 走收齐 + 新增 NG 早发断言 6 条）、
+>    新增 ㉓-d 组（行为 5 条：注入 5000ms 周期定时器验证新件清零/收齐/NG早发唤醒 + 未结算不唤醒；
+>    源码锚点 5 条：`WakeWriteNow`/`Timer.Change(1, period)`/调用点/`ngEarly` 判据）、
+>    ㊵ 组 skip(3) 断言同步（`_chStep=2` / 结果寄存器当拍=3）+ 源码锚点 1 条。
+> 4. 程序集版本 `3.0.16.0 → 3.0.17.0`；文档同步：`AGENTS.md`（S7 红线 V3.0.17 段）、
+>    `docs/IrisVision.md`（§1 结果发送粒度 / §5.5 Aggregate 判据段 / 第八部分 V3.0.17）、
+>    `README.md`（版本徽章 / S7 亮点）、`.opencode/skills/irisvision-test/SKILL.md`。
+>
+> ### 为什么这么改
+>
+> - 只"查日志说没问题"不解决现场体感——把上位机能压缩的等待全部压掉：NG 件不必等剩余点位
+>   （结论已不可变）、到齐即写 DB1（不等 200ms 定时器）、跳过点位当拍回 3。
+> - 不碰任何协议/寄存器/握手时序，不影响 PLC 节拍；OK 件、超长兜底、手动结算、同 SN 重做等既有语义不变。
+>
+> ### 验证
+>
+> - Debug 构建 0 error；`run-all.ps1` 全量通过（构建 + **1753** 条回归 + 795 条 UI + 两轮冒烟，39.5s；
+>   回归 1753 PASS / 0 FAIL）。按需：`-Module plc` 673 PASS（含 ㉓ 组 / ㉓-d 组 / ㊵ 组）、
+>   `-Module camera` 132 PASS。
+
 ## V3.0.16（2026-12-24）一轮做完（整件检测完成）或手动【结算本件】时清零扫码结果 40004，防 PLC 把上一件残留误当本件结果（漏触发）
 
 > **来源（2026-12-24 现场日志 + PLC 反馈）**：PLC 明确"**做完一轮需要把扫码结果清零**，不然会导致

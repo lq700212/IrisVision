@@ -805,6 +805,16 @@
   ⑫ **整件结算判据 = 应检点位集合全部到齐（V2.18.5 定稿，红线）**：`SetResult(code, cameraId, stationNo)`
   把点位记进 `_doneStations`，`IsPieceComplete()` 判断"已完成集合覆盖应检清单"才结算；**绝不能再回到
   "数已报点位个数"**——重发 2 次 + 漏发 1 次个数照样凑满，整件会被当成完整发出去（V2.18.1 隐患）。
+  **【V3.0.17 增补：NG 早发 + 立刻唤醒写线程】**（2026-12-24 现场" MES 上传慢/等 2 分钟"排查：日志实测上传段
+  1.5~2.5s、单件检测 ~55s、相邻件间隔 ~2 分钟）：① **NG 早发**——整件判定是"任一 NG 即 NG（NG 优先、
+  不可回退）"，一旦出现 NG（含 `SetStationFailed` 按 NG 计入）且应检清单已知（`_expectedStations.Count>0`）→
+  `SetResultCore` 的 `ngEarly = _aggNg && !_resultReady && _expectedStations.Count > 0` 分支**立即结算 NG(2)
+  入队发 MES，不等剩余点位**（OK 件仍必须等 `IsPieceComplete()` 集合全覆盖——红线不变，缺点位判 OK 的风险
+  只在 OK 件；应检清单为空不走早发）；② **`WakeWriteNow()`**（`Timer.Change(1, period)`）在 `SetResultCore`
+  入队后 / `BeginPiece` 上一批入队或 `_needClear` 置位后 / `ForceSettleCurrentPiece` 结算后调用——把后台写
+  线程下一拍提前到 1ms（不再等 `writeIntervalMs`=200ms 整拍，原实测 34~191ms）；③ `ProductionCoordinator.
+  BeginCameraChannel` 的 skip(3) 分支**受理当拍直接写 3 并 `_chStep=2`**（不再等下一拍 100ms，省 5×100ms/件）。
+  回归锚点 = TestRunner ㉓ Aggregate 断言（全 OK 收齐 + NG 早发）+ ㉓-d（注入 5000ms 计时器验证唤醒）+ ㊵ skip 断言。
   配套语义：① 重复点位只合并判定（NG 优先）不重复计数；② 清单外点位忽略并 WARN；③ 已结算后晚到的
   点位一律忽略（不改写已发结论，要重测请重新扫码）；④ 失败点位（切程序/T2/取图失败）走
   `SetStationFailed` 按 NG 计入，不得静默少一个；⑤ **结算与发送解耦**——结算只调 `EnqueueSettledLocked`
