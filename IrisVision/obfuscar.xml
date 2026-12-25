@@ -1,66 +1,81 @@
-<?xml version='1.0'?>
+<?xml version="1.0" encoding="utf-8"?>
 <!-- ============================================================
-     IrisVision 代码混淆配置（Obfuscar）
+     IrisVision 代码混淆配置（Obfuscar 2.2.50，模板文件）
      ============================================================
-     作用：把发布版 exe 的类名/方法名/字段名/字符串全部打乱，
-           让反编译工具（dnSpy/ILSpy）只能看到 A.a、A.b 之类无意义
-           的名字，提高逆向门槛，防止 0 成本复制业务逻辑。
-
-     用法：不要手动运行本配置文件，请用一键脚本
-           IrisVision\build-obfuscated.ps1（内部会先构建 Release，
-           再调用 tools\Obfuscar\Obfuscar.Console.exe 本配置）。
+     用法：不要手动运行本配置，请用一键发布脚本
+           IrisVision\build-obfuscated.ps1（内部先构建 Release，再调库统一入口
+           ThirdParty\kaleidoscope\Tools\obfuscate-host.ps1 消费本模板）。
            命令："& .\IrisVision\build-obfuscated.ps1"
-           产物目录：IrisVision\bin\Obfuscated\
+
+     占位符（由 obfuscate-host.ps1 按当次实际路径替换，不要写死路径）：
+       %IN_PATH%        Release 构建输出目录
+       %OUT_PATH%       混淆输出目录（bin\Obfuscated）
+       %LOG_FILE%       Obfuscar 日志（开头含重命名对照表，落 Mapping.log）
+       %FRAMEWORK_PATH% .NET Framework 4.7.2 引用程序集目录
+
+     V3.0.19 起同批混淆 5 个模块（库分层 + 宿主 exe 一并受保护）：
+       - Kaleidoscope.Core.dll / Stores.dll / Security.dll / Hsl.dll
+       - IrisVision.exe
+     不列入 Module 的一律不碰（Obfuscar 只输出列出的模块）：
+       - Kaleidoscope.UI.WinForms.dll：宿主多处按控件类型名/命名空间过滤
+         （UiRound 圆角约定、LoginForm 找 KxPillShell、AppTheme 跳过库命名空间），
+         混淆会破坏这些约定，必须原样保留，由 build-obfuscated.ps1 补拷。
+       - 第三方 dll（Newtonsoft.Json / NModbus / HslCommunication /
+         System.Data.SQLite）与原生 KxSecurityNative.dll：内部有反射或原生调用，
+         混淆必崩，由 build-obfuscated.ps1 在断言通过后原样补拷。
 
      铁律【不能混淆的范围】（改这里前先想清楚，混淆错会出大 bug）：
-       1) Models 命名空间（配置模型）：ConfigStore 用小驼峰把 AppConfig
-          序列化成 appconfig.json，属性名 = json 字段名。混淆属性名后，
-          新程序存出来的 json 字段名和旧配置文件对不上。现场旧配置
-          读不回来、再保存格式就全乱。所以 Models 整体跳过（含其全部
-          成员变量）。这就是下面 SkipNamespace 的作用。
-       2) 第三方 dll（Newtonsoft.Json.dll / NModbus.dll）：不放在 Module
-          列表里，Obfuscar 不会碰它们（它们内部有自己的反射/序列化，
-          混淆了必崩）。
-       3) Program 入口 / MainForm 等窗体类型：Obfuscar 自动保留入口
-          点方法（Program.Main），窗体之间是编译期 new 加事件绑定，
-          改成乱码名不影响编译期已解析的引用，可放心混淆。
+       1) 配置模型命名空间必须 SkipNamespace：
+          - IrisVision.Models*（宿主 AppConfig 等，小驼峰 JSON 字段名 = 属性名）
+          - Kaleidoscope.Models*（库配置模型，同样参与 JSON 序列化）
+          混淆属性名会让现场旧配置读不回、新配置字段错乱。
+       2) OkNgBadge 必须 SkipType：
+          AppTheme.cs 用 c.GetType().FullName == "IrisVision.Controls.OkNgBadge"
+          字符串判断跳过徽标上色；类型被改名会让该判断失效。
+       3) 第三方 dll 与 UI 控件库不在 Module 列表，Obfuscar 不会碰。
 
      调优项：
-       - 想保留 public API 名（方便对端反射对接）= 把 KeepPublicApi
-         改回 true；本项目无外部反射调用方，保持 false（全混淆）更强。
-       - HideStrings=false（V2.18.10 修复，2026-12-02 现场事故）：
-         Obfuscar 2.2.010716 的字符串加密会向部分方法注入【无效 IL】，
-         运行时 JIT 抛 InvalidProgramException（界面/日志显示
-         "公共语言运行时检测到无效的程序"）。实测坏掉 8 个方法：
-         - S7RelayService.FullRewriteNoLock（建连成功即调用 → 建连必炸
-           → 断线重连死循环 → MES 心跳一条都写不出去，现场事故根因）
-         - DeveloperModeForm 的 6 个按钮闭包（读取/写入/连接/扫码等）
-         - ReportForm.FillStationGrid（报表点位明细）
-         用 RuntimeHelpers.PrepareMethod 全量预编译验证：
-         HideStrings=true → 8 个方法 InvalidProgramException；
-         HideStrings=false → 全部方法 IL 合法。
-         修复方式：先关闭字符串加密恢复生产；**只有升级 Obfuscar 到
-         新版并跑完整 JIT 探针（BAD_METHODS=0）后，才允许重新开启**。
-         关闭后类名/方法名仍全量重命名，字符串以明文留在程序集里
-         （IP/指令可被 strings 搜到）——这是稳定性优先的取舍。
+       - KeepPublicApi=false + HidePrivateApi=true：所有类型/成员全量改名；
+         UseUnicodeNames=true（混淆名用难读字符）、SkipEnums=true。
+       - ReuseNames=false：不同实体不共用同名混淆名，崩溃栈更好辨认。
+       - HideStrings=true（V3.0.19 恢复开启）：旧版 Obfuscar 2.2.010716 的字符串加密
+         曾注入无效 IL（2026-12-02 V2.18.10 现场事故，坏掉 S7RelayService.FullRewriteNoLock
+         等 8 个方法）。升级到 2.2.50（库统一入口内置版本）后，实测 5 个模块全量 JIT
+         PrepareMethod 无坏方法（tools\Check-ObfuscatedIl.ps1 输出 BAD_METHODS=0），
+         故恢复字符串加密，防止 IP/相机指令被 strings 直接搜出。
+         改混淆器版本、改本配置或 Skip 规则后，必须走 build-obfuscated.ps1 的全量
+         JIT 探针，BAD_METHODS=0 才允许发布。
      ============================================================ -->
 <Obfuscator>
-  <!-- 输入 = Release 构建产物目录；输出 = 混淆发布目录（脚本会先清空重建） -->
-  <Var name="InPath" value="bin\Release" />
-  <Var name="OutPath" value="bin\Obfuscated" />
+  <Var name="InPath" value="%IN_PATH%" />
+  <Var name="OutPath" value="%OUT_PATH%" />
+  <Var name="LogFile" value="%LOG_FILE%" />
 
-  <!-- 混淆开关：把所有类型/成员（含 public）全部打乱重命名 -->
+  <!-- 全局混淆口径：全量改名 + 字符串加密；语义保留项见下方 Module / Skip -->
   <Var name="KeepPublicApi" value="false" />
   <Var name="HidePrivateApi" value="true" />
-  <!-- V2.18.10：Obfuscar 2.2 字符串加密会注入无效 IL（现场事故），必须先关；
-       升级混淆器并验证后才可改回 true，详见文件头说明。 -->
-  <Var name="HideStrings" value="false" />
-  <Var name="ReuseNames" value="true" />
+  <Var name="RenameProperties" value="true" />
+  <Var name="RenameEvents" value="true" />
+  <Var name="RenameFields" value="true" />
+  <Var name="HideStrings" value="true" />
+  <Var name="SkipEnums" value="true" />
+  <Var name="UseUnicodeNames" value="true" />
+  <Var name="ReuseNames" value="false" />
 
-  <!-- 只混淆本程序集；第三方 dll 不列入，保持原样 -->
-  <Module file="$(InPath)\IrisVision.exe">
-    <!-- 配置模型必须保留原名：属性名就是 appconfig.json 的字段名。
-         name 用通配符（不以 ^ 开头按通配符处理），* 匹配含子命名空间全部 -->
+  <!-- 引用程序集解析目录（由 obfuscate-host.ps1 自动定位 .NET Framework 4.7.2） -->
+  <AssemblySearchPath path="%FRAMEWORK_PATH%" />
+
+  <!-- 库分层（Core/Stores/Security/Hsl）同批混淆；Models 命名空间保留 JSON 字段名 -->
+  <Module file="%IN_PATH%\Kaleidoscope.Core.dll">
+    <SkipNamespace name="Kaleidoscope.Models*" />
+  </Module>
+  <Module file="%IN_PATH%\Kaleidoscope.Stores.dll" />
+  <Module file="%IN_PATH%\Kaleidoscope.Hsl.dll" />
+  <Module file="%IN_PATH%\Kaleidoscope.Security.dll" />
+
+  <!-- 宿主 exe：配置模型保留字段名；徽标类型保留全名（AppTheme 按全名判断） -->
+  <Module file="%IN_PATH%\IrisVision.exe">
     <SkipNamespace name="IrisVision.Models*" />
+    <SkipType name="IrisVision.Controls.OkNgBadge" />
   </Module>
 </Obfuscator>

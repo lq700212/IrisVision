@@ -121,8 +121,11 @@ powershell -ExecutionPolicy Bypass -File ".opencode\skills\irisvision-test\scrip
 ```
 
 **为什么必须单列这一层**：前三层验的是 Debug 源码构建，证明不了"混淆后二进制还能说协议"。
-V2.18.10 的事故（Obfuscar `HideStrings` 写坏 8 个方法 → S7 心跳全丢、现场"连上即崩"）正是
-Debug 全绿、混淆版通讯全废。本层用**真实协议**把上位机围成"现场"：
+V2.18.10 的事故（旧版 Obfuscar 2.2.010716 的 `HideStrings` 写坏 8 个方法 → S7 心跳全丢、现场"连上即崩"）
+正是 Debug 全绿、混淆版通讯全废。**V3.0.19 起**发布链改走库统一入口 `obfuscate-host.ps1`
+（库 V2.11.3：模板 `Tools/obfuscate-host.template.xml` + 可选 `-ProjectDir` 约定模式；
+Obfuscar 2.2.50，`HideStrings=true` 恢复，5 模块同批混淆：`IrisVision.exe` + Core/Stores/Hsl/Security，
+已实测 4997 方法全量 JIT `BAD_METHODS=0`），本层仍是最后一道功能防线。本层用**真实协议**把上位机围成"现场"：
 
 **第 0 步：混淆产物反射探针（V2.18.71 新增，最快、最独立）**
 脚本先编译 `scripts/PointTableProbe.cs`，加载**被测目录真实的 IrisVision.exe**，按**构造签名**

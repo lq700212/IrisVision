@@ -1,5 +1,74 @@
 # 版本改动记录
 
+## V3.0.19（2026-12-25）混淆链换用库统一入口 obfuscate-host.ps1（Obfuscar 2.2.50）+ 5 模块同批混淆
+
+> **来源（2026-12-25 用户要求）**：把混淆发布链从"仅主 exe、自备旧版混淆器"改造为复用库
+> 统一入口 `ThirdParty/kaleidoscope/Tools/obfuscate-host.ps1`（内置 Obfuscar 2.2.50），
+> 让主 exe 与分层库 dll 一并受保护，同时保留全部发布防线（IL 探针 / 冒烟 / zip / `-VersionTag` / e2e）。
+>
+> ### 问题与修复
+>
+> 1. **旧链只保护 IrisVision.exe，分层库 dll 仍是明文**
+>    - 旧配置 `obfuscar.xml` 只有一个 `<Module>`（`IrisVision.exe`），发布包里
+>      `Kaleidoscope.Core/Stores/Security/Hsl.dll` 原样未混淆，反编译即可看到库内业务与配置模型。
+>    - 改走库脚本 `obfuscate-host.ps1` 后同批混淆 **5 个模块**：`Kaleidoscope.Core.dll`
+>      （`SkipNamespace Kaleidoscope.Models*`）、`Stores.dll`、`Hsl.dll`、`Security.dll`、
+>      `IrisVision.exe`（`SkipNamespace IrisVision.Models*` + `SkipType IrisVision.Controls.OkNgBadge`）。
+>    - **明确不混**：`Kaleidoscope.UI.WinForms.dll`（宿主多处按控件类型名/命名空间过滤：
+>      `UiRound` 圆角约定、`LoginForm` 找 `KxPillShell`、`AppTheme` 跳过库命名空间）、第三方 dll
+>      （Newtonsoft.Json / NModbus / HslCommunication / System.Data.SQLite）与原生核
+>      `KxSecurityNative.dll`——这些由脚本在断言通过后原样补拷。
+> 2. **旧混淆器 2.2.010716 的 `HideStrings=true` 坏 IL，导致字符串一直明文**
+>    - 旧版为规避 V2.18.10 事故（字符串加密向 8 个方法写坏 IL）不得不固定 `HideStrings=false`，
+>      IP/相机指令等字符串可被 `strings` 直接搜出。
+>    - 换 Obfuscar 2.2.50 后**恢复 `HideStrings=true`**：实测 5 个模块全量 JIT 共 **4997 个方法**
+>      编译通过（`BAD_METHODS=0`），V2.18.10 事故只属旧版 2.2.010716。
+> 3. **断言先于补拷（库脚本只扫输出目录顶层）**
+>    - `obfuscate-host.ps1` 的断言只扫 `OutPath` 顶层 `.dll/.exe`（ASCII + UTF-16LE 三视图），
+>      故流程必须是"先混淆到干净目录 → 断言 → 再补拷未混淆依赖/config"；
+>    - `-VerifyPlaintextGone` 20 项敏感名（`KX_DEV_LICENSE`、`KxSecurityNative.dll`、`LicenseGate`、
+>      `KxNative`、`HslAuthorization`、`ProductionCoordinator`、`S7RelayService`、`ReportService`、
+>      `UserStore`、`ConfigStore`、`MainForm`、`IrisVision_SingleInstance`、`CameraDisplayControl`、
+>      `PointWheelForm`、`LoginForm`、`KxSqliteStore`、`LogHelper`、`S7SignalCodec`、
+>      `KeyenceIV4Camera`、`DeviceDescriptor`）必须消失；`-RequireAscii` 保留 `IrisVision.Models`、
+>      `Kaleidoscope.Models` 两个 JSON 契约命名空间。不传 `-ForbidAscii`（P/Invoke 导入名与程序集名
+>      属运行时必需，会误报）。
+> 4. **Mapping 口径与工具归属**
+>    - Obfuscar 2.2.50 不再生成独立 `Mapping.txt`，重命名对照表写在日志开头 →
+>      传 `-LogFile $OutDir\Mapping.log`，只留在 `bin\Obfuscated\` 内部排查、**不进发布包**。
+>    - 删除旧自带工具 `IrisVision/tools/Obfuscar/Obfuscar.Console.exe`；库版 Obfuscar 2.2.50
+>      位于 `ThirdParty/kaleidoscope/Tools/obfuscar/2.2.50`（库 gitignore 排除、不入库；
+>      离线机器需预置，否则 `obfuscate-host.ps1` 会尝试联网下载）。
+>
+> ### 改动范围
+>
+> 1. `IrisVision/obfuscar.xml`：改为库模板（4 占位符 `%IN_PATH%`/`%OUT_PATH%`/`%LOG_FILE%`/
+>    `%FRAMEWORK_PATH%` + 5 个 `<Module>` + 两处 SkipNamespace + SkipType + `HideStrings=true`），
+>    文件头详注"不能混淆的范围"。
+> 2. `IrisVision/build-obfuscated.ps1`：Release 构建 → 调库 `obfuscate-host.ps1` → 校验 5 个混淆产物
+>    存在（不再从 Release 拷同名 dll 覆盖）→ 补拷 UI 控件库/第三方 dll/原生核/interop/config/hsl.dat
+>    → IL 探针 + 6s 冒烟 → 清运行时 `Logs/Config/MainSetting` → zip 固定清单 15 项（含可选 hsl.dat，
+>    不含映射文件）；保留 `-VersionTag`。
+> 3. `IrisVision/tools/Check-ObfuscatedIl.ps1`：扩为对 5 个混淆目标逐程序集全量
+>    `RuntimeHelpers.PrepareMethod`（`AssemblyResolve` 从输出目录解析依赖），
+>    `BAD_METHODS=0 TOTAL_METHODS=4997` 才放行。
+> 4. 删除 `IrisVision/tools/Obfuscar/Obfuscar.Console.exe`。
+> 5. 程序集版本 `3.0.18.0 → 3.0.19.0`；`ThirdParty/kaleidoscope` 子模块同步升级 **V2.11.2 → V2.11.3**
+>    （库 V2.11.3 新增宿主混淆模板 `Tools/obfuscate-host.template.xml`、`obfuscate-host.ps1` 可选
+>    `-ProjectDir <宿主工程目录>` 约定模式〔自动取 `<目录>\obfuscar.xml` / `bin\Release` / `bin\Obfuscated`，
+>    显式参数优先〕及 README/使用说明「宿主接入混淆发布链」文档；本工程 `obfuscar.xml` 即照库模板改写，
+>    发布链仍显式传三参 + `-LogFile`）。文档同步：`README.md`、`docs/IrisVision.md`、`AGENTS.md`、
+>    `docs/光阑视界内部手册.md`、`.opencode/skills/irisvision-test/SKILL.md`。
+>
+> ### 验证
+>
+> - Debug 构建 0 error；
+> - `& ".\IrisVision\build-obfuscated.ps1" -VersionTag 3.0.19` 全流程 PASS：库断言 PASS、
+>   IL 探针 `BAD_METHODS=0 TOTAL_METHODS=4997`（exe 4407 + Core 463 + Stores 80 + Security 28 + Hsl 19）、
+>   启动冒烟存活、产物 `bin\Obfuscated\`（5 混淆产物 + 依赖 + `Mapping.log`）、
+>   上传包 `bin\IrisVision_3.0.19_release.zip`（15 项、无 Mapping）；
+> - `run-e2e-obf.ps1 -S7` 退出码 0、**46/46 PASS**（含第 0 步 `PointTableProbe` `PROBE-PASS`）。
+
 ## V3.0.18（2026-12-25）NG 早发后【结算本件】提示准确化 + 跳过(3)日志/状态对齐 + 清零登记与件轨迹账本加锁
 
 > **来源（2026-12-25 只读检查）**：V3.0.17 交付后复查发现三个低风险问题，按用户要求全修

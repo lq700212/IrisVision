@@ -28,12 +28,15 @@
   `IrisVision/Utils/UiRound.cs`（**唯一入口，宿主代码不直接调库**，杜绝"各窗体各写一套"），
   控件本体在 `ThirdParty/kaleidoscope/Kaleidoscope.UI/WinForms`（**V1.6.0 起库按平台重构**：
   旧 `Kaleidoscope.UI.WinForms/` 移入 `Kaleidoscope.UI/WinForms/`，程序集名/命名空间不变，
-  引用方只改 csproj 路径；**当前子模块 = V2.11.2**（`Kaleidoscope.UI.WinForms` 1.13.2 未变、
-  WPF `Kaleidoscope.UI` 2.11.2，2026-12-24 由 V1.14.5 快进；**V2.10.10 起授权核下沉原生 DLL
+  引用方只改 csproj 路径；**当前子模块 = V2.11.3**（`Kaleidoscope.UI.WinForms` 1.13.2 未变、
+  WPF `Kaleidoscope.UI` 2.11.3，2026-12-25 由 V2.11.2 快进；**V2.10.10 起授权核下沉原生 DLL
   `KxSecurityNative.dll`**〔`LicenseGate`/`LicenseCodec` 变薄封装，见下方“软件授权铁律”〕、
   V2.10.11 产品表新增 AgingTestSystem（`0x4154`/`AGING-`）、V2.10.12 完整库 Release 自动混淆
   〔宿主分层引用不触发，见授权铁律〕、V2.11.0~V2.11.2 库内加固工具链〔`Tools/harden-release.ps1`
-  等，宿主可选、IrisVision 尚未接〕；V2.10.4~V2.10.9 仅 WPF 控件/导航条/窗口圆角变更，
+  等，宿主可选、IrisVision 尚未接〕、**V2.11.3 新增宿主混淆模板 `Tools/obfuscate-host.template.xml`
+  + `obfuscate-host.ps1` 可选 `-ProjectDir <宿主工程目录>` 约定模式（自动取 `<目录>\obfuscar.xml` /
+  `bin\Release` / `bin\Obfuscated`，显式参数优先）+ README/使用说明接入文档**（V3.0.19 宿主发布链即走它）；
+  V2.10.4~V2.10.9 仅 WPF 控件/导航条/窗口圆角变更，
   WinForms 控件零变化；V1.14.4 只改 `Utils/LogHelper.cs`
   写入策略〔每条写完即关 + UTF-8 BOM〕、UI 程序集版本未变；**V1.14.5 新增自动垫底机制
   `IKxBackdropProvider` / `KxBackdrop.FindProvider`（`KxTitleBar` 自带实现）+ 开放渐变切片
@@ -423,7 +426,7 @@
   持有并在 `FormClosed` 显式 `Dispose`（内部有窗口句柄）。**这不是推翻 V2.18.29"删光
   所有 ToolTip"**：那次反对的是"页面常驻说明 + 每格 ToolTip 太吵"，无文字控件挂一条
   悬停说明属于可发现性刚需。回归锚点 = UiProbe 型号行 V2.18.56 组 12 条。
-- **代码混淆（V2.14.31）**：发布版必须过混淆再部署（防反编译拿类名/方法名/IP/寄存器号/相机指令），工具 `IrisVision/tools/Obfuscar/Obfuscar.Console.exe`（离线单体 exe，策略同 libs 离线），配置 `IrisVision/obfuscar.xml`（全量重命名；**V2.18.10 起 `HideStrings` 必须为 `false`**），一键脚本 `IrisVision/build-obfuscated.ps1`（Release 构建 → 混淆 → 补 dll/config → **IL 健康探针** → 冒烟 → **自动打包上传 zip**，版本号取最近 git tag），产物混淆目录 `bin/Obfuscated/` + 上传包 `bin/IrisVision_{版本号}_release.zip`（V3.0.0 起更名并剔除 `Mapping.txt`，该表只留在混淆目录内部排查）。**混淆豁免红线：配置模型 `IrisVision.Models*` 命名空间必须 SkipNamespace 跳过**——`ConfigStore.Save` 用小驼峰序列化，属性名=appconfig.json 字段名，混淆属性名会让现场旧配置读不回、新配置字段错乱（改 obfuscar.xml 前先想这条）。新增/修改 P/Invoke（`DllImport`）必须显式写 `EntryPoint="..."`（混淆改方法名后默认按方法名找导出函数会 DllNotFound）。混淆版 PDB 失配不能断点，排查用 Debug 版 + 日志。**【V2.18.10 现场事故红线（2026-12-02）：`HideStrings` 会注入无效 IL】**——Obfuscar 2.2.010716 的字符串加密向 8 个方法写入非法 IL，`S7RelayService.FullRewriteNoLock`（建连即调用）中招导致"连上即崩→断线重连死循环→MES 心跳全丢"，另含 DeveloperModeForm 6 个按钮闭包与 ReportForm.FillStationGrid；**改 `obfuscar.xml` 或升级混淆器后，必须跑 `tools/Check-ObfuscatedIl.ps1` 且 `BAD_METHODS=0` 才能发布**（`build-obfuscated.ps1` 已内置拦截，探针非 0 直接中止打包）；**"混淆版才复现、Debug/Release 未混淆版正常"的怪问题，先跑该探针，不要先怀疑网络/设备**。重新开启 `HideStrings` 的唯一条件 = 升级 Obfuscar + 探针 `BAD_METHODS=0`。**【V2.18.71 现场事故红线（2026-12-12）：下拉/表格绑定绝不能写自定义类型的成员名字符串】**——`PointTableForm` 用 `List<自定义类>` 配 `DataGridViewComboBoxColumn.DisplayMember = "Display"`，发布版混淆把私有嵌套类属性名改名（类成 `a.H`），而成员名是**编译期字符串不跟着改**，DataGridView 按旧名反射 → 现场点【点位表…】立刻抛 `System.ArgumentException: 不存在名为 Display 的字段。`（Debug/Release 未混淆版永远复现不了）。**修法与后续口径**：这类绑定（`DisplayMember` / `ValueMember` / `DataPropertyName` / `PropertyGrid.SelectedObject` 之外的字符串成员名）**只许指向 `DataTable` 的列名**（运行期数据、不参与类型成员反射）或 **BCL 类型的成员**（`string`/`int` 等，属性名不会被混淆）；**绝不许指向主工程自定义类型（含私有嵌套类）的属性名**。同类隐患写新代码前先全局搜 `DisplayMember`/`ValueMember`/`DataPropertyName`/`DataSource =`。守门：`run-e2e-obf.ps1` **第 0 步**跑混淆产物反射探针 `scripts/PointTableProbe.cs`（按构造签名定位被改名的窗体并真实构造 + 校验 DataTable 契约，`PROBE-FAIL` 直接阻断发布），TestRunner ㉝ 组另有 15 条行为/契约/源码防回退断言。**改动混淆相关逻辑必须同步 `docs/IrisVision.md` 第八部分与 `AGENTS.md` 本节**。
+- **代码混淆（V2.14.31；V3.0.19 换用库统一入口）**：发布版必须过混淆再部署（防反编译拿类名/方法名/IP/寄存器号/相机指令），**入口 = 库统一脚本 `ThirdParty/kaleidoscope/Tools/obfuscate-host.ps1`（内置 Obfuscar 2.2.50，缓存 `Tools/obfuscar/2.2.50`，库 gitignore 排除、不入库；离线机器需预置；V2.11.3 起支持 `-ProjectDir <宿主工程目录>` 约定模式，本工程显式传三参 + `-LogFile`），配置 `IrisVision/obfuscar.xml`（照库 V2.11.3 模板 `Tools/obfuscate-host.template.xml` 改写模块名：4 占位符 `%IN_PATH%`/`%OUT_PATH%`/`%LOG_FILE%`/`%FRAMEWORK_PATH%`），一键脚本 `IrisVision/build-obfuscated.ps1`（Release 构建 → 调库脚本 → 校验 5 个混淆产物 → 补未混淆依赖/config → **IL 健康探针** → 冒烟 → **自动打包上传 zip**，版本号取最近 git tag；保留 `-VersionTag`），产物混淆目录 `bin/Obfuscated/`（含 `Mapping.log`）+ 上传包 `bin/IrisVision_{版本号}_release.zip`（固定清单、**不含映射文件**；旧自带 `IrisVision/tools/Obfuscar/Obfuscar.Console.exe` 已删除）。**混淆范围 = 5 个模块同批混淆**：`IrisVision.exe` + `Kaleidoscope.Core.dll` / `Stores.dll` / `Security.dll` / `Hsl.dll`（库分层一并受保护）；**绝不混**：`Kaleidoscope.UI.WinForms.dll`（宿主 `UiRound`/`LoginForm.FindUserInputShell` 按控件类型名、`AppTheme` 按命名空间过滤，混淆会破坏约定）、第三方 dll（Newtonsoft.Json / NModbus / HslCommunication / System.Data.SQLite）与原生核 `KxSecurityNative.dll`——它们在 **`obfuscate-host.ps1` 断言通过之后**由 `build-obfuscated.ps1` 原样补拷（库脚本断言只扫 OutPath 顶层 `.dll/.exe` 三视图：ASCII + UTF-16LE U0/U1；敏感明文消失由 `-VerifyPlaintextGone` 20 项覆盖，`-RequireAscii` 保留 `IrisVision.Models`/`Kaleidoscope.Models`；不传 `-ForbidAscii`，P/Invoke 导入名与程序集名会误报）。**混淆豁免红线：`IrisVision.Models*` 与 `Kaleidoscope.Models*` 命名空间必须 SkipNamespace 跳过**——小驼峰 JSON 序列化属性名=appconfig.json 字段名，混淆属性名会让现场旧配置读不回、新配置字段错乱；**`IrisVision.Controls.OkNgBadge` 必须 SkipType**（`AppTheme.cs` 按 `FullName` 判断跳过上色）。新增/修改 P/Invoke（`DllImport`）必须显式写 `EntryPoint="..."`（混淆改方法名后默认按方法名找导出函数会 DllNotFound）。混淆版 PDB 失配不能断点，排查用 Debug 版 + 日志。**【V3.0.19 字符串加密恢复】**：Obfuscar 2.2.50 下 `HideStrings=true` 已实证不写坏 IL（5 模块 4997 个方法全量 `RuntimeHelpers.PrepareMethod` 通过、`BAD_METHODS=0`），故 `obfuscar.xml` 恢复字符串加密（IP/相机指令不再明文可搜）。**【V2.18.10 历史事故（仅旧版 2.2.010716）】**：旧版字符串加密曾向 8 个方法写入非法 IL，`S7RelayService.FullRewriteNoLock` 中招导致"连上即崩→断线重连死循环→MES 心跳全丢"，另含 DeveloperModeForm 6 个按钮闭包与 ReportForm.FillStationGrid；**改 `obfuscar.xml`、Skip 规则或升级混淆器后，必须跑 `tools/Check-ObfuscatedIl.ps1`（对 5 个混淆目标逐个全量 JIT）且 `BAD_METHODS=0` 才能发布**（`build-obfuscated.ps1` 已内置拦截，探针非 0 直接中止打包）；**"混淆版才复现、Debug/Release 未混淆版正常"的怪问题，先跑该探针，不要先怀疑网络/设备**。**【V2.18.71 现场事故红线（2026-12-12）：下拉/表格绑定绝不能写自定义类型的成员名字符串】**——`PointTableForm` 用 `List<自定义类>` 配 `DataGridViewComboBoxColumn.DisplayMember = "Display"`，发布版混淆把私有嵌套类属性名改名（类成 `a.H`），而成员名是**编译期字符串不跟着改**，DataGridView 按旧名反射 → 现场点【点位表…】立刻抛 `System.ArgumentException: 不存在名为 Display 的字段。`（Debug/Release 未混淆版永远复现不了）。**修法与后续口径**：这类绑定（`DisplayMember` / `ValueMember` / `DataPropertyName` / `PropertyGrid.SelectedObject` 之外的字符串成员名）**只许指向 `DataTable` 的列名**（运行期数据、不参与类型成员反射）或 **BCL 类型的成员**（`string`/`int` 等，属性名不会被混淆）；**绝不许指向主工程自定义类型（含私有嵌套类）的属性名**。同类隐患写新代码前先全局搜 `DisplayMember`/`ValueMember`/`DataPropertyName`/`DataSource =`。守门：`run-e2e-obf.ps1` **第 0 步**跑混淆产物反射探针 `scripts/PointTableProbe.cs`（按构造签名定位被改名的窗体并真实构造 + 校验 DataTable 契约，`PROBE-FAIL` 直接阻断发布），TestRunner ㉝ 组另有 15 条行为/契约/源码防回退断言。**改动混淆相关逻辑必须同步 `docs/IrisVision.md` 第八部分与 `AGENTS.md` 本节**。
 
 ## 铁律（违反即返工）
 
@@ -1172,8 +1175,10 @@ OK/NG 才回退标准格式逐位判定。改动相机读应答/判定逻辑必�
   （0x1 ILONLY，无 0x2/0x20000）；`smoke.ps1` 按"本次启动新增日志"检查 `[授权] 初始化：产品=IrisVision`
   且无"无法加载授权组件"。**禁止改回 true / 去掉该属性**。
   **库 Release 自动混淆（V2.10.12）只挂在完整 `Kaleidoscope.csproj` 上**；IrisVision 分层引用
-  `Kaleidoscope.Security.csproj`（不引完整库），发布链仍走本工程 `obfuscar.xml` 只混 `IrisVision.exe`，
-  原生核本身已无托管可读逻辑。库 `Tools/harden-release.ps1`（guard native + 反调试 + `integrity.dat`
+  `Kaleidoscope.Security.csproj`（不引完整库），发布链由 `build-obfuscated.ps1` 经库
+  `obfuscate-host.ps1` 同批混淆 `Core/Stores/Security/Hsl` 4 个分层 dll + `IrisVision.exe`
+  （V3.0.19 起；`Kaleidoscope.UI.WinForms.dll` 与第三方 dll 不混），原生核本身已无托管可读逻辑。
+  库 `Tools/harden-release.ps1`（guard native + 反调试 + `integrity.dat`
   签名链）属可选加固，需厂商私钥，**本工程尚未接入**，要用时另议。
   主程序唯一入口 `IrisVision/Utils/LicenseRuntime.cs`（Initialize/WarmupAsync/Refresh/IsAllowed/GetDeviceCode/
   TryActivate/StateText），**禁止在界面或业务层直接拼激活码、算指纹、比日期**；
@@ -1274,9 +1279,11 @@ OK/NG 才回退标准格式逐位判定。改动相机读应答/判定逻辑必�
 | `IrisVision/Views/PointWheelForm.cs` | **窗口点位编辑弹窗·毛玻璃遮罩版（V2.18.40；V2.18.41 改继承库 KxFrostForm；V2.18.69 遮罩跟随宿主窗口；V2.18.39 截屏假透明；再上一版 V2.18.38 白色圆盘、V2.18.37 深色卡片、V2.18.36 三列原生弹窗）**：**窗体由库基类 `KxFrostForm` 设定**（默认全屏 + TopMost；**V2.18.69 起构造传 `coverOwner` 时设 `CoverBounds = 宿主矩形 ∪ 560×560 内容区`、TopMost 自动关闭**，Bounds/StartPosition/Opacity 仍由基类设）——本类构造**不要再自己设这些属性**；原 560×560 内容区**在遮罩内居中**（`_ox/_oy` + `ContentPoint`，全部控件/提示坐标加偏移）。**背景/淡入/关闭全部由库基类负责（V2.18.41）**：`PrepareBackdrop()`（`OnShown` 自动调）截覆盖区域 → `KxFrost.CreateBackdrop` → 预放大 → `OnPaintBackground` 原样贴 → 淡入；关闭走基类 `CloseWithResult`（130ms 确认期 + 淡出 + 幂等）。**本类只 override 三处**：`FrostOptions`（`KxFrostOptions.ForTheme(AppTheme.IsDark)`，浅色 α90 / 深色 α100——**alpha 不能调太高**，168 会糊成纯白）、`OnFrostReady`（`_wheel.BeginIntro()` + 焦点）、`OnFrostCloseRequested`（确定时 `PlayConfirmPulse`、退出中心手输）。**旧的自建字段/方法已全部删除，别再往回加**：`_backdrop`/`_fadeTimer`/`_closeTimer`/`_fadeDir`/`_closing`/`_pendingResult`、`OnPaintBackground`/`OnShown`/`CaptureBackdrop`/`OnFadeTick`/`OnCloseTick`/子类 `CloseWithResult`（与基类同名会隐藏基类实现、关闭幂等失效）/`OnFormClosed`。**转盘/按钮自身实底**（转盘由 `WheelDial` 铺 `_colDiscFill` 实底盘、关闭钮圆内实底），**不要再画白色 `Clear`/淡蓝实边/柔光**。**不用 `TransparencyKey`**（空白处点击穿透 + 抗锯齿键色杂边）、**不用 `UpdateLayeredWindow`**（分层窗口下子控件渲染异常）、**不用 DWM 模糊**（Win7/远程桌面不可用）。**关闭钮在右上**（`CloseX = 428`、`CloseY = 96`；**不要换回库 `KxCloseButton`**——它是 Label + 无条件铺满 `NormalBackColor` 白方块）。**拖动已全部删除（V2.18.40 末，用户明确"就固定不动也可以"）**：`DragMoveHelper.cs` 已删、`OnMouseDown` 重写与 5 处 `Attach` 已删，弹窗固定居中，**别再加回来**。布局锚点（内容区坐标）：转盘 `(80,80,400,400)`、顶部相机胶囊 `(TabY=30,TabH=36)`、**右上小 ✕ `(428,96,36,36)`**、左下【手输点位】`(72,430,96,36)`、**右下悬浮圆形确定按钮 `(428,428,56,56)`（V2.18.41 从 412 移出转盘圆面；点击即 `DialogResult.OK` 关闭，Enter 同效）**、底部一行四态彩色提示 `(InfoY=484)`。中心手输 1~9999（点中心大数字或【手输点位】进入，Enter 确认 / Esc 取消）、全局 Esc/Enter。**`AutoScaleMode=None` 固定像素；`_txtCenter.AutoSize=false`**（否则 44px 被压成 36px、中心偏上）。**内环一律 `animate=false`**（`LoadCamera` 无 `animateInner` 参数）：外环换候选/点位时内环直接到位，消除"中心副标题写 P000、内环却高亮中间项"的错位。**z-order 红线**：`Controls.Add` 把控件加到最底层，后添加的确定/手输按钮会被 400×400 转盘盖住——`BuildControls` 末尾必须统一 `BringToFront()`。对外 `SelectedCameraId/SelectedStationNo/SelectedProgramNo`；**入口 = `WindowPointForm.EditWindowPoint`（双击格子，V2.18.69 起传 `this` 作遮罩宿主）**，改交互先读类头注释 |
 | `docs/IrisVision.md` | **项目文档（V2.10 合并版）**：① 用户使用说明（操作手册）② 系统总览与设备清单 ③ 扫码枪对接 ④ 相机对接 ⑤ PLC 通讯对接与对外协议定义（§5.5）⑥ 计数与结果流转 ⑦ IP/参数速查 ⑧ 版本演进 |
 | `docs/上位机通讯封装范式.md` | 通讯架构技术总结（连接/心跳/重连/UI 解耦范式，跨项目可复用，独立保留） |
-| `IrisVision/tools/Obfuscar/Obfuscar.Console.exe` | 代码混淆器本体（V2.14.31，离线单体 exe，发布时由 build-obfuscated.ps1 调用） |
-| `IrisVision/obfuscar.xml` | 混淆配置（全量重命名 + 字符串加密；**Models 命名空间必须跳过**，见技术栈红线） |
-| `IrisVision/build-obfuscated.ps1` | 一键混淆发布脚本（构建→混淆→补 dll→**IL 探针**→冒烟→自动打包 zip），产物 bin/Obfuscated/ + 上传包 bin/IrisVision_{版本号}_release.zip（V3.0.0 起更名并剔除 Mapping.txt；**V3.0.14 起随包带 `KxSecurityNative.dll` 授权原生核**） |
+| `ThirdParty/kaleidoscope/Tools/obfuscate-host.ps1` | 库统一混淆入口（V3.0.19 起宿主改用；内置 Obfuscar 2.2.50：构建产物混淆 → `VerifyPlaintextGone`/`RequireAscii` 字节视图断言 → 日志写 `Mapping.log`；`-ObfuscarExe`/`-ForbidAscii` 等可选参数；**V2.11.3 起支持可选 `-ProjectDir <宿主工程目录>` 约定模式**〔自动取 `<目录>\obfuscar.xml` / `bin\Release` / `bin\Obfuscated`，显式 `-Config`/`-InPath`/`-OutPath` 优先〕；本工程**显式传三参 + `-LogFile`**、不传 `-ObfuscarExe`/`-ForbidAscii`，自动定位库 `Tools\obfuscar\2.2.50`） |
+| `ThirdParty/kaleidoscope/Tools/obfuscate-host.template.xml` | 库宿主混淆模板（V2.11.3 新增；4 占位符 + 示例 Module + `Models*` SkipNamespace / 按 `FullName` 判类型的 SkipType / `HideStrings=true` 注释；复制到宿主 `obfuscar.xml` 后只改模块名与跳过规则，`IrisVision/obfuscar.xml` 即照它改写） |
+| `IrisVision/obfuscar.xml` | 混淆配置模板（V3.0.19 起照库 V2.11.3 `Tools/obfuscate-host.template.xml` 改写：4 占位符 + **5 个 Module 同批混淆**〔Core/Stores/Hsl/Security + IrisVision.exe〕+ `IrisVision.Models*`/`Kaleidoscope.Models*` SkipNamespace + `OkNgBadge` SkipType + `HideStrings=true`；UI 控件库/第三方 dll/原生核不列入，见技术栈红线） |
+| `IrisVision/build-obfuscated.ps1` | 一键混淆发布脚本（Release 构建 → 库 `obfuscate-host.ps1` 5 模块混淆并断言 → 校验产物 → 补 UI 控件库/第三方 dll/原生核/interop/config → **IL 探针**（5 程序集全量 JIT）→ 冒烟 → 清运行时目录 → 自动打包 zip），产物 bin/Obfuscated/（含 `Mapping.log`）+ 上传包 bin/IrisVision_{版本号}_release.zip（固定清单 15 项、不含映射文件；**V3.0.14 起随包带 `KxSecurityNative.dll` 授权原生核**） |
+| `IrisVision/tools/Check-ObfuscatedIl.ps1` | IL 健康探针（V2.18.10 新增；V3.0.19 起对 5 个混淆目标逐程序集全量 `PrepareMethod`，`BAD_METHODS=0` 才放行） |
 | `CHANGELOG.md` | 版本改动记录（最新在前） |
 | `.opencode/skills/irisvision-test/` | **自动化测试 skill（V2.15.18）**：run-all.ps1 一键"构建→回归用例→UI 探针→冒烟"；TestRunner.cs 用例集、UiProbe.cs 窗体探针；**发布前专项 `run-e2e-obf.ps1` + `e2e-mock.py`（V2.18.67 沉淀）**＝mock PLC/扫码枪/双相机验证混淆产物四条通讯链路，独立于 run-all 不拖慢日常；改动后必跑 run-all，出包后必跑 e2e（见"自动化测试 skill"与"发布前专项"节） |
 | `IrisVision/tools/DocShot/` | **培训配图 harness（V2.16.6）**：DocShot.cs 直连真实窗体实拍 `docs/images/`（11 张），改了界面重跑即换图；check_docs.py 一键核验 + md_to_pdf.py 转 PDF；用法见目录内 README |
@@ -1457,8 +1464,9 @@ powershell -ExecutionPolicy Bypass -File ".opencode\skills\irisvision-test\scrip
 ```
 
 - **为什么单独一层**：run-all 的三层验的是 Debug 源码构建，证明不了"混淆后二进制还能说协议"。
-  V2.18.10 事故（`HideStrings` 写坏 8 个方法 → S7 心跳全丢、现场"连上即崩"）正是 Debug 全绿、
-  混淆版通讯全废。本脚本用**真实协议**把上位机围成"现场"，是混淆发布的最后一道功能防线。
+  V2.18.10 事故（旧版 `HideStrings` 写坏 8 个方法 → S7 心跳全丢、现场"连上即崩"）正是 Debug 全绿、
+  混淆版通讯全废。V3.0.19 起 5 个模块（exe + Core/Stores/Security/Hsl）同批混淆且已恢复
+  `HideStrings=true`，本层仍是最后一道功能防线。本脚本用**真实协议**把上位机围成"现场"。
 - **mock 组成**：手写 Modbus TCP 主站（MBAP + FC3/FC6，直接对打 NModbus 从站）+ Mock 扫码枪
   （连上收 LON、**第 2 次起的每次 LON 都推码**——真实枪每次触发都重读）+ 两台 Mock 基恩士相机
   （`PW`/`T2`/`OF`/`PR`/`T1` 应答，T2 时把真实 JPEG + iv4p 落 FTP）+ 真实 SQLite 报表与归档断言。
@@ -1487,16 +1495,29 @@ powershell -ExecutionPolicy Bypass -File ".opencode\skills\irisvision-test\scrip
   "扫码结果读不到"假失败。另：`run-e2e-obf.ps1` 里给 `$args` 赋值会与 PowerShell 自动变量纠缠，
   用 `$pyArgs` + 显式 `$pyExe`（带版本打印，便于确认跑的是哪个解释器）。
 
-### 混淆发布命令（V2.14.31，部署前必跑；V2.16 起自动打包 zip）
+### 混淆发布命令（V2.14.31；V3.0.19 改用库统一入口 obfuscate-host.ps1）
 
 ```powershell
 & ".\IrisVision\build-obfuscated.ps1"
 ```
 
-- **一键跑完全流程，无需任何引导**：Release 构建 → Obfuscar 混淆 → 补 dll/config → **IL 健康探针** → 启动保活冒烟 → **自动打包上传 zip**（版本号取最近 git tag）。
-- **IL 健康探针（V2.18.10，不可跳过）**：`tools/Check-ObfuscatedIl.ps1` 用 `RuntimeHelpers.PrepareMethod` 对混淆产物全部方法强制 JIT，`BAD_METHODS>0` 立即中止发布。背景：Obfuscar 2.2 的 `HideStrings=true` 会写坏部分方法 IL（现场表现为 S7 心跳全丢、报"公共语言运行时检测到无效的程序"），故 `obfuscar.xml` 里 `HideStrings` 固定 `false`，**重新开启的唯一条件 = 升级混淆器 + 探针 `BAD_METHODS=0`**。
+- **一键跑完全流程，无需任何引导**：Release 构建 → 调库 `ThirdParty/kaleidoscope/Tools/obfuscate-host.ps1`
+  （Obfuscar 2.2.50 同批混淆 5 个模块 + 字节视图断言）→ 校验 5 个混淆产物存在 → 补 UI 控件库/第三方 dll/
+  `KxSecurityNative.dll`/interop/config/`hsl.dat` → **IL 健康探针** → 启动保活冒烟 → 清运行时目录 →
+  **自动打包上传 zip**（版本号取最近 git tag）。
+- **IL 健康探针（V2.18.10，不可跳过）**：`tools/Check-ObfuscatedIl.ps1` 用
+  `RuntimeHelpers.PrepareMethod` 对 5 个混淆目标（exe + Core/Stores/Security/Hsl）全部方法强制 JIT，
+  `BAD_METHODS>0` 立即中止发布。背景：旧版 2.2.010716 的 `HideStrings=true` 会写坏部分方法 IL
+  （V2.18.10 事故）；**V3.0.19 在 Obfuscar 2.2.50 下已恢复 `HideStrings=true`**（实测 4997 方法
+  `BAD_METHODS=0`），改混淆器版本/配置/Skip 规则后必须重过探针。
+- **`obfuscar.xml` 是库脚本模板**：4 个占位符由 `obfuscate-host.ps1` 替换；`SkipNamespace` 必须含
+  `IrisVision.Models*`/`Kaleidoscope.Models*`，`SkipType` 必须含 `IrisVision.Controls.OkNgBadge`；
+  UI 控件库 `Kaleidoscope.UI.WinForms.dll` 不列入 Module。
 - **版本号参数**：`-VersionTag 2.18.10` 可显式指定包名版本，用于修复版尚未提交/打 tag 的情况（默认仍取最近 git tag），避免与上一版同名覆盖。
-- 产物：上传包 `IrisVision\bin\IrisVision_{版本号}_release.zip`（内含 IrisVision.exe 混淆体 + 运行依赖 dll + config，**已排除运行时 Logs 与 Mapping.txt**）；混淆目录 `IrisVision\bin\Obfuscated\`（整个目录拷现场部署亦可，含 Mapping.txt 供内部排查崩溃栈）。
+- 产物：上传包 `IrisVision\bin\IrisVision_{版本号}_release.zip`（固定清单 15 项：夹杂混淆的 5 模块 +
+  运行依赖 dll + config + 原生核/可选 hsl.dat，**已排除运行时 Logs/Config/MainSetting 与映射文件**）；
+  混淆目录 `IrisVision\bin\Obfuscated\`（整个目录拷现场部署亦可，含 `Mapping.log` 重命名对照日志——
+  Obfuscar 2.2.50 不再生成独立 `Mapping.txt`，对照表写在日志开头——供内部排查崩溃栈）。
 - **触发词**：用户说"发布/出发布版/混淆版/打包上传/生成可部署软件"等，直接跑本命令并把上传包路径报告给用户即可，**禁止再驱动用户一步步教流程**。
 - 混淆不改功能；日常 Debug 构建（上面那条）不受影响。混淆版 PDB 失配不能断点，排查用 Debug 版 + 日志。
 

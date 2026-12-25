@@ -6,7 +6,7 @@
 它派两台基恩士相机切程序开拍，每张图一个 OK/NG 徽标落进大屏窗口矩阵，
 判定立刻写回 PLC 放行，图片按 SN 全量归档。**
 
-![version](https://img.shields.io/badge/version-V3.0.18-blue)
+![version](https://img.shields.io/badge/version-V3.0.19-blue)
 ![framework](https://img.shields.io/badge/-.NET%20Framework%204.7.2%20WinForms-5C2D91?logo=dotnet)
 ![language](https://img.shields.io/badge/language-C%23%207.3-239120?logo=csharp)
 ![platform](https://img.shields.io/badge/platform-Windows-0078D6?logo=windows)
@@ -122,7 +122,7 @@ PLC 一发拍照请求，窗口逐格出图、右下角 OK/NG 徽标变色：
 & "D:\Program Files\Microsoft Visual Studio\18\Enterprise\MSBuild\Current\Bin\MSBuild.exe" `
   IrisVision/IrisVision.csproj /p:Configuration=Debug /p:Platform=AnyCPU /t:Build /nologo /v:m /m
 
-# ② 自动化验证（构建 → 1700 条回归用例 → 795 条 UI 探针 → 两轮进程冒烟，一条命令全绿）
+# ② 自动化验证（构建 → 1785 条回归用例 → 795 条 UI 探针 → 两轮进程冒烟，一条命令全绿）
 powershell -ExecutionPolicy Bypass -File ".opencode\skills\irisvision-test\scripts\run-all.ps1"
 
 # ②' 小改动只跑相关组（按模块别名 / 按方法名 / 查清单；几秒到几十秒出结果）
@@ -248,6 +248,15 @@ PLC 写 40001=1（扫码请求）
 > 件轨迹汇总 `anyNg` 改单调账本 `_pieceAnyNg`（同拍先 NG 后重发 OK 也不误报 OK(1)）；
 > ③ 扫码结果清零登记（件号/归因/pending）改为 `_scanResultClearLock` 内原子登记/消费，消除
 > 半新半旧竞态。详见 `CHANGELOG.md` V3.0.18。
+>
+> **V3.0.19 混淆链换用库统一入口 + 5 模块同批混淆**：发布脚本改调库
+> `ThirdParty/kaleidoscope/Tools/obfuscate-host.ps1`（内置 Obfuscar 2.2.50，旧自带
+> `tools/Obfuscar` 已删），`IrisVision.exe` 与 `Kaleidoscope.Core/Stores/Security/Hsl.dll`
+> 同批混淆（`Models*` 命名空间豁免、`OkNgBadge` 保留全名；UI 控件库/第三方 dll/原生核不混、由脚本
+> 断言通过后补拷）；2.2.50 下恢复 `HideStrings=true`（5 模块 4997 方法全量 JIT `BAD_METHODS=0`）；
+> 重命名对照表落 `bin/Obfuscated/Mapping.log`、不进 zip。库子模块同步升级到 **V2.11.3**
+> （库新增宿主混淆模板 `Tools/obfuscate-host.template.xml` + `obfuscate-host.ps1` 可选 `-ProjectDir`
+> 约定模式 + README/使用说明接入文档）。详见 `CHANGELOG.md` V3.0.19。
 
 ## 现场设备对表
 
@@ -380,13 +389,24 @@ IP / 编号 / 目录只在 `CameraConfig.DefaultCameras()` 与 `appconfig.json` 
 & ".\IrisVision\build-obfuscated.ps1"
 ```
 
-- 流程：Release 构建 → Obfuscar 混淆 → 补第三方 dll + config + `KxSecurityNative.dll` → **IL 健康探针** → 启动保活冒烟
+- 流程：Release 构建 → 库统一入口 `ThirdParty/kaleidoscope/Tools/obfuscate-host.ps1`（Obfuscar 2.2.50）
+  同批混淆 5 个模块（`IrisVision.exe` + `Kaleidoscope.Core/Stores/Security/Hsl.dll`）并断言敏感明文消失
+  → 补未混淆的 UI 控件库 + 第三方 dll + config + `KxSecurityNative.dll` → **IL 健康探针** → 启动保活冒烟
   → 自动打包 `IrisVision\bin\IrisVision_{版本号}_release.zip`（版本号取最近 git tag；
-    混淆名对照表 `Mapping.txt` 只留在 `bin\Obfuscated\` 内部排查用，不进发布包）。
-- **IL 探针不可跳过**：`tools/Check-ObfuscatedIl.ps1` 对全部方法强制 JIT，任何坏方法立即中止发布。
-  `obfuscar.xml` 的 `HideStrings` 固定 `false`（曾写坏方法 IL 导致现场事故），升级混淆器并通过
-  探针才允许重新开启。
-- 混淆只改名、不改功能；`Models*` 命名空间豁免（字段名 = appconfig.json 键名），保证旧配置可升级。
+    重命名对照日志 `Mapping.log` 只留在 `bin\Obfuscated\` 内部排查用，不进发布包）。
+- **配置照库模板改写（库 V2.11.3）**：`IrisVision/obfuscar.xml` 的 4 占位符与模块清单来自库
+  `ThirdParty/kaleidoscope/Tools/obfuscate-host.template.xml`（新增宿主模板）；库脚本同时提供
+  `-ProjectDir <宿主工程目录>` 约定模式（自动取 `<目录>\obfuscar.xml` / `bin\Release` / `bin\Obfuscated`），
+  本工程发布链仍显式传 `-Config`/`-InPath`/`-OutPath` + `-LogFile` 以固定对照表输出位置。
+- **保护范围**：主 exe 与 4 个库分层 dll 同批混淆；`Kaleidoscope.UI.WinForms.dll`（宿主按类型名/命名空间过滤）、
+  第三方 dll（Newtonsoft.Json / NModbus / HslCommunication / System.Data.SQLite）与原生核
+  `KxSecurityNative.dll` 原样保留。库版 Obfuscar 2.2.50 缓存于
+  `ThirdParty/kaleidoscope/Tools/obfuscar/2.2.50`（库 gitignore 排除、不入库，离线机器需预置）。
+- **IL 探针不可跳过**：`tools/Check-ObfuscatedIl.ps1` 对 5 个混淆目标全部方法强制 JIT，任何坏方法
+  立即中止发布。`obfuscar.xml` 的 `HideStrings` 在 2.2.50 下已恢复 `true`（实测 4997 方法
+  `BAD_METHODS=0`；旧版 2.2.010716 曾写坏 IL 导致 V2.18.10 现场事故），升级混淆器或改配置后仍必须过探针。
+- 混淆只改名/加密字符串、不改功能；`IrisVision.Models*` 与 `Kaleidoscope.Models*` 命名空间豁免
+  （字段名 = appconfig.json 键名），保证旧配置可升级。
 - 混淆版 PDB 失配无法断点，排查用 Debug 版 + `Logs\` 按天日志（V3.0.5 起为 **UTF-8 带 BOM**，
   记事本 / Windows PowerShell 可直接打开；每条日志写完即释放句柄，软件运行期间也能读）。
 
@@ -401,7 +421,7 @@ IrisVision/                    工程根
 ├── Utils/                     ConfigStore / I18n / AppTheme / UiRound / UiLayout / 授权
 ├── libs/                      本地第三方 DLL（NModbus / Newtonsoft.Json），离线可编译
 ├── Resources/                 app.ico（exe 内嵌图标）+ hsl.dat（HSL 授权，不入库）
-├── tools/                     Obfuscar 混淆器 / 桌面快捷方式脚本 / DocShot 截图 harness
+├── tools/                    IL 检查脚本 / 桌面快捷方式脚本 / DocShot 截图 harness
 ├── Config/                    运行时配置（不入库，首次启动自动生成）
 └── bin/                       构建产物（不入库）
 ThirdParty/kaleidoscope/       公共库子模块（按需分层引用；首次拉代码先 update --init）
@@ -424,10 +444,11 @@ docs/                          文档中心（见下）
 ## 给接手的开发者
 
 - 文件一律 **UTF-8**；`Config/*.json`、`Logs/`、`bin/`、`obj/`、`MainSetting\LicenseState.ini` 不入库。
-- **改动后必须构建验证**，并跑 `run-all.ps1`（构建 → 1467 条回归 → 788 条 UI 探针 → 两轮冒烟）；
+- **改动后必须构建验证**，并跑 `run-all.ps1`（构建 → 1785 条回归 → 795 条 UI 探针 → 两轮冒烟）；
   小改动可用 `-Module <别名>` / `-Only <方法名>` 只跑相关组（`-List` 查名字），**交付前仍须全量**；
   任一失败先分清"产品 bug"还是"约定变更"，再改。
 - 通讯 / 握手 / 映射类改动必须同步 `docs/IrisVision.md` 对应章节与 `CHANGELOG.md`；
   新界面文本走 `I18n.T("中文","English")` 双语、构造末尾接 `AppTheme` 深浅主题。
-- 混淆发布前检查 `obfuscar.xml`：**`Models*` 命名空间必须在豁免列表里**（配置字段名依赖属性名）；
+- 混淆发布前检查 `obfuscar.xml`：**`IrisVision.Models*` 与 `Kaleidoscope.Models*` 命名空间必须在
+  SkipNamespace 列表里**（配置字段名依赖属性名）、`OkNgBadge` 必须留在 SkipType；
   新增 `DllImport` 必须显式写 `EntryPoint`。

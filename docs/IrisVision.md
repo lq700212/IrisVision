@@ -2291,6 +2291,48 @@ SubDirs 为空时用模型默认含 `{相机}` 的四层 `{年月日}/{SN}/{相�
 
 > 本部分保留原 `通讯接入.md` 的版本演进记录，最新在前。
 
+- V3.0.19（2026-12-25，混淆链换用库统一入口 `obfuscate-host.ps1`（Obfuscar 2.2.50）+ 5 模块同批混淆）：
+  **来源**：用户要求把混淆发布链从"仅主 exe、自备旧版混淆器"改为复用库统一入口
+  `ThirdParty/kaleidoscope/Tools/obfuscate-host.ps1`（内置 Obfuscar 2.2.50），使主 exe 与分层库 dll
+  一并受保护，同时保留全部发布防线（IL 探针 / 冒烟 / zip / `-VersionTag` / e2e）。
+  **改动**：
+  ① **保护范围扩为 5 个模块同批混淆**：`IrisVision.exe`（`SkipNamespace IrisVision.Models*` +
+  `SkipType IrisVision.Controls.OkNgBadge`）+ `Kaleidoscope.Core.dll`（`SkipNamespace Kaleidoscope.Models*`）
+  + `Kaleidoscope.Stores.dll` + `Kaleidoscope.Hsl.dll` + `Kaleidoscope.Security.dll`；
+  **不混**：`Kaleidoscope.UI.WinForms.dll`（宿主 `UiRound`/`LoginForm.FindUserInputShell` 按控件类型名、
+  `AppTheme` 按命名空间过滤，混淆会破坏约定）、第三方 dll（Newtonsoft.Json / NModbus / HslCommunication /
+  System.Data.SQLite）与原生核 `KxSecurityNative.dll`——它们在库脚本断言通过后由 `build-obfuscated.ps1` 原样补拷；
+  ② **`obfuscar.xml` 改为库模板**：4 占位符 `%IN_PATH%`/`%OUT_PATH%`/`%LOG_FILE%`/`%FRAMEWORK_PATH%`，
+  5 个 `<Module>` + 两处 SkipNamespace + SkipType；Obfuscar 2.2.50 下**恢复 `HideStrings=true`**
+  （V2.18.10 事故仅属旧版 2.2.010716；2.2.50 实测 5 模块 4997 个方法全量 JIT `BAD_METHODS=0`），
+  IP/相机指令等字符串不再明文可搜；
+  ③ **断言先于补拷**：`obfuscate-host.ps1` 的断言只扫 `OutPath` 顶层 `.dll/.exe`（ASCII + UTF-16LE 三视图）
+  →流程为"先混淆到干净目录 → 断言 → 再补拷未混淆依赖/config"；`-VerifyPlaintextGone` 20 项敏感名
+  （`KX_DEV_LICENSE`/`KxSecurityNative.dll`/`LicenseGate`/`KxNative`/`HslAuthorization`/`ProductionCoordinator`/
+  `S7RelayService`/`ReportService`/`UserStore`/`ConfigStore`/`MainForm`/`IrisVision_SingleInstance`/
+  `CameraDisplayControl`/`PointWheelForm`/`LoginForm`/`KxSqliteStore`/`LogHelper`/`S7SignalCodec`/
+  `KeyenceIV4Camera`/`DeviceDescriptor`）必须消失；`-RequireAscii` 保留 `IrisVision.Models`/`Kaleidoscope.Models`；
+  不传 `-ForbidAscii`（P/Invoke 导入名与程序集名属运行时必需，会误报）；
+  ④ **Mapping 口径**：Obfuscar 2.2.50 不再生成独立 `Mapping.txt`，重命名对照表写在日志开头 →
+  `-LogFile $OutDir\Mapping.log` 只留在 `bin\Obfuscated\` 内部排查、**不进发布包**；删除旧自带
+  `IrisVision/tools/Obfuscar/Obfuscar.Console.exe`（库版 2.2.50 缓存于
+  `ThirdParty/kaleidoscope/Tools/obfuscar/2.2.50`，库 gitignore 排除、不入库，离线机器需预置）；
+  ⑤ **`build-obfuscated.ps1`**：校验 5 个混淆产物存在（不再从 Release 拷同名 dll 覆盖）→ 补 UI 控件库/
+  第三方 dll/原生核/interop/config/`hsl.dat` → IL 探针 + 6s 冒烟 → 清运行时 `Logs/Config/MainSetting` →
+  zip 固定清单 15 项（含可选 `hsl.dat`，不含映射文件）；保留 `-VersionTag`；
+  **`tools/Check-ObfuscatedIl.ps1`** 扩为对 5 个混淆目标逐程序集全量 `RuntimeHelpers.PrepareMethod`
+  （`AssemblyResolve` 从输出目录解析依赖），`BAD_METHODS=0 TOTAL_METHODS=4997` 才放行；
+  ⑥ 库子模块 `ThirdParty/kaleidoscope` 同步升级 **V2.11.2 → V2.11.3**（库新增宿主混淆模板
+  `Tools/obfuscate-host.template.xml` + `obfuscate-host.ps1` 可选 `-ProjectDir <宿主工程目录>` 约定模式
+  〔默认取 `<目录>\obfuscar.xml` / `bin\Release` / `bin\Obfuscated`，显式参数优先〕+ README/使用说明
+  「宿主接入混淆发布链」文档；本工程 `obfuscar.xml` 即照库模板改写、发布链仍显式传三参 + `-LogFile`）；
+  程序集版本 `3.0.18.0 → 3.0.19.0`；文档同步：`README.md`、`AGENTS.md`、`CHANGELOG.md`、
+  `docs/光阑视界内部手册.md`、`.opencode/skills/irisvision-test/SKILL.md`。
+  **验证**：Debug 构建 0 error；`build-obfuscated.ps1 -VersionTag 3.0.19` 全流程 PASS（断言 PASS、
+  IL 探针 `BAD_METHODS=0 TOTAL_METHODS=4997`：exe 4407 + Core 463 + Stores 80 + Security 28 + Hsl 19、
+  冒烟存活、上传包 `bin\IrisVision_3.0.19_release.zip` 15 项无 Mapping）；`run-e2e-obf.ps1 -S7`
+  退出码 0、**46/46 PASS**（含第 0 步 `PointTableProbe` `PROBE-PASS`）。
+
 - V3.0.18（2026-12-25，NG 早发后【结算本件】提示准确化 + 跳过(3)日志/状态对齐 + 清零登记与件轨迹 NG 账本加锁）：
   **来源**：V3.0.17 交付后只读检查发现的三个低风险问题（用户决定全修；问题一只改提示文案，
   **不恢复**"NG 早发后手动结算触发清 40004"的旧逻辑）。**修复**：① `S7RelayService` 新增受
@@ -3453,7 +3495,9 @@ SubDirs 为空时用模型默认含 `{相机}` 的四层 `{年月日}/{SN}/{相�
   `IrisVision/tools/Check-ObfuscatedIl.ps1` IL 健康探针（OK/FAIL/ERR 三态退出码）；`build-obfuscated.ps1`
   新增 `[4/5]` 探针步骤，混淆并补齐依赖后强制执行、非 0 立即中止发布。
   ⑤ **取舍**：类型/方法/字段仍全量重命名（逆向门槛保留）；字符串以明文留在程序集（`strings` 可搜到
-  IP/指令），换稳定性。**重新开启 `HideStrings` 的唯一条件 = 升级 Obfuscar + 探针 `BAD_METHODS=0`**。
+  IP/指令），换稳定性。**重新开启 `HideStrings` 的唯一条件 = 升级 Obfuscar + 探针 `BAD_METHODS=0`**
+  （**V3.0.19 已达成**：换 Obfuscar 2.2.50 并改为 5 模块同批混淆，4997 个方法全量 JIT `BAD_METHODS=0`，
+  已恢复 `HideStrings=true`）。
 
 - V2.18.9（2026-12-02，S7-300 中转 Barcord 修正为 S7 `String[18]`，带 2 字节头共 20 字节）：
   ① **问题根因（现场截图坐实）**：V2.18.8 按"纯 ASCII 无头"写条码，但 MES 点表 `BARCODE` 类型是 **`String`**
