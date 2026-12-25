@@ -1,5 +1,69 @@
 # 版本改动记录
 
+## V3.0.20（2026-12-25）接入库 Release 加固链（ReleaseGuard native 反调试 + 签名 integrity.dat 完整性校验）
+
+> **来源（2026-12-25 用户要求）**：把库内 `ThirdParty/kaleidoscope/Tools/harden-release.ps1`
+> （含 guard native、反调试和 `integrity.dat` 签名链）接入 IrisVision 的混淆发布流程。
+>
+> ### 问题与修复
+>
+> 1. **发布包此前只有混淆、没有完整性自保护**
+>    - `build-obfuscated.ps1` 只做到 5 模块混淆 + 补依赖 + 打包，原生授权核 `KxSecurityNative.dll`
+>      是普通构建产物（无 guard）；受保护文件被替换/篡改时无任何校验。
+>    - V3.0.20 起发布链扩为六步走，在补依赖后 `[4/6]` 调库 `harden-release.ps1`：
+>      编译 `KX_RELEASE_GUARD` 版 `KxSecurityNative.dll`（反调试 + 启动自校验）、扫描 native 敏感明文
+>      （16 项，全部编译期去明文）、生成并 ECDSA P-256 / SHA256 签名 `integrity.dat`、脚本内 `-Verify` 复核。
+>    - 库目录没有 `Kaleidoscope.dll`（本宿主是分层引用），库脚本自动跳过"库混淆指纹断言"，不传
+>      `-SkipLibraryCheck` 也能正常通过。
+> 2. **私钥边界（绝不入库/进包）**
+>    - 签发私钥 `LicenseSignKey.dat` 只在厂商电脑；脚本默认探测
+>      `ThirdParty/kaleidoscope/Tools/LicenseIssuer/bin/Debug`（其次 `bin/Release`），也支持
+>      `-KeyFile <路径>` 显式指定；找不到时在 `[1/6]` 构建之前就 `throw` 中止，旧包不受影响。
+>    - 私钥只传路径给库脚本，绝不复制进 `bin\Obfuscated\` 或发布 zip。
+> 3. **打包前复核 + 篡改可检测**
+>    - `[6/6]` 打包前再调 `make-integrity.ps1 -Verify -TargetDir $OutDir -Header "RFIDPOSTPRO-INTEGRITY-V1"`
+>      确认签名有效且受保护文件哈希一致，任一项不一致直接 `throw` 中止打包。
+>    - 篡改/删除受保护文件或 `integrity.dat` 时，guard 版原生核启动自校验拒绝运行（`[integrity][FAIL]`）。
+>
+> ### 改动范围
+>
+> 1. `IrisVision/build-obfuscated.ps1`：改造为六步流程（构建 → 5 模块混淆 + 断言 → 补未混淆依赖 →
+>    库加固 → IL 探针 + 6s 冒烟 → 复核 + 打包）：
+>    - `[4/6]` 调 `powershell -NoProfile -ExecutionPolicy Bypass -File ThirdParty\kaleidoscope\Tools\harden-release.ps1`
+>      并传 `-InDir`/`-OutDir`/`-Config`/`-KeyFile` 等（不传 `-SkipNative`/`-SkipLibraryCheck`/`-AllowRenamedPublicApi`）；
+>    - **受保护清单 13 个**：`IrisVision.exe`、`Kaleidoscope.Core.dll`、`Kaleidoscope.Stores.dll`、
+>      `Kaleidoscope.Security.dll`、`Kaleidoscope.Hsl.dll`、`Newtonsoft.Json.dll`、`NModbus.dll`、
+>      `HslCommunication.dll`、`Kaleidoscope.UI.WinForms.dll`、`System.Data.SQLite.dll`、
+>      `IrisVision.exe.config`、`hsl.dat`，加上库脚本自动补入的 `KxSecurityNative.dll`
+>      （`x64/x86\SQLite.Interop.dll` 在子目录，不在平面清单内）；
+>    - `$PackFiles` 新增 `integrity.dat`（固定清单 15 项 + 存在时的 `hsl.dat`，zip 共 16 条目），
+>      仍不含 `Mapping.log`/PDB/私钥/运行时配置/授权状态/日志；
+>    - 新增可选参数 `-KeyFile`；默认自动探测私钥；帮助注释同步六步说明；产物提示打印 V3.0.20 加固摘要。
+> 2. 程序集版本 `3.0.19.0 → 3.0.20.0`；库子模块保持 **V2.11.3**（`4c2ee30`，本次不改库代码）。
+> 3. 文档同步：`README.md`、`docs/IrisVision.md`、`AGENTS.md`、`.opencode/skills/irisvision-test/SKILL.md`、
+>    `docs/光阑视界内部手册.md`。
+>
+> ### 验证
+>
+> - `& ".\IrisVision\build-obfuscated.ps1" -VersionTag 3.0.20` 全流程 PASS（退出码 0）：
+>   - `[4/6]` 加固：guard 版 `KxSecurityNative.dll` 285,184 字节
+>     （sha256=`A96038478E6ACC6C1DC008E2372A70D7C9982DC017A2D89EA8007E1C55636B43`）；
+>     `integrity.dat` 1,240 字节（sha256=`B92520DB0C32D00D3823C24AE388D70D787DCB097DCFA45FF91D9D57B49D139B`，
+>     13 个受保护文件，签名 + 全部条目哈希复核 PASS）；
+>   - `[5/6]` IL 探针 `BAD_METHODS=0 TOTAL_METHODS=4997`（exe 4407 + Core 463 + Stores 80 + Security 28 + Hsl 19）
+>     + 6s 启动冒烟存活；
+>   - `[6/6]` 打包前 `-Verify` PASS；zip `bin\IrisVision_3.0.20_release.zip` 4,682,269 字节、
+>     SHA256=`FD26804E0412D76C8A55F459CF7F89C81EEA8E9C4E16063DC21BB1409BFA637F`，16 条目、
+>     无 `Mapping.log`/PDB/私钥；`bin\Obfuscated\IrisVision.exe` FileVersion=3.0.20.0。
+> - 私钥缺失路径：`-KeyFile C:\__no_such_key__\LicenseSignKey.dat` 提前抛
+>   `指定的签发私钥不存在：…`，zip 哈希与修改时间未变。
+> - 篡改检测（副本目录实测）：改 `Kaleidoscope.Core.dll` 一字节 → `[integrity][FAIL] 文件哈希与清单不一致`
+>   （退出码 1）；改 `integrity.dat` 一字节 → `[integrity][FAIL] SIG 不是合法 Base64`（退出码 1）；
+>   删除受保护文件 → `[integrity][FAIL] 清单文件不存在：Newtonsoft.Json.dll`（退出码 1）；
+>   原产物 `-Verify` 仍 PASS（13 个受保护文件哈希一致）。
+> - `run-e2e-obf.ps1` 默认 **43/43 PASS**、`-S7` **46/46 PASS**（对最新 `bin\Obfuscated` 产物）。
+> - 全量 `run-all.ps1` 通过（退出码 0，39.6s）：构建 + 1785 回归 + 795 UI 探针 + 两轮冒烟。
+
 ## V3.0.19（2026-12-25）混淆链换用库统一入口 obfuscate-host.ps1（Obfuscar 2.2.50）+ 5 模块同批混淆
 
 > **来源（2026-12-25 用户要求）**：把混淆发布链从"仅主 exe、自备旧版混淆器"改造为复用库

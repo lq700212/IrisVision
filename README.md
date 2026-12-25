@@ -6,7 +6,7 @@
 它派两台基恩士相机切程序开拍，每张图一个 OK/NG 徽标落进大屏窗口矩阵，
 判定立刻写回 PLC 放行，图片按 SN 全量归档。**
 
-![version](https://img.shields.io/badge/version-V3.0.19-blue)
+![version](https://img.shields.io/badge/version-V3.0.20-blue)
 ![framework](https://img.shields.io/badge/-.NET%20Framework%204.7.2%20WinForms-5C2D91?logo=dotnet)
 ![language](https://img.shields.io/badge/language-C%23%207.3-239120?logo=csharp)
 ![platform](https://img.shields.io/badge/platform-Windows-0078D6?logo=windows)
@@ -257,6 +257,15 @@ PLC 写 40001=1（扫码请求）
 > 重命名对照表落 `bin/Obfuscated/Mapping.log`、不进 zip。库子模块同步升级到 **V2.11.3**
 > （库新增宿主混淆模板 `Tools/obfuscate-host.template.xml` + `obfuscate-host.ps1` 可选 `-ProjectDir`
 > 约定模式 + README/使用说明接入文档）。详见 `CHANGELOG.md` V3.0.19。
+>
+> **V3.0.20 接入库 Release 加固链（guard native + 反调试 + 签名 `integrity.dat`）**：发布脚本扩为
+> 六步走，在补依赖后 `[4/6]` 调库 `ThirdParty/kaleidoscope/Tools/harden-release.ps1`——编译
+> `KX_RELEASE_GUARD` 版 `KxSecurityNative.dll`（反调试 + 启动自校验）、扫描 native 敏感明文、
+> 生成并 ECDSA P-256/SHA256 签名 `integrity.dat`（受保护 13 个文件）；`[6/6]` 打包前再调
+> `make-integrity.ps1 -Verify` 复核签名与哈希；发布包固定清单新增 `integrity.dat`（共 15 项 +
+> 可选 `hsl.dat`，zip 实际 16 条目）。签发私钥 `LicenseSignKey.dat` 只在厂商电脑（默认探测
+> `Tools/LicenseIssuer/bin/Debug`、其次 `bin/Release`，也可用 `-KeyFile` 显式指定；缺失在构建前就中止），
+> 绝不进 `bin/Obfuscated` 或发布包。详见 `CHANGELOG.md` V3.0.20。
 
 ## 现场设备对表
 
@@ -389,11 +398,27 @@ IP / 编号 / 目录只在 `CameraConfig.DefaultCameras()` 与 `appconfig.json` 
 & ".\IrisVision\build-obfuscated.ps1"
 ```
 
-- 流程：Release 构建 → 库统一入口 `ThirdParty/kaleidoscope/Tools/obfuscate-host.ps1`（Obfuscar 2.2.50）
+- 流程（六步）：Release 构建 → 库统一入口 `ThirdParty/kaleidoscope/Tools/obfuscate-host.ps1`（Obfuscar 2.2.50）
   同批混淆 5 个模块（`IrisVision.exe` + `Kaleidoscope.Core/Stores/Security/Hsl.dll`）并断言敏感明文消失
-  → 补未混淆的 UI 控件库 + 第三方 dll + config + `KxSecurityNative.dll` → **IL 健康探针** → 启动保活冒烟
-  → 自动打包 `IrisVision\bin\IrisVision_{版本号}_release.zip`（版本号取最近 git tag；
-    重命名对照日志 `Mapping.log` 只留在 `bin\Obfuscated\` 内部排查用，不进发布包）。
+  → 补未混淆的 UI 控件库 + 第三方 dll + config + `KxSecurityNative.dll` → **库 Release 加固**
+  （`ThirdParty/kaleidoscope/Tools/harden-release.ps1`：guard 版原生核 + 签名 `integrity.dat`）→
+  **IL 健康探针** → 启动保活冒烟 → 打包前 `make-integrity.ps1 -Verify` 复核 → 自动打包
+  `IrisVision\bin\IrisVision_{版本号}_release.zip`（版本号取最近 git tag；重命名对照日志 `Mapping.log`
+  只留在 `bin\Obfuscated\` 内部排查用，不进发布包）。
+- **Release 加固链（V3.0.20 接入，库 V2.11.3 工具链）**：
+  - `harden-release.ps1` 编译 `KX_RELEASE_GUARD` 版 `KxSecurityNative.dll`（反调试 + 启动自校验，
+    篡改 `integrity.dat` 或任一受保护文件时启动自校验失败：`[integrity][FAIL]`），并用厂商私钥对
+    **13 个受保护文件**（5 个混淆模块 + `Newtonsoft.Json.dll` / `NModbus.dll` / `HslCommunication.dll` /
+    `Kaleidoscope.UI.WinForms.dll` / `System.Data.SQLite.dll` / `IrisVision.exe.config` / `hsl.dat` +
+    `KxSecurityNative.dll`）生成 ECDSA P-256/SHA256 签名清单 `integrity.dat`；native 敏感明文扫描 16 项
+    在编译期全部去明文。
+  - **私钥边界**：签发私钥 `LicenseSignKey.dat`（DPAPI 保护、`KXLSK2:` 前缀）只在厂商电脑；
+    脚本默认探测 `ThirdParty/kaleidoscope/Tools/LicenseIssuer/bin/Debug`（其次 `bin/Release`），
+    也支持 `-KeyFile <路径>` 显式指定；找不到时在 `[1/6]` 构建前就中止，旧包不受影响。私钥只传路径给库脚本，
+    绝不复制进 `bin\Obfuscated\` 或发布 zip。
+  - **打包前复核**：`[6/6]` 调 `make-integrity.ps1 -Verify -TargetDir <OutDir> -Header "RFIDPOSTPRO-INTEGRITY-V1"`
+    确认签名有效且 13 个文件哈希一致，任一项不一致直接中止打包。发布包固定清单新增 `integrity.dat`
+    （不含 `Mapping.log`/PDB/私钥/运行时配置）。
 - **配置照库模板改写（库 V2.11.3）**：`IrisVision/obfuscar.xml` 的 4 占位符与模块清单来自库
   `ThirdParty/kaleidoscope/Tools/obfuscate-host.template.xml`（新增宿主模板）；库脚本同时提供
   `-ProjectDir <宿主工程目录>` 约定模式（自动取 `<目录>\obfuscar.xml` / `bin\Release` / `bin\Obfuscated`），

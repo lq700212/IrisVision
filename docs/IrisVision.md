@@ -587,6 +587,12 @@ Windows PowerShell 可直接打开，软件运行期间也能读——每条日�
   只是 P/Invoke 薄封装，原生核按 exe 同目录加载，**必须与 `IrisVision.exe` 同目录部署**
   （构建与 `build-obfuscated.ps1` 已自动带上；缺失时按未激活锁定）。原生核仅 x64，
   **宿主 exe 必须是 64 位进程**（`Prefer32Bit=false`，V3.0.15 起锁定，部署即普通双击即可）。
+  **发布版加固（V3.0.20 起）**：`build-obfuscated.ps1` 在发布流程 `[4/6]` 调库
+  `ThirdParty/kaleidoscope/Tools/harden-release.ps1`，把发布包里的 `KxSecurityNative.dll` 换成
+  `KX_RELEASE_GUARD` 版（反调试 + 启动自校验），并生成 ECDSA P-256/SHA256 签名的
+  `integrity.dat`（受保护 13 个文件：5 个混淆模块 + 未混淆依赖/config + 原生核）；篡改任意受保护
+  文件或 `integrity.dat` 时原生核启动自校验直接失败（`[integrity][FAIL]`，退出码 1）。私钥
+  `LicenseSignKey.dat` 只在厂商电脑（`LicenseIssuer/bin/Debug` 或 `-KeyFile` 指定），不进发布包。
 - **结算本件（V2.18.5；V2.18.12 移到标题栏常驻）**：主界面标题栏【结算本件】按钮——把本件
   已检测点位的汇总结果**立即**发给 MES，用于"某点位永远不来"（相机故障 / PLC 漏发 / 产线提前收工）
   以及测试只拍几个点位就要出结果的场合。**点击即生效，不弹确认/结果对话框**（高频操作，V2.18.12
@@ -2290,6 +2296,51 @@ SubDirs 为空时用模型默认含 `{相机}` 的四层 `{年月日}/{SN}/{相�
 # 第八部分 版本
 
 > 本部分保留原 `通讯接入.md` 的版本演进记录，最新在前。
+
+- V3.0.20（2026-12-25，接入库 Release 加固链：guard native + 反调试 + 签名 `integrity.dat`）：
+  **来源**：用户要求把库内 `ThirdParty/kaleidoscope/Tools/harden-release.ps1`（含 guard native、反调试和
+  `integrity.dat` 签名链）接入 IrisVision 的混淆发布流程。
+  **改动**：
+  ① `IrisVision/build-obfuscated.ps1` 扩为**六步流程**：`[1/6]` Release 构建 → `[2/6]` 库统一入口
+  `obfuscate-host.ps1`（Obfuscar 2.2.50）混淆 5 模块并断言 → `[3/6]` 校验产物 + 补未混淆依赖/config →
+  `[4/6]` 调库 `harden-release.ps1`（`-InDir`/`-OutDir`/`-Config`/`-KeyFile` 等，不传 `-SkipNative`/
+  `-SkipLibraryCheck`/`-AllowRenamedPublicApi`）→ `[5/6]` IL 健康探针 + 6s 冒烟 → `[6/6]` 打包前
+  `make-integrity.ps1 -Verify -TargetDir <OutDir> -Header "RFIDPOSTPRO-INTEGRITY-V1"` 复核 + 打包；
+  保留 `-VersionTag`，新增可选 `-KeyFile`；
+  ② **库加固内容**：编译 `KX_RELEASE_GUARD` 版 `KxSecurityNative.dll`（反调试 + 启动自校验），扫描
+  native 敏感明文（16 项，全部编译期去明文），生成 ECDSA P-256/SHA256 签名 `integrity.dat`；
+  **受保护清单 13 个文件** = `IrisVision.exe` + `Kaleidoscope.Core/Stores/Security/Hsl.dll` +
+  `Newtonsoft.Json.dll` + `NModbus.dll` + `HslCommunication.dll` + `Kaleidoscope.UI.WinForms.dll` +
+  `System.Data.SQLite.dll` + `IrisVision.exe.config` + 存在时 `hsl.dat` + `KxSecurityNative.dll`
+  （`x64/x86\SQLite.Interop.dll` 在子目录，不在平面清单内）；库目录没有 `Kaleidoscope.dll`（本宿主是分层
+  引用），`harden-release.ps1` 自动跳过该库混淆指纹断言；
+  ③ **私钥边界**：签发私钥 `LicenseSignKey.dat`（DPAPI 保护、`KXLSK2:` 前缀）只在厂商电脑；
+  脚本默认探测 `ThirdParty/kaleidoscope/Tools/LicenseIssuer/bin/Debug`（其次 `bin/Release`），
+  也支持 `-KeyFile <路径>` 显式指定；找不到时在 `[1/6]` 构建前就 `throw` 中止、旧包不受影响；
+  私钥只传路径给库脚本，**绝不复制进 `bin\Obfuscated\` 或发布 zip**；
+  ④ **发布包清单**：`$PackFiles` 新增 `integrity.dat`（固定清单 15 项 + 存在时 `hsl.dat`，zip 实际
+  **16 条目**），仍不含 `Mapping.log`/PDB/私钥/运行时配置/授权状态/日志；打包前复核签名与 13 个文件
+  哈希全部一致，任一项不一致直接 `throw` 中止打包；
+  ⑤ 程序集版本 `3.0.19.0 → 3.0.20.0`；库子模块保持 **V2.11.3**（`4c2ee30`，本次不改库代码）；
+  文档同步：`README.md`、`AGENTS.md`、`CHANGELOG.md`、`docs/光阑视界内部手册.md`、
+  `.opencode/skills/irisvision-test/SKILL.md`。
+  **验证**：Debug 构建 0 error；`build-obfuscated.ps1 -VersionTag 3.0.20` 全流程 PASS（退出码 0）：
+  - `[4/6]` guard 版 `KxSecurityNative.dll` 285,184 字节
+    （sha256=`A96038478E6ACC6C1DC008E2372A70D7C9982DC017A2D89EA8007E1C55636B43`）；
+    `integrity.dat` 1,240 字节
+    （sha256=`B92520DB0C32D00D3823C24AE388D70D787DCB097DCFA45FF91D9D57B49D139B`，13 个受保护文件）；
+  - `[5/6]` IL 探针 `BAD_METHODS=0 TOTAL_METHODS=4997`（exe 4407 + Core 463 + Stores 80 + Security 28 +
+    Hsl 19）+ 6s 启动冒烟存活；
+  - `[6/6]` 打包前 `-Verify` PASS；`bin\IrisVision_3.0.20_release.zip` 4,682,269 字节、
+    SHA256=`FD26804E0412D76C8A55F459CF7F89C81EEA8E9C4E16063DC21BB1409BFA637F`，16 条目、无
+    `Mapping.log`/PDB/私钥；`bin\Obfuscated\IrisVision.exe` FileVersion=3.0.20.0；
+  - 私钥缺失：`-KeyFile C:\__no_such_key__\LicenseSignKey.dat` 构建前抛
+    `指定的签发私钥不存在：…`，zip 哈希与修改时间未变；
+  - 篡改检测（副本目录）：改 `Kaleidoscope.Core.dll` 一字节 → `[integrity][FAIL] 文件哈希与清单不一致`
+    （退出 1）；改 `integrity.dat` 一字节 → `[integrity][FAIL] SIG 不是合法 Base64`（退出 1）；
+    删除受保护文件 → `[integrity][FAIL] 清单文件不存在：Newtonsoft.Json.dll`（退出 1）；原产物 `-Verify` PASS；
+  - `run-e2e-obf.ps1` 默认 **43/43 PASS**、`-S7` **46/46 PASS**；全量 `run-all.ps1` PASS（39.6s：
+    构建 + 1785 回归 + 795 UI 探针 + 两轮冒烟）。
 
 - V3.0.19（2026-12-25，混淆链换用库统一入口 `obfuscate-host.ps1`（Obfuscar 2.2.50）+ 5 模块同批混淆）：
   **来源**：用户要求把混淆发布链从"仅主 exe、自备旧版混淆器"改为复用库统一入口

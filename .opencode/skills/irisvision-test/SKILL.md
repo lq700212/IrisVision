@@ -12,7 +12,7 @@ IrisVision（WinForms/.NET Framework 4.7.2）项目专属的**构建验证 + 回
 - **交付前 / 大改动 / 动了通讯协议、混淆相关代码**：必须全量 `run-all.ps1`；
 - 排查"这次改动是否引入回归"时；
 - **出混淆发布包时**：`build-obfuscated.ps1` 之后必须补跑 `run-e2e-obf.ps1`
-  （验证混淆没有破坏 PLC/扫码枪/相机/S7 四条通讯链路）。
+  （验证混淆与 Release 加固没有破坏 PLC/扫码枪/相机/S7 四条通讯链路，默认 43 条 + `-S7` 46 条）。
 
 ## 使用方法
 
@@ -125,7 +125,13 @@ V2.18.10 的事故（旧版 Obfuscar 2.2.010716 的 `HideStrings` 写坏 8 个�
 正是 Debug 全绿、混淆版通讯全废。**V3.0.19 起**发布链改走库统一入口 `obfuscate-host.ps1`
 （库 V2.11.3：模板 `Tools/obfuscate-host.template.xml` + 可选 `-ProjectDir` 约定模式；
 Obfuscar 2.2.50，`HideStrings=true` 恢复，5 模块同批混淆：`IrisVision.exe` + Core/Stores/Hsl/Security，
-已实测 4997 方法全量 JIT `BAD_METHODS=0`），本层仍是最后一道功能防线。本层用**真实协议**把上位机围成"现场"：
+已实测 4997 方法全量 JIT `BAD_METHODS=0`），本层仍是最后一道功能防线。**V3.0.20 起**发布链在补依赖后
+多一步库 Release 加固（`[4/6]` `ThirdParty/kaleidoscope/Tools/harden-release.ps1`：把 `KxSecurityNative.dll`
+换成 `KX_RELEASE_GUARD` 版〔反调试 + 启动自校验〕并生成 ECDSA P-256/SHA256 签名 `integrity.dat`，
+受保护 13 个文件 = 5 个混淆模块 + 未混淆依赖/config + `hsl.dat` + 原生核；`[6/6]` 打包前再用
+`make-integrity.ps1 -Verify` 复核）；缺私钥时在 `[1/6]` 构建前就中止（私钥只在厂商电脑，
+可 `-KeyFile` 指定），发布 zip 为 15 项固定清单 + 可选 `hsl.dat` = 16 条目（含 `integrity.dat`，
+不含 `Mapping.log`/PDB/私钥）。**出包后仍须跑本层**（默认与 `-S7` 都要过）。本层用**真实协议**把上位机围成"现场"：
 
 **第 0 步：混淆产物反射探针（V2.18.71 新增，最快、最独立）**
 脚本先编译 `scripts/PointTableProbe.cs`，加载**被测目录真实的 IrisVision.exe**，按**构造签名**
