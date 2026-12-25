@@ -1135,6 +1135,7 @@ internal static class TestRunner
             Eq("PerStation：结果=OK(1)", 1, ReadPrivateInt(per, "_result"));
             per.SetResult(2, 2, 2);
             Eq("PerStation：第2个点位立即覆盖成 NG(2)", 2, ReadPrivateInt(per, "_result"));
+            Check("PerStation：不做 NG 早发（IsNgEarlySettled 恒为 false）", !per.IsNgEarlySettled);
             // 异常值归一：绝不把脏值当 OK
             per.SetResult(99, 1, 1);
             Eq("PerStation：异常值 99 归一成 NG(2)", 2, ReadPrivateInt(per, "_result"));
@@ -1152,6 +1153,7 @@ internal static class TestRunner
             offS7.SetResult(1, 2, 1);
             Eq("未启用：BeginPiece/SetResult 不产生结果", false, ReadPrivateBool(offS7, "_resultReady"));
             Check("未启用：ForceSettleCurrentPiece 返回 false", !offS7.ForceSettleCurrentPiece("测试"));
+            Check("未启用：IsNgEarlySettled 恒为 false", !offS7.IsNgEarlySettled);
         }
         catch (Exception ex) { Check("未启用时 BeginPiece 不应抛异常 (异常:" + ex.GetType().Name + ")", false); }
         finally { offS7.Dispose(); }
@@ -1270,6 +1272,56 @@ internal static class TestRunner
             finally { wake.Dispose(); }
         }
 
+        // ⑮-d V3.0.18 NG 早发结算标志（IsNgEarlySettled）：供主界面【结算本件】给出准确提示，
+        //   不改 ForceSettleCurrentPiece 返回契约（NG 早发后仍返回 false）。
+        Group("㉓-e V3.0.18 NG 早发结算标志 IsNgEarlySettled（【结算本件】提示依据）");
+        var ngFlag = new S7RelayService(new S7RelayConfig
+        {
+            Enabled = true, IpAddress = "127.0.0.1", TimeoutMs = 500,
+            WriteIntervalMs = 5000, ResultMode = S7ResultModes.Aggregate
+        });
+        try
+        {
+            var ngP = new List<StationKey> { new StationKey(2, 1), new StationKey(2, 2), new StationKey(1, 1) };
+            ngFlag.BeginPiece(ngP, "SN-FLAG");
+            Check("NG 早发标志：新批次开始为 false", !ngFlag.IsNgEarlySettled);
+            ngFlag.SetResult(1, 2, 1);                  // 全 OK 进度 1/3
+            Check("NG 早发标志：全 OK 进度 1/3 时仍为 false", !ngFlag.IsNgEarlySettled);
+            ngFlag.SetResult(2, 2, 2);                  // 非最后点位报 NG → 早发结算
+            Check("NG 早发标志：出现 NG 提前结算后为 true", ngFlag.IsNgEarlySettled);
+            S7RelayService.PieceSettleInfo ngInfo;
+            Check("NG 早发后 ForceSettleCurrentPiece 仍返回 false（V3.0.18 契约不变）",
+                !ngFlag.ForceSettleCurrentPiece("NG 早发后重复结算", out ngInfo) && ngInfo == null);
+            ngFlag.BeginPiece(ngP, "SN-FLAG");          // 同 SN 重做
+            Check("NG 早发标志：BeginPiece（同 SN 重做）复位为 false", !ngFlag.IsNgEarlySettled);
+
+            // 手动强制结算不是 NG 早发（按钮二次点击不应误报"因 NG 提前结算"）
+            ngFlag.BeginPiece(new List<StationKey> { new StationKey(2, 1), new StationKey(2, 2) }, "SN-FLAG-MANUAL");
+            ngFlag.SetResult(1, 2, 1);
+            S7RelayService.PieceSettleInfo manInfo;
+            Check("NG 早发标志：手动强制结算成功", ngFlag.ForceSettleCurrentPiece("测试", out manInfo));
+            Check("NG 早发标志：手动强制结算后仍为 false（非 NG 早发）", !ngFlag.IsNgEarlySettled);
+        }
+        catch (Exception ex) { Check("NG 早发标志测试不应抛异常 (异常:" + ex.GetType().Name + ")", false); }
+        finally { ngFlag.Dispose(); }
+
+        // complete 分支优先：应检只有 1 个点位且它就是 NG → 走"收齐"结算，不算 NG 早发
+        var completeNg = new S7RelayService(new S7RelayConfig
+        {
+            Enabled = true, IpAddress = "127.0.0.1", TimeoutMs = 500,
+            WriteIntervalMs = 5000, ResultMode = S7ResultModes.Aggregate
+        });
+        try
+        {
+            completeNg.BeginPiece(new List<StationKey> { new StationKey(2, 1) }, "SN-COMPLETE-NG");
+            completeNg.SetResult(2, 2, 1);
+            Check("NG 早发标志：最后点位 NG 走收齐结算时为 false（complete 分支优先）",
+                !completeNg.IsNgEarlySettled);
+            Eq("NG 早发标志：收齐结算判定仍 NG(2)", 2, ReadPrivateInt(completeNg, "_result"));
+        }
+        catch (Exception ex) { Check("收齐结算测试不应抛异常 (异常:" + ex.GetType().Name + ")", false); }
+        finally { completeNg.Dispose(); }
+
         string s7Path = Path.Combine(Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, @"..\..\..")), @"IrisVision\Services\S7RelayService.cs");
         string s7Src = File.Exists(s7Path) ? File.ReadAllText(s7Path, Encoding.UTF8) : "";
         Check("源码可读：S7RelayService.cs", s7Src.Length > 0);
@@ -1282,6 +1334,16 @@ internal static class TestRunner
         Check("源码 S7RelayService：NG 早发判据（_aggNg && !_resultReady && _expectedStations.Count > 0）",
             s7Src.Contains("bool ngEarly = _aggNg && !_resultReady && _expectedStations.Count > 0;")
             && s7Src.Contains("本件出现 NG → 整件判定已确定为 NG(2)"));
+        // V3.0.18：NG 早发标志只由 ngEarly 分支置位（complete 分支优先不置位），BeginPiece 复位
+        Check("源码 S7RelayService：IsNgEarlySettled 属性存在且锁内取值",
+            s7Src.Contains("public bool IsNgEarlySettled")
+            && s7Src.Contains("lock (_stateLock) return _ngEarlySettled;"));
+        Check("源码 S7RelayService：_ngEarlySettled = true 在 NG 早发分支内（else if (ngEarly) 之后）",
+            s7Src.Contains("_ngEarlySettled = true;")
+            && s7Src.IndexOf("_ngEarlySettled = true;") > s7Src.IndexOf("else if (ngEarly)"));
+        Check("源码 S7RelayService：BeginPiece 重置 _ngEarlySettled = false（新批/同 SN 重做）",
+            s7Src.Contains("_ngEarlySettled = false;")
+            && s7Src.IndexOf("_ngEarlySettled = false;") > s7Src.IndexOf("public void BeginPiece("));
 
         // ⑯ S7 信号编解码（V2.18.6 引入 / V2.18.7 改按位 / V2.18.8 按点表真实类型 / V2.18.9 String[18]）
         // 【为什么单独测】测试页"手发信号"要现场可见即所得，字节一旦写错就是整晚排查：
@@ -5963,6 +6025,32 @@ internal static class TestRunner
                     summaries, captured.Count(s => s.Contains("整件检测完成")));
                 Check("同拍重发时 LogPieceProgress 返回 false（不重复触发清零登记）", againRet is bool && !(bool)againRet);
 
+                // ── V3.0.18 单调 NG 账本（_pieceAnyNg）──
+                // 字典按 key 覆盖：同一拍先记 NG(2)，又因 PLC 重发/补记被覆盖成 OK(1) 后，
+                // 汇总若还遍历字典重算 anyNg，会把"曾经出现过的 NG"抹掉、误报整件 OK(1)。
+                // 本场景复现该形态：key1 先 NG 后 OK（字典只剩 OK），key2 OK → 收齐时汇总必须仍是 NG(2)。
+                var fAnyNg = coordType.GetField("_pieceAnyNg", NF);
+                Check("件轨迹：单调 NG 账本字段存在（V3.0.18 _pieceAnyNg）", fAnyNg != null);
+                if (fAnyNg != null)
+                {
+                    // 本测试全程直接反射置状态（绕过 BeginScanChannel），需手工复位账本与汇总标记
+                    fAnyNg.SetValue(coord, false);
+                    results.Clear();
+                    fSummary.SetValue(coord, false);
+                    captured.Clear();
+
+                    InvokePrivateInstance(coord, "LogPieceProgress", 8, 0, "上相机", 1, 2);   // key1 = NG
+                    InvokePrivateInstance(coord, "LogPieceProgress", 8, 0, "上相机", 1, 1);   // 同 key 重发成 OK
+                    Check("件轨迹：同 key 先 NG 后 OK，字典里只剩最后一次 OK(1)（覆盖确实发生）",
+                        results.Count == 1 && results.ContainsKey(key1) && results[key1] == 1);
+
+                    object ledgerRet = InvokePrivateInstance(coord, "LogPieceProgress", 8, 0, "上相机", 2, 1);  // key2 OK → 收齐
+                    Check("件轨迹：收齐时 LogPieceProgress 返回 true（走汇总）", ledgerRet is bool && (bool)ledgerRet);
+                    Check("★ 单调 NG 账本：字典被覆盖后汇总仍判整件判定=NG(2)（遍历字典重算会误报 OK(1)）",
+                        captured.Any(s => s.Contains("整件检测完成") && s.Contains("整件判定=NG(2)"))
+                        && !captured.Any(s => s.Contains("整件判定=OK(1)")));
+                }
+
                 // ══ ②-b V3.0.8 补盲区 A（PLC 读失败边沿日志，真实调 NotePlcReadHealth）══════════
                 // 旧代码 `if (ok && stationNo > 0)` 不成立就静默跳过：PLC 从站未建站（_dataStore 为 null）
                 // 时读请求返回 false，日志与"PLC 根本没发请求"完全一样——本次现场排查最容易误判的点。
@@ -6048,6 +6136,17 @@ internal static class TestRunner
             logBody.Length > 0
             && !logBody.Contains("WriteCameraResult")
             && !logBody.Contains("WriteScanResult"));
+
+        // V3.0.18：anyNg 改为“记账时单调累计”（_pieceAnyNg），不再汇总时遍历字典重算——
+        // 字典按 key 覆盖会抹掉“曾经出现过的 NG”（先 NG 后重发 OK），重算会误报整件 OK(1)。
+        Check("件轨迹：anyNg 取单调账本 _pieceAnyNg（记账时 code != 1 置位、汇总时直接取快照）",
+            logBody.Length > 0
+            && logBody.Contains("if (code != 1) _pieceAnyNg = true;")
+            && logBody.Contains("anyNg = _pieceAnyNg;"));
+        Check("件轨迹：不得回退成汇总时遍历字典重算 anyNg（防再出现 TryGetValue(expectKey, out v) && v != 1）",
+            !logBody.Contains("if (_pieceStationResults.TryGetValue(expectKey, out v) && v != 1)"));
+        Check("源码：BeginScanChannel 复位 _pieceAnyNg（新件从“未出现非 OK”起算）",
+            Regex.Matches(coordSrc, @"_pieceAnyNg\s*=\s*false\s*;").Count == 1);
 
         // ══ ③-b V3.0.8 补盲区 A/B/C 源码契约（现场依赖这些话，改掉=撤回证据）═════════
         Check("盲区A：两条受理路径都做读健康边沿（NotePlcReadHealth(true,null) ≥2 处）",
@@ -6186,9 +6285,12 @@ internal static class TestRunner
             var fSummary = t.GetField("_pieceSummaryLogged", NF);
             var fClearPending = t.GetField("_scanResultClearPending", NF);
             var fClearSeq = t.GetField("_scanResultClearPieceSeq", NF);
+            var fClearLock = t.GetField("_scanResultClearLock", NF);
             bool hasPieceFields = fExpected != null && fResults != null && fPiece != null
                 && fSummary != null && fClearPending != null && fClearSeq != null;
             Check("整件清零：反射字段齐备（应检集合/结果账本/件号/汇总标记/待清标志/待清件号）", hasPieceFields);
+            Check("V3.0.18：清零登记原子交接锁字段存在（_scanResultClearLock，object 类型）",
+                fClearLock != null && fClearLock.FieldType == typeof(object));
             if (hasPieceFields)
             {
                 var expected = (HashSet<string>)fExpected.GetValue(coord);
@@ -6325,6 +6427,9 @@ internal static class TestRunner
             Check("源码：BeginScanChannel 同步清本件状态（_scanResultWritten=0 + 写时刻重置）",
                 beginBody.Contains("_scanResultWritten = 0;")
                 && beginBody.Contains("_scanResultWriteUtc = default(DateTime);"));
+            // V3.0.18：新件作废旧登记也必须进同一把锁（否则可能把并发刚登记的新值半路抹掉）
+            Check("源码 V3.0.18：BeginScanChannel 在 _scanResultClearLock 内作废上一件待清登记",
+                beginBody.Contains("lock (_scanResultClearLock) _scanResultClearPending = false;"));
             Check("源码：StepScanChannel 方法体绝不执行 WriteScanResult(0)（注释讲解历史实现允许出现）",
                 !stepBody.Contains("_plc.WriteScanResult(0);"));
             Check("源码：StepScanChannel 释放分支不把 _scanResultWritten 置 0（保留供观察/补录）",
@@ -6350,6 +6455,13 @@ internal static class TestRunner
                 && flushBody.Contains("_scanResultWriteUtc = default(DateTime);"));
             Check("源码：整件完成清 0 有件号守卫（已进入下一件只丢弃标志、不覆盖新件结果）",
                 flushBody.Contains("if (seq != _pieceSeq) return;"));
+            // V3.0.18：件号/归因/pending 是"一组"快照，消费方必须在 _scanResultClearLock 内整组取齐。
+            int flushLockAt = flushBody.IndexOf("lock (_scanResultClearLock)", StringComparison.Ordinal);
+            int flushPendingAt = flushBody.IndexOf("if (!_scanResultClearPending) return;", StringComparison.Ordinal);
+            Check("源码 V3.0.18：Flush 在 _scanResultClearLock 内取整组快照（seq/cause/pending 原子消费）",
+                flushLockAt >= 0
+                && flushBody.Contains("cause = _scanResultClearCause;")
+                && flushPendingAt > flushLockAt);
 
             int pollAt = coordSrc.IndexOf("private void PollNewRequest()", StringComparison.Ordinal);
             string pollBody = pollAt >= 0 && flushAt > pollAt ? coordSrc.Substring(pollAt, flushAt - pollAt) : "";
@@ -6364,11 +6476,29 @@ internal static class TestRunner
                 && shotBody.Contains("_scanResultClearPieceSeq = pieceSeqAtStart;")
                 && shotBody.Contains("_scanResultClearCause = ScanClearCausePieceDone;")
                 && shotBody.Contains("_scanResultClearPending = true;"));
+            // V3.0.18：三个赋值必须整组在 _scanResultClearLock 内写入（原子登记，不靠发布顺序）
+            int shotLockAt = shotBody.IndexOf("lock (_scanResultClearLock)", StringComparison.Ordinal);
+            Check("源码 V3.0.18：DoCameraShot 整件完成登记整组进锁（seq/cause/pending 原子写入）",
+                shotLockAt >= 0
+                && shotBody.IndexOf("_scanResultClearPieceSeq = pieceSeqAtStart;", StringComparison.Ordinal) > shotLockAt
+                && shotBody.IndexOf("_scanResultClearCause = ScanClearCausePieceDone;", StringComparison.Ordinal) > shotLockAt
+                && shotBody.IndexOf("_scanResultClearPending = true;", StringComparison.Ordinal) > shotLockAt);
 
             // ── V3.0.16 手动结算（【结算本件】）也清 0 ──
             Check("源码：Coordinator 提供 public RequestScanResultClearAfterManualSettle（登记手动结算归因）",
                 coordSrc.Contains("public void RequestScanResultClearAfterManualSettle()")
                 && coordSrc.Contains("_scanResultClearCause = ScanClearCauseManualSettle;"));
+            // V3.0.18：UI 线程登记同样整组进锁（与拍照 Task / 轮询线程消费互斥）
+            int reqAt = coordSrc.IndexOf("public void RequestScanResultClearAfterManualSettle()", StringComparison.Ordinal);
+            int reqEnd = reqAt >= 0
+                ? coordSrc.IndexOf("private void FlushScanResultClearAfterPiece()", reqAt, StringComparison.Ordinal) : -1;
+            string reqBody = reqAt >= 0 && reqEnd > reqAt ? coordSrc.Substring(reqAt, reqEnd - reqAt) : "";
+            int reqLockAt = reqBody.IndexOf("lock (_scanResultClearLock)", StringComparison.Ordinal);
+            Check("源码 V3.0.18：手动结算登记整组进 _scanResultClearLock（seq/cause/pending 原子写入）",
+                reqLockAt >= 0
+                && reqBody.IndexOf("_scanResultClearPieceSeq = Volatile.Read(ref _pieceSeq);", StringComparison.Ordinal) > reqLockAt
+                && reqBody.IndexOf("_scanResultClearCause = ScanClearCauseManualSettle;", StringComparison.Ordinal) > reqLockAt
+                && reqBody.IndexOf("_scanResultClearPending = true;", StringComparison.Ordinal) > reqLockAt);
             string settleMainPath = Path.Combine(repoRoot, @"IrisVision\Views\MainForm.cs");
             string settleMainSrc = File.Exists(settleMainPath) ? File.ReadAllText(settleMainPath, Encoding.UTF8) : "";
             int settleAt = settleMainSrc.IndexOf("private void SettleCurrentPiece()", StringComparison.Ordinal);
@@ -6377,6 +6507,19 @@ internal static class TestRunner
                 ? settleMainSrc.Substring(settleAt, settleEnd - settleAt) : "";
             Check("源码：MainForm.SettleCurrentPiece 手动结算成功后登记清 0 扫码结果（RequestScanResultClearAfterManualSettle）",
                 settleBody.Length > 0 && settleBody.Contains("RequestScanResultClearAfterManualSettle()"));
+            // V3.0.18：NG 早发后点【结算本件】给准确提示，不再笼统说“没有可结算的数据”
+            Check("源码 V3.0.18：结算失败分支按 IsNgEarlySettled 提示“本件已因 NG 提前结算”",
+                settleBody.Length > 0
+                && settleBody.Contains("_s7Relay.IsNgEarlySettled")
+                && settleBody.Contains("本件已因 NG 提前结算。"));
+            // 只改提示、不改业务：清 0 登记仍只在结算成功路径（失败分支绝不登记清 40004）
+            int failBranchAt = settleBody.IndexOf("if (!settled || info == null)", StringComparison.Ordinal);
+            int successAt = failBranchAt >= 0
+                ? settleBody.IndexOf("// 【V3.0.16】手动结算成功", failBranchAt, StringComparison.Ordinal) : -1;
+            string failBranch = failBranchAt >= 0 && successAt > failBranchAt
+                ? settleBody.Substring(failBranchAt, successAt - failBranchAt) : "";
+            Check("源码 V3.0.18：结算失败分支不登记清 0（不恢复“NG 早发后再清 40004”旧逻辑）",
+                failBranch.Length > 0 && !failBranch.Contains("RequestScanResultClearAfterManualSettle"));
         }
         finally
         {
@@ -7234,6 +7377,23 @@ internal static class TestRunner
             Check("源码 BeginCameraChannel：skip(3) 当拍写 3 并进 step2（V3.0.17 省每禁用点 100ms）",
                 coordSrc.Contains("_plc.WriteCameraResult(_cameraCfgs[camIdx], 3);")
                 && coordSrc.Contains("ChanResult = -1,          // 已在受理当拍写完"));
+            // V3.0.18：受理清 0 日志按 skip 分支区分 + skip 分支只留一条与真实时序一致的状态
+            int beginCamAt = coordSrc.IndexOf("private void BeginCameraChannel(", StringComparison.Ordinal);
+            int beginCamEnd = beginCamAt >= 0
+                ? coordSrc.IndexOf("private bool IsImageBusy(", beginCamAt, StringComparison.Ordinal) : -1;
+            string beginCamBody = beginCamAt >= 0 && beginCamEnd > beginCamAt
+                ? coordSrc.Substring(beginCamAt, beginCamEnd - beginCamAt) : "";
+            Check("源码 BeginCameraChannel 可切出（防改名导致下面文案断言假绿）", beginCamBody.Length > 0);
+            Check("源码 V3.0.18：受理清 0 日志按分支区分（跳过件写明随后当拍写入跳过(3)，不再说待相机判定）",
+                beginCamBody.Contains("清上一拍残留，")
+                && beginCamBody.Contains("随后当拍写入跳过(3)")
+                && beginCamBody.Contains("本拍结果待相机判定后写入"));
+            Check("源码 V3.0.18：skip 分支只设一条真实状态（不再出现“已禁用，跳过拍照”状态赋值）",
+                !beginCamBody.Contains("SetState($\"点位{stationNo} 已禁用，跳过拍照\"")
+                && beginCamBody.Contains("点位{stationNo} 已上报结果(3)，等待 PLC 复位请求"));
+            Check("源码 V3.0.18：skip 兜底日志改为“受理当拍已上报结果(3)到 D…”（不再是 step1 兜底补写）",
+                beginCamBody.Contains("受理当拍已上报结果(3)到 D")
+                && !beginCamBody.Contains("step1 兜底补写结果(3)"));
             Check("源码 DoCameraShot：全局序号原子自增（跨相机并发 Task 不抢号）",
                 coordSrc.Contains("Interlocked.Increment(ref _seqNo)"));
             Check("源码 LoadThumbnailSafe：跳过图像校验 + HighQualityBilinear + PArgb（出图提速）",

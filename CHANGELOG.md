@@ -1,5 +1,62 @@
 # 版本改动记录
 
+## V3.0.18（2026-12-25）NG 早发后【结算本件】提示准确化 + 跳过(3)日志/状态对齐 + 清零登记与件轨迹账本加锁
+
+> **来源（2026-12-25 只读检查）**：V3.0.17 交付后复查发现三个低风险问题，按用户要求全修
+> （问题一仅改提示文案，不恢复旧业务逻辑）。
+>
+> ### 问题与修复
+>
+> 1. **NG 提前结算后操作员点【结算本件】提示笼统（只改文案，不改业务）**
+>    - 现象：V3.0.17 NG 早发已把本件定稿（`_resultReady=true`），操作员再点【结算本件】时
+>      `ForceSettleCurrentPiece` 返回 false，界面提示"没有可结算的数据（本件还没检测到任何点位，
+>      或已经结算过）"——操作员会误以为按钮失灵或数据丢失。
+>    - 修复：`S7RelayService` 新增受 `_stateLock` 保护的 `_ngEarlySettled` 标志与只读属性
+>      `IsNgEarlySettled`（只有 `SetResultCore` 的 `ngEarly` 分支置 true；`complete` 分支优先不置；
+>      `BeginPiece` 开始下一批/同 SN 重做时复位；未启用/已释放/未开批次恒 false）。
+>      `MainForm.SettleCurrentPiece` 失败分支先判 `IsNgEarlySettled` → 提示
+>      "本件已因 NG 提前结算。"（否则走原文案）。
+>    - **不做什么**：`ForceSettleCurrentPiece` 返回契约不变（仍返回 false）；失败分支**不登记**
+>      清 40004（不恢复"NG 早发后再手动结算触发清 40004"的旧逻辑，下一件 `BeginScanChannel` 兜底清 0）。
+> 2. **跳过(3) 分支的日志文案与状态顺序错位 + 件轨迹汇总 anyNg 失真（仅日志/可读性）**
+>    - `BeginCameraChannel`：受理日志原文案"清上一拍残留，本拍结果待相机判定后写入"在 skip 分支
+>      与紧接着的"上报结果(3)"自相矛盾，现按分支区分（skip："随后当拍写入跳过(3)"）；skip 分支
+>      删除背靠背的 `SetState("已禁用，跳过拍照")`（后一条状态立刻覆盖它，现场从未看到），
+>      只保留与真实时序一致的"已上报结果(3)，等待 PLC 复位请求"；兜底日志改为
+>      "受理当拍已上报结果(3)到 D…"（不再是"step1 兜底补写"）。
+>    - `LogPieceProgress`：旧汇总 `anyNg` 是结束前遍历 `_pieceStationResults` 取 `v != 1`——
+>      字典按 key 覆盖，同一拍先 NG(2) 后被重发/补记成 OK(1) 时会把"曾经出现过的 NG"抹掉，
+>      汇总误报 `整件判定=OK(1)`（与整件判定"任一 NG 即 NG、NG 优先不可回退"矛盾）。
+>      现改为受 `_pieceLogLock` 保护的单调账本 `_pieceAnyNg`（记账时 `code != 1` 置 true、不回退，
+>      `BeginScanChannel` 锁内复位），汇总直接取锁内快照。方法体仍绝不写任何 PLC（红线不变）。
+> 3. **"清零登记"极窄竞态（加锁原子登记/消费）**
+>    - 旧写法：生产方先写 `_scanResultClearPieceSeq`/`_scanResultClearCause`、再置 volatile
+>      `_scanResultClearPending=true`，消费方读到 pending 后才取 seq/cause——两者之间若另一线程
+>      （下一拍整件完成 / UI 手动结算）又登记了一组，消费方会读到"半新半旧"组合（新件号+旧归因等）。
+>    - 修复：新增 `_scanResultClearLock`（纯内存、微秒级，PLC 写入仍在锁外的轮询线程）。
+>      生产方（`DoCameraShot` finally / `RequestScanResultClearAfterManualSettle`）整组进锁写入；
+>      消费方 `FlushScanResultClearAfterPiece` 锁内一次判 pending 并取齐 seq/cause/清 pending；
+>      `BeginScanChannel` 作废旧登记也进同一把锁。件号守卫 `if (seq != _pieceSeq) return;` 与
+>      锁外 `_plc` 判空、写 0 顺序均不变。
+>
+> ### 改动范围
+>
+> 1. `IrisVision/Services/S7RelayService.cs`：`_ngEarlySettled` 字段 + `IsNgEarlySettled` 属性；
+>    `SetResultCore` ngEarly 分支置位；`BeginPiece` 复位。
+> 2. `IrisVision/Views/MainForm.cs`：`SettleCurrentPiece` 失败分支按 `IsNgEarlySettled` 提示。
+> 3. `IrisVision/Services/ProductionCoordinator.cs`：`_scanResultClearLock` 三处生产/消费/作废入锁；
+>    `_pieceAnyNg` 单调账本；`BeginCameraChannel` skip 分支文案/状态修正。
+> 4. **回归锁**：`TestRunner.cs` 新增 ㉓-e 组（`IsNgEarlySettled` 行为 + 源码锚点）、
+>    件轨迹组（同 key 先 NG 后 OK 仍汇总 NG(2) + 账本源码锚点）、㊳ 组（`_scanResultClearLock`
+>    字段/三处入锁源码锚点 + MainForm 失败分支提示锚点）、㊵ 组（skip 文案/状态/兜底日志锚点）。
+> 5. 程序集版本 `3.0.17.0 → 3.0.18.0`；文档同步：`README.md`、`docs/IrisVision.md`、`AGENTS.md`。
+>
+> ### 验证
+>
+> - Debug 构建 0 error；`run-all.ps1` 全量通过（构建 + **1785** 条回归 + 795 条 UI + 两轮冒烟，39.6s；
+>   回归 1785 PASS / 0 FAIL）。
+> - 按需：`-Module plc` 705 PASS（含 ㉓ / ㉓-e / ㊳ / ㊵ 组）。
+
 ## V3.0.17（2026-12-24）缩短 MES 上传等待：NG 早发 + 结算/清零立刻唤醒写线程 + 跳过点位当拍写 3
 
 > **来源（现场反馈）**："MES 数据上传有点慢，要等 2 分钟"（现场日志 `Desktop\log\运行日志_20261224.log`，

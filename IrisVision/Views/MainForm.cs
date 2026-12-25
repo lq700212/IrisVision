@@ -2815,7 +2815,7 @@ namespace IrisVision.Views
         ///
         /// 【V2.18.12 起不弹任何对话框】现场测试是高频率操作，原来"确认框 + 结果框"两次弹窗
         /// 太烦；改为点击立即结算，结果（哪件 SN、几个点位、OK/NG）只进左下状态栏 + 日志：
-        /// 绿=已结算、红=未启用/异常、常规色=没有可结算的数据。
+        /// 绿=已结算、红=未启用/异常、常规色=没有可结算的数据 / 本件已因 NG 提前结算（V3.0.18）。
         /// </summary>
         private void SettleCurrentPiece()
         {
@@ -2845,6 +2845,17 @@ namespace IrisVision.Views
 
             if (!settled || info == null)
             {
+                // V3.0.18：NG 早发（V3.0.17）已把本件提前结算 → ForceSettleCurrentPiece 返回 false 是正常行为
+                // （本批已定稿、无需再手动结算，契约不改）。旧文案笼统写"没有可结算数据/已结算过"，
+                // 操作员会误以为数据丢了或按钮坏了；这里按 S7 服务的标志给出准确提示。
+                if (_s7Relay.IsNgEarlySettled)
+                {
+                    ShowStatusMessage(I18n.T(
+                        "本件已因 NG 提前结算。",
+                        "This piece was already settled early due to NG."),
+                        AppTheme.TextPrimary);
+                    return;
+                }
                 ShowStatusMessage(I18n.T(
                     "没有可结算的数据（本件还没检测到任何点位，或已经结算过）。",
                     "Nothing to settle (no points received yet, or the piece is already settled)."),

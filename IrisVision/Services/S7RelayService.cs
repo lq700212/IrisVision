@@ -145,6 +145,16 @@ namespace IrisVision.Services
         private readonly HashSet<StationKey> _doneStations = new HashSet<StationKey>();
         private DateTime _aggLastUtc = DateTime.MinValue;
         private bool _resultReady;
+        // 本批是否由"NG 早发（V3.0.17）"提前结算（V3.0.18，受 _stateLock 保护）。
+        // 为什么需要单独记这个：
+        //   NG 早发后 _resultReady=true，操作员若再点标题栏【结算本件】，ForceSettleCurrentPiece
+        //   按"已结算过"返回 false（这是正确契约，不改）。但界面原来只能笼统提示
+        //   "没有可结算的数据（本件还没检测到任何点位，或已经结算过）"——现场会误以为按钮坏了/
+        //   数据丢了。本标志让界面能区分"本件已因 NG 提前结算"与其它失败原因，给出准确文案。
+        // 【置位时机】只在 SetResultCore 的 ngEarly 分支（非最后点位 NG、先于收齐提前结算）置 true；
+        //   complete 收齐结算、PerStation、手动结算、超长兜底结算都**不**置位（它们不是"NG 提前"）。
+        // 【复位时机】BeginPiece 重置本批状态时（新件/同 SN 重做）清 false。
+        private bool _ngEarlySettled;
         // 本件是否已由协调器 BeginPiece 显式开启（V2.18.1）。
         // 用于区分两种"点位数未知"：
         //   false = 协调器根本没调 BeginPiece（旧调用路径/单元测试直接调 SetResult）→ 立即结算，绝不丢结果；
@@ -256,6 +266,25 @@ namespace IrisVision.Services
         public int PendingCount
         {
             get { lock (_stateLock) return _pending.Count; }
+        }
+
+        /// <summary>
+        /// 当前本批是否由"NG 早发（V3.0.17）"提前结算（V3.0.18，供主界面【结算本件】区分提示文案）。
+        ///
+        /// 【为什么需要】NG 早发后本批已定稿（_resultReady=true），操作员再点【结算本件】时
+        /// <see cref="ForceSettleCurrentPiece(string, out PieceSettleInfo)"/> 返回 false（契约不变）；
+        /// 界面据此属性把提示从笼统的"没有可结算的数据/已经结算过"改成准确的
+        /// "本件已因 NG 提前结算"，避免现场误以为按钮失灵或数据丢失。
+        /// 【语义】只有 SetResultCore 的 ngEarly 分支置 true，BeginPiece 开始下一批/同 SN 重做时复位；
+        /// 未启用、已释放或尚未开始批次时恒为 false（与其它查询属性口径一致）。
+        /// </summary>
+        public bool IsNgEarlySettled
+        {
+            get
+            {
+                if (!_cfg.Enabled || _disposed) return false;
+                lock (_stateLock) return _ngEarlySettled;
+            }
         }
 
         /// <summary>最近一次错误信息（供界面展示排查，空串=无错误）。</summary>
@@ -494,6 +523,7 @@ namespace IrisVision.Services
                             // V3.0.17：NG 出现即结算（整件判定已确定为 NG(2)，不等剩余点位）
                             _result = 2;
                             _resultReady = true;
+                            _ngEarlySettled = true;   // V3.0.18：标记"NG 提前结算"（供【结算本件】准确提示）
                             warn = EnqueueSettledLocked(_pieceSerial, _result);
                             enqueued = true;
                             log = $"S7 中转：本件出现 NG → 整件判定已确定为 NG(2)（NG 优先不可回退），"
@@ -713,6 +743,7 @@ namespace IrisVision.Services
                 _aggLastUtc = DateTime.UtcNow;
                 _result = 0;              // 清上一批判定，防"新 SN + 旧判定"错配
                 _resultReady = false;     // 新批判定未出，暂不写 Result
+                _ngEarlySettled = false;  // V3.0.18：新批（含同 SN 重做）未发生 NG 早发
                 _pieceStarted = true;     // 标记"协调器已显式开启本批"（见字段注释）
                 _pieceSerial = s;
                 _serial = s;

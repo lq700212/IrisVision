@@ -294,11 +294,21 @@ namespace IrisVision.Services
         private int _scanResultClearPieceSeq;
         // V3.0.16：清 0 归因——"整件检测完成"（自动，所有应检点位有结果）或"手动结算"（操作员点【结算本件】，
         // 由 UI 调用 RequestScanResultClearAfterManualSettle 登记）。决定审计原因与件轨迹日志文案。
-        // 写方（拍照 Task / UI 线程）先设件号与归因、再置 volatile _scanResultClearPending=true；
-        // 轮询线程读到 true 后取归因快照再执行清 0。
+        // 【V3.0.18 起】写方（拍照 Task / UI 线程）与读方（轮询线程）都必须整组在 _scanResultClearLock
+        // 内完成"件号/归因/pending 三字段"的写入/读取（见下方锁字段注释）；旧写法"先设件号与归因、
+        // 再置 volatile pending=true"依赖发布顺序，仍有半新半旧竞态，不得改回。
         private volatile string _scanResultClearCause;
         private const string ScanClearCausePieceDone = "整件检测完成";
         private const string ScanClearCauseManualSettle = "手动结算";
+        // V3.0.18：清零登记（_scanResultClearPieceSeq + _scanResultClearCause + _scanResultClearPending）
+        // 三字段的原子交接锁。为什么需要：三个字段是"一组"快照，旧写法靠"先写件号/归因、再置 volatile
+        // pending=true"的发布顺序，但读方存在极窄竞态——轮询线程刚读到 pending=true、尚未取齐 seq/cause，
+        // 拍照 Task 或 UI 线程恰好又登记了一组（例如下一拍/手动结算），就会读到"半新半旧"的组合
+        // （新件号 + 旧归因等），导致审计原因/件轨迹日志写错甚至误判归因。现在生产方（DoCameraShot finally /
+        // RequestScanResultClearAfterManualSettle）与消费方（FlushScanResultClearAfterPiece 取快照并清 pending、
+        // BeginScanChannel 作废旧登记）全部在这把锁内完成"整组写入 / 整组读取"，不再依赖发布顺序。
+        // 锁只保护这三个字段的交接（纯内存、微秒级），真正的 PLC 写入仍只在轮询线程且锁外执行。
+        private readonly object _scanResultClearLock = new object();
 
         // ── 件轨迹日志（V3.0.7，纯日志，不参与任何业务判定/握手）──
         // 【为什么加这一族】现场"油箱 21 个点位全 OK、软件显示 OK，但产品不自动放行"，
@@ -331,6 +341,16 @@ namespace IrisVision.Services
         private DateTime _lastIdleLogUtc;
         private const int IdleLogIntervalSec = 60;   // 空闲心跳间隔（秒）；改小会刷屏，改大则失去"活着"证据密度
         private bool _pieceSummaryLogged;       // 整件汇总已打（防每拍结束重复打，BeginScanChannel 复位）
+        // V3.0.18：本件是否出现过"非 OK"（任意一次 LogPieceProgress 的 code != 1，含失败点位的 NG(2)）。
+        //   旧口径 = 汇总时遍历"应检集合"取值判非 OK；新口径 = 记账时遇到非 OK 即置位（判据相同，
+        //   只是不再依赖字典最终值，避免被后到的 OK 覆盖）。正常情况下 LogPieceProgress 只对映射内
+        //   点位调用，两者等价；型号中途切换导致的清单外点位会保守地记为 NG（仅影响这条日志）。
+        //   受 _pieceLogLock 保护，BeginScanChannel 在锁内复位。
+        // 【为什么不能汇总时再遍历 _pieceStationResults 重算】字典按 key 覆盖：同一拍若先记了 NG(2)、
+        //   又被重发/补记成 OK(1)，结束时字典里只剩最后一次的值，旧循环会把曾经出现过的 NG 抹掉
+        //   （整件判定误报 OK(1)），与"任一 NG 即 NG、NG 优先不可回退"的整件判定口径矛盾。
+        //   本标志一旦置 true 不再回退，汇总直接取它，保证日志与实际判定一致。只用于日志，不改业务。
+        private bool _pieceAnyNg;
 
         // ── V3.0.8 件轨迹补盲区 A/B/C（纯日志，不参与任何业务判定/握手）──
         // 【盲区A：PLC 数据区读失败静默】旧 PollNewRequest 里 `if (ok && stationNo > 0)` 不成立就跳过，
@@ -963,16 +983,21 @@ namespace IrisVision.Services
         /// 这一轮工作到此结束（S7 侧已结算入队、后续点位不再计入），40004 若不随之清零就会残留在
         /// 下一轮 PLC 写 40001=1 的瞬间被读到（误判扫码完成 → 扫码/下相机点位触发时序错位漏触发）。
         ///
-        /// 【线程】UI 线程调用（点按钮）；只登记字段（先记件号/归因、再置 volatile 标志），
+        /// 【线程】UI 线程调用（点按钮）；只登记字段（整组写入在 _scanResultClearLock 内原子完成），
         /// 真正的 40004 写入仍在轮询线程 FlushScanResultClearAfterPiece 里执行（40004 写入单线程收口）。
         /// 【件号守卫】记当前 _pieceSeq（Volatile.Read 读轮询线程写的件号）；若随后已进入下一件，
         /// 轮询线程会只丢弃标志、不覆盖新件扫码结果。
+        /// 【V3.0.18 原子登记】件号/归因/pending 三字段必须整组进锁写入，消费方也在同一把锁内
+        /// 整组取快照并清 pending——杜绝"刚读到 pending=true 又冒出另一组登记"的半新半旧竞态。
         /// </summary>
         public void RequestScanResultClearAfterManualSettle()
         {
-            _scanResultClearPieceSeq = Volatile.Read(ref _pieceSeq);
-            _scanResultClearCause = ScanClearCauseManualSettle;
-            _scanResultClearPending = true;
+            lock (_scanResultClearLock)
+            {
+                _scanResultClearPieceSeq = Volatile.Read(ref _pieceSeq);
+                _scanResultClearCause = ScanClearCauseManualSettle;
+                _scanResultClearPending = true;
+            }
         }
 
         /// <summary>
@@ -992,13 +1017,20 @@ namespace IrisVision.Services
         /// 【件号守卫】登记标志的件号与当前 _pieceSeq 不一致 = 已经进入下一件（BeginScanChannel
         ///   已无条件清 0、且可能写了新件扫码结果）→ 只丢弃标志，绝不覆盖新件结果。
         /// 【幂等】标志消费即清；没有待清登记时什么都不做（轮询每拍调用零开销）。
+        /// 【V3.0.18 原子消费】在 _scanResultClearLock 内一次性判 pending 并取齐 seq/cause/清 pending
+        ///   （与生产方整组写入互斥），锁外再做 _plc 判空、件号守卫与真正的写 0，避免持锁做任何 IO。
         /// </summary>
         private void FlushScanResultClearAfterPiece()
         {
-            if (!_scanResultClearPending) return;
-            int seq = _scanResultClearPieceSeq;
-            string cause = _scanResultClearCause;
-            _scanResultClearPending = false;            // 只处理一次（无论下面是否真清）
+            int seq;
+            string cause;
+            lock (_scanResultClearLock)
+            {
+                if (!_scanResultClearPending) return;
+                seq = _scanResultClearPieceSeq;
+                cause = _scanResultClearCause;
+                _scanResultClearPending = false;        // 只处理一次（无论下面是否真清）
+            }
             if (_plc == null) return;
             if (seq != _pieceSeq) return;               // 已进入下一件：不能覆盖新件的扫码结果
 
@@ -1141,7 +1173,9 @@ namespace IrisVision.Services
                 LogHelper.Info($"新件开始：协调器重建后清掉从站残留的扫码结果 {plcRawScanResult}（40004 复位 0）");
             _scanResultWritten = 0;         // 本件扫码结果尚未写入（上一件的值已在上方随寄存器一起复位）
             _scanResultWriteUtc = default(DateTime);   // V3.0.9：本件写结果时刻从头记，避免沿用上一件的时刻
-            _scanResultClearPending = false; // V3.0.16：新件已开始，上一件遗留的"整件完成清零"登记作废
+            // V3.0.16：新件已开始，上一件遗留的"整件完成清零"登记作废；
+            // V3.0.18：与生产/消费方同一把 _scanResultClearLock 内清，防并发登记被这里半路抹掉。
+            lock (_scanResultClearLock) _scanResultClearPending = false;
             _scanReqResetSeen = false;      // V2.14.41：新一轮开始时"PLC 已复位请求"尚未观察（边沿确认）
             Interlocked.Exchange(ref _scanRetryCount, 0);  // V2.15.24：重试计数器归零（Interlocked 保证跨线程可见性）
             _lastScanRetryUtc = DateTime.MinValue;  // V2.15.24：首次失败立即重试，无需等待间隔
@@ -1156,6 +1190,7 @@ namespace IrisVision.Services
             {
                 _pieceStationResults.Clear();
                 _pieceExpectedKeys.Clear();
+                _pieceAnyNg = false;   // V3.0.18：新件重置"本件出现过非 OK"单调账本
                 // 应检清单与 S7 中转结算判据同源（ExpectedStations：有点位且窗口启用的去重集合）。
                 foreach (var key in ExpectedStations())
                     _pieceExpectedKeys.Add(key.ToString());
@@ -1500,13 +1535,16 @@ namespace IrisVision.Services
             // 绝不会误清新拍判定（PLC 即使这一拍就过来读结果，读到干净 0 也是合理等待）。
             _plc.WriteCameraResult(_cameraCfgs[camIdx], 0);
 
+            string camLabel = CameraLabel(camIdx);
             // 【V3.0.7 件轨迹】把"受理即清 0"这个动作记下来（旧日志此处完全静默）。
             // 排查价值：现场若怀疑"PLC 把结果寄存器读到 0 当成异常/NG"，这里就是 0 值的来源之一
             //（清的是上一拍残留，本拍结果要等相机判定后才写）。纯日志，不改写值时序。
-            LogHelper.Info($"【件轨迹】#{_pieceSeq} 受理点位{stationNo}（{CameraLabel(camIdx)}）"
-                + $"前先清结果 D{_cameraCfgs[camIdx].PlcResultAddress}=0（清上一拍残留，本拍结果待相机判定后写入）");
+            // 【V3.0.18 文案修正】跳过(3)分支当拍随后就会写入 3（V3.0.17），这里若仍写"本拍结果待相机
+            // 判定后写入"会与紧接着的"上报结果(3)"互相矛盾，故按分支区分清晰说明。
+            LogHelper.Info($"【件轨迹】#{_pieceSeq} 受理点位{stationNo}（{camLabel}）"
+                + $"前先清结果 D{_cameraCfgs[camIdx].PlcResultAddress}=0（清上一拍残留，"
+                + (skip ? "随后当拍写入跳过(3)" : "本拍结果待相机判定后写入") + "）");
 
-            string camLabel = CameraLabel(camIdx);
             if (skip)
             {
                 // 点位禁用/无相机：不拍照、不显示、不计数，直接写结果 3（跳过）告诉 PLC 走下一工位。
@@ -1531,9 +1569,11 @@ namespace IrisVision.Services
                 // 现场若看到这条，说明 PLC 发了一个本型号不拍的请求，属"多发请求"而非"漏拍"。
                 LogHelper.Info($"【件轨迹】#{_pieceSeq} 点位{stationNo}（{camLabel}）跳过：窗口禁用/未配，"
                     + "上报 3，不计入本件应检分母");
-                SetState($"点位{stationNo} 已禁用，跳过拍照", $"Point {stationNo} disabled, shot skipped");
+                // V3.0.18：旧版先 SetState("已禁用，跳过拍照") 再立刻 SetState("已上报结果(3)…")，
+                // 两条状态背靠背赋值，前一条实际从未被看到；且 V3.0.17 起已改为受理当拍直接写 3，
+                // 这里只保留与真实时序一致的那一条状态。
                 SetState($"点位{stationNo} 已上报结果(3)，等待 PLC 复位请求", $"Point {stationNo} result(3) sent, waiting for PLC reset");
-                LogHelper.Info($"相机[{camLabel}] 点位{stationNo} step1 兜底补写结果(3)到 D{_cameraCfgs[camIdx].PlcResultAddress}");
+                LogHelper.Info($"相机[{camLabel}] 点位{stationNo} 受理当拍已上报结果(3)到 D{_cameraCfgs[camIdx].PlcResultAddress}");
                 return;
             }
 
@@ -2139,11 +2179,15 @@ namespace IrisVision.Services
                         {
                             // V3.0.16：一轮做完（整件检测完成）→ 登记"把扫码结果 40004 清 0"，
                             // 由轮询线程下一拍在 FlushScanResultClearAfterPiece 里执行（40004 的所有
-                            // 写入都收口在轮询线程，避免 Task 线程与轮询线程抢写）。先记件号/归因、再置标志
-                            // （volatile 写释放），保证轮询线程读到 true 时件号/归因也可见。
-                            _scanResultClearPieceSeq = pieceSeqAtStart;
-                            _scanResultClearCause = ScanClearCausePieceDone;
-                            _scanResultClearPending = true;
+                            // 写入都收口在轮询线程，避免 Task 线程与轮询线程抢写）。
+                            // V3.0.18：件号/归因/pending 整组在 _scanResultClearLock 内写入（原子登记，
+                            // 消费方也在同锁内整组取快照），消除"读到 pending 后又冒出另一组登记"的竞态。
+                            lock (_scanResultClearLock)
+                            {
+                                _scanResultClearPieceSeq = pieceSeqAtStart;
+                                _scanResultClearCause = ScanClearCausePieceDone;
+                                _scanResultClearPending = true;
+                            }
                         }
                     }
                     else
@@ -2177,7 +2221,7 @@ namespace IrisVision.Services
         /// 以后改动时把"记账"和"握手收尾"混在一起。
         /// 【判据红线】整件完成 = **应检集合全部到齐**（与 S7 中转 IsPieceComplete 同口径），
         /// 绝不用"已收拍数 ≥ 应检数"数个数——PLC 若多发一个禁用点位（跳过写 3），数个数会提前凑满。
-        /// 【线程】由拍照 Task 线程调用；内部只碰 _pieceLogLock 保护的两个集合与只读字段。
+        /// 【线程】由拍照 Task 线程调用；内部只碰 _pieceLogLock 保护的两个集合、_pieceAnyNg 账本与只读字段。
         /// 【V3.0.16 返回值】返回 true = **本次调用刚好凑满整件（首次）**——调用方据此登记
         /// "整件检测完成 → 清 0 扫码结果 40004"（见 DoCameraShot finally / FlushScanResultClearAfterPiece）。
         /// 本方法体内仍然**绝不写任何 PLC 寄存器**（纯观测红线，㊲ 组源码切片断言守门）：
@@ -2191,10 +2235,13 @@ namespace IrisVision.Services
             string missing = null;      // 汇总前若还缺点位，把名字列出来（便于现场一眼看出漏哪拍）
             bool complete;
             bool justCompleted = false; // V3.0.16：本次调用刚凑满整件（首次）→ 返回给调用方登记清 0
-            bool anyNg = false;
+            bool anyNg;
             lock (_pieceLogLock)
             {
                 _pieceStationResults[statKey] = code;   // 同拍重发按 key 覆盖，不会重复计数
+                // V3.0.18：非 OK 单调记入账本——字典按 key 覆盖会抹掉"曾经的 NG"（如先 NG 后重发 OK），
+                // 汇总再遍历字典重算会误报 OK(1)；本标志只增不减，与整件判定"任一 NG 即 NG"一致。
+                if (code != 1) _pieceAnyNg = true;
                 doneNow = _pieceStationResults.Count;
                 expectedNow = _pieceExpectedKeys.Count;
                 if (expectedNow <= 0) expectedNow = CountActiveStations();  // 极端兜底
@@ -2217,12 +2264,8 @@ namespace IrisVision.Services
                 {
                     _pieceSummaryLogged = true;
                     justCompleted = true;
-                    foreach (var expectKey in _pieceExpectedKeys)
-                    {
-                        int v;
-                        if (_pieceStationResults.TryGetValue(expectKey, out v) && v != 1) { anyNg = true; break; }
-                    }
                 }
+                anyNg = _pieceAnyNg;   // V3.0.18：直接取单调账本快照（同锁内读取，与记账原子一致）
             }
             LogHelper.Info($"【件轨迹】#{pieceSeq} 点位进度 {Math.Min(doneNow, expectedNow)}/{expectedNow}："
                 + $"相机[{camName}] 点位{stationNo} → {DescribeCode(code)}");

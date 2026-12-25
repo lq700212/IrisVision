@@ -1367,7 +1367,7 @@ jpeg 先到 iv4p 迟到（或未推/被误删）时返回 `iv4p=null` 记 WARN�
 > 轮询线程下一拍 `FlushScanResultClearAfterPiece` 执行，审计原因「手动结算清零（清掉本轮残留 N）」、
 > 件轨迹日志「手动结算 → 扫码结果 40004 已清零 0」；带件号守卫防误清新件）。为什么要清：整件未凑满
 > （只拍几个点位/漏发/提前收工）时整件检测完成的自动清 0 不会发生，不清的话 40004 残留 1 会在下一轮
-> PLC 写 40001=1 的瞬间被读到 → 误判扫码完成、提前复位 40001 → 漏触发。
+> PLC 写 40001=1 的瞬间被读到 → 误判扫码完成、提前复位 40001 → 漏触发。**V3.0.18：已因 NG 早发（V3.0.17）提前结算的件再点【结算本件】不重复结算**（`ForceSettleCurrentPiece` 仍返回 false、契约不变），状态栏提示「本件已因 NG 提前结算。」（`S7RelayService.IsNgEarlySettled`），失败分支**不登记清 0**（40004 仍由下一件 `BeginScanChannel` 兜底清 0）。
 >
 > 配套 `aggregateIdleMs`（**V2.18.5 起默认 300000=5 分钟，降级为最后一道自愈**，仅 Aggregate 生效）：
 > 正常生产永远不应触发，它只兜"这一件彻底没人管了"（相机全坏/产线散场/PLC 永久漏发）。
@@ -2291,6 +2291,26 @@ SubDirs 为空时用模型默认含 `{相机}` 的四层 `{年月日}/{SN}/{相�
 
 > 本部分保留原 `通讯接入.md` 的版本演进记录，最新在前。
 
+- V3.0.18（2026-12-25，NG 早发后【结算本件】提示准确化 + 跳过(3)日志/状态对齐 + 清零登记与件轨迹 NG 账本加锁）：
+  **来源**：V3.0.17 交付后只读检查发现的三个低风险问题（用户决定全修；问题一只改提示文案，
+  **不恢复**"NG 早发后手动结算触发清 40004"的旧逻辑）。**修复**：① `S7RelayService` 新增受
+  `_stateLock` 保护的 `_ngEarlySettled` 标志与只读属性 `IsNgEarlySettled`（只有 `SetResultCore` 的
+  `ngEarly` 分支置 true；`complete` 分支优先不置位；`BeginPiece` 开始下一批/同 SN 重做时复位；
+  未启用/已释放恒 false），`MainForm.SettleCurrentPiece` 失败分支先判该属性 → 提示
+  "本件已因 NG 提前结算。"，**`ForceSettleCurrentPiece` 返回契约不变**（仍 false，失败分支不登记清 40004）；
+  ② `BeginCameraChannel` 受理日志按 skip 分支区分（"清上一拍残留，随后当拍写入跳过(3)"），删除
+  背靠背的 `SetState("已禁用，跳过拍照")`（后一条立刻覆盖、现场从未看到），兜底日志改
+  "受理当拍已上报结果(3)到 D…"；`LogPieceProgress` 的 `anyNg` 由"汇总时遍历字典重算"改为受
+  `_pieceLogLock` 保护的单调账本 `_pieceAnyNg`（记账时 `code != 1` 置 true、不回退，
+  `BeginScanChannel` 锁内复位）——字典按 key 覆盖会抹掉"先 NG 后重发 OK"的 NG，旧口径会误报 OK(1)；
+  ③ 扫码结果清零登记三字段（`_scanResultClearPieceSeq`/`_scanResultClearCause`/`_scanResultClearPending`）
+  改由 `_scanResultClearLock` 保护：生产方（`DoCameraShot` finally / `RequestScanResultClearAfterManualSettle`）
+  整组进锁写入、消费方 `FlushScanResultClearAfterPiece` 锁内整组取快照并清 pending、
+  `BeginScanChannel` 作废旧登记也进锁——消除"读到 pending 后又冒出另一组登记"的半新半旧竞态
+  （PLC 写入仍在锁外的轮询线程，件号守卫 `if (seq != _pieceSeq) return;` 不变）。**回归锁**：TestRunner
+  新增 ㉓-e 组（`IsNgEarlySettled` 行为 + 源码锚点）、件轨迹组（同 key 先 NG 后 OK 仍汇总 NG(2)
+  行为 + `_pieceAnyNg` 源码锚点）、㊳ 组（`_scanResultClearLock` 字段 + 三处入锁锚点 + MainForm
+  失败分支提示/不登记清 0 锚点）、㊵ 组（skip 文案/状态/兜底日志锚点）；版本 `3.0.17.0 → 3.0.18.0`。
 - V3.0.17（2026-12-24，缩短 MES 上传等待：NG 早发 + 结算/清零立刻唤醒写线程 + 跳过点位当拍写 3）：
   **来源**：现场反馈"MES 数据上传有点慢，要等 2 分钟"。**现场日志分析结论**（`Desktop\log\运行日志_20261224.log`
   21:50~22:00，#1~#3）：① S7 中转上传段本身不慢——整件 16/16 到齐 → 写 DB1/READY → MES 回 COMPLETE

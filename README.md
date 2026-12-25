@@ -6,11 +6,11 @@
 它派两台基恩士相机切程序开拍，每张图一个 OK/NG 徽标落进大屏窗口矩阵，
 判定立刻写回 PLC 放行，图片按 SN 全量归档。**
 
-![version](https://img.shields.io/badge/version-V3.0.17-blue)
+![version](https://img.shields.io/badge/version-V3.0.18-blue)
 ![framework](https://img.shields.io/badge/-.NET%20Framework%204.7.2%20WinForms-5C2D91?logo=dotnet)
 ![language](https://img.shields.io/badge/language-C%23%207.3-239120?logo=csharp)
 ![platform](https://img.shields.io/badge/platform-Windows-0078D6?logo=windows)
-![tests](https://img.shields.io/badge/tests-1753%20regression%20%2B%20795%20UI-passing)
+![tests](https://img.shields.io/badge/tests-1785%20regression%20%2B%20795%20UI-passing)
 
 Windows 桌面程序，第三方 DLL 随仓库 `libs/` 与 `ThirdParty/kaleidoscope` 子模块拷贝——
 **离线可编译，不依赖 NuGet**（首次拉代码先执行 `git submodule update --init`）。
@@ -241,6 +241,13 @@ PLC 写 40001=1（扫码请求）
 > 立即结算发 MES，不再等剩余点位（现场首个点位就 NG 的件从 ~55s 缩到 ~2s；OK 件仍等应检集合
 > 全部到齐，红线不动）；② **结算/新件清零/手动结算后立刻唤醒写线程**（不等 200ms 写入周期）；
 > ③ 禁用/跳过点位(3) 受理当拍写结果（省 100ms/点）。详见 `CHANGELOG.md` V3.0.17。
+>
+> **V3.0.18 修正三处低风险问题**：① NG 早发已定稿后再点【结算本件】，提示改为准确的
+> "本件已因 NG 提前结算。"（`S7RelayService.IsNgEarlySettled`；返回契约与清 40004 时机均不变）；
+> ② 跳过(3) 分支日志文案与状态顺序对齐（不再出现"已禁用，跳过拍照"这条从未被看到的状态）、
+> 件轨迹汇总 `anyNg` 改单调账本 `_pieceAnyNg`（同拍先 NG 后重发 OK 也不误报 OK(1)）；
+> ③ 扫码结果清零登记（件号/归因/pending）改为 `_scanResultClearLock` 内原子登记/消费，消除
+> 半新半旧竞态。详见 `CHANGELOG.md` V3.0.18。
 
 ## 现场设备对表
 
