@@ -187,17 +187,33 @@ if (-not (Test-Path $HardenScript))  { throw "找不到库 Release 加固入口�
 if (-not (Test-Path $MakeIntegrity)) { throw "找不到库完整性清单脚本：$MakeIntegrity（请确认子模块 kaleidoscope 已更新）" }
 if (-not (Test-Path $ObfuscarCfg))   { throw "找不到混淆配置：$ObfuscarCfg" }
 
+# ---- 完整性清单首行 header（V3.0.23：按项目隔离）----
+# 本项目用自己的 header 与自己的完整性签名私钥，与 RFIDPostPro 等项目完全分开。
+# 【为什么要隔离】① 任一项目私钥泄露不会连带击穿其它项目；② 排障时看到本项目名，
+#   不会误以为是"另一个项目的包"。
+# 【同源保证】这个值同时喂给：库 make-integrity（清单首行）、库 harden-release →
+#   build-native（native 期望的 header）、宿主 csproj → 库 Security（托管期望的 header），
+#   四处同源，不会出现"清单写新 header、校验方认旧 header"的错配。
+$IntegrityHeader = 'IRISVISION-INTEGRITY-V1'
 # ---- 签发密钥定位（V3.0.21：独立完整性密钥）----
 # integrity.dat 必须由厂商私钥签名（ECDSA P-256），程序内只有公钥验签。
 # 【为什么换密钥】库 V2.11.5 起完整性验签密钥与激活码签发密钥**分离**：
 #   私钥 = 仓库 tools\IntegrityKey\*.key（DPAPI 保护，.gitignore 忽略，只在厂商电脑）；
-#   公钥 = 仓库 tools\IntegrityKey\integrity-pubkey.txt（入库，须与库 IntegrityGuard.PubKeyB64 同值）。
+#   公钥 = 仓库 tools\IntegrityKey\integrity-pubkey.txt（入库；V3.0.23 起**构建期注入**库：宿主 csproj 把它传给库，编进 Kaleidoscope.Security.dll 与 native）。
 # 脚本只把私钥路径传给库加固入口，绝不复制进 bin\Obfuscated，也绝不进发布包。
 # 提前定位，缺了立即中止（别等构建完才报错）。
 if (-not $KeyFile) {
     $keyDir = Join-Path $RepoRoot "tools\IntegrityKey"
-    $keyHit = @(Get-ChildItem -LiteralPath $keyDir -Filter "*.key" -File -ErrorAction SilentlyContinue |
-        Sort-Object Name | Select-Object -First 1)
+    # V3.0.23：优先用本项目专用私钥 irisvision-integrity.key（防止目录里有多把 key 时选错，
+    # 那会导致"签出来的清单与程序内公钥不配对"→ 完整性校验恒失败、软件被判未激活）。
+    $preferred = Join-Path $keyDir "irisvision-integrity.key"
+    $keyHit = @()
+    if (Test-Path -LiteralPath $preferred -PathType Leaf) {
+        $keyHit = @(Get-Item -LiteralPath $preferred)
+    } else {
+        $keyHit = @(Get-ChildItem -LiteralPath $keyDir -Filter "*.key" -File -ErrorAction SilentlyContinue |
+            Sort-Object Name | Select-Object -First 1)
+    }
     if ($keyHit.Count -lt 1) {
         throw ("找不到完整性签发私钥（{0}\*.key）。请用 -KeyFile <私钥路径> 指定；私钥只在厂商电脑，绝不入库/进发布包。" -f $keyDir)
     }
@@ -208,21 +224,61 @@ if (-not (Test-Path -LiteralPath $KeyFile -PathType Leaf)) {
 }
 $KeyFileFull = (Resolve-Path -LiteralPath $KeyFile).Path
 
-# 完整性验签公钥（入库）：必须与库托管侧 IntegrityGuard.PubKeyB64 同值，
+# 完整性验签公钥（入库）：必须与宿主 csproj 注入的值一致（V3.0.23 起不再硬编码在库里），
 # 否则托管完整性校验全失败（Release 直接判未授权）。这里提前比对，避免签完才发现。
 $PubKeyFile = Join-Path $RepoRoot "tools\IntegrityKey\integrity-pubkey.txt"
 if (-not (Test-Path -LiteralPath $PubKeyFile -PathType Leaf)) {
-    throw "找不到完整性公钥：$PubKeyFile（须与库 IntegrityGuard.PubKeyB64 同值并入库保管）"
+    throw "找不到完整性公钥：$PubKeyFile（须与宿主 csproj 的 KxIntegrityPubKeyFile 指向同一文件，并入库保管）"
 }
 $PubKeyB64 = ([IO.File]::ReadAllText($PubKeyFile, [Text.Encoding]::UTF8)).Trim()
-if (-not $PubKeyB64) { throw "完整性公钥文件为空：$PubKeyFile" }
-$GuardSrc = Join-Path $RepoRoot "ThirdParty\kaleidoscope\Kaleidoscope\Security\IntegrityGuard.cs"
-if (Test-Path -LiteralPath $GuardSrc) {
-    $guardText = [IO.File]::ReadAllText($GuardSrc, [Text.Encoding]::UTF8)
-    if (-not $guardText.Contains($PubKeyB64)) {
-        throw ("完整性公钥与库 IntegrityGuard.PubKeyB64 不一致：{0}。换钥必须同步库源码并重编库，否则发布版托管完整性校验必失败。" -f $PubKeyFile)
+# 宿主 csproj 必须从**同一个文件**取公钥（否则两边各用一处值 → 迟早对不上，
+# 而对不上的表现是"发布版完整性校验恒失败、软件被判未激活"，现场极难定位）。
+$HostProjForPub = Join-Path $RepoRoot "IrisVision\IrisVision.csproj"
+if (Test-Path -LiteralPath $HostProjForPub) {
+    $projText = [IO.File]::ReadAllText($HostProjForPub, [Text.Encoding]::UTF8)
+    $mPubFile = [regex]::Match($projText, '<KxIntegrityPubKeyFile>([^<]+)</KxIntegrityPubKeyFile>')
+    if ($mPubFile.Success) {
+        $projPubFile = $mPubFile.Groups[1].Value.Replace('$(MSBuildProjectDirectory)', (Join-Path $RepoRoot "IrisVision"))
+        if (-not [IO.Path]::GetFullPath($projPubFile).Equals([IO.Path]::GetFullPath($PubKeyFile))) {
+            throw ("宿主 csproj 的公钥来源与发布脚本读取的公钥文件不是同一个：`n  csproj: {0}`n  脚本 : {1}`n  必须统一，否则发布版完整性校验恒失败。" -f $projPubFile, $PubKeyFile)
+        }
     }
 }
+if (-not $PubKeyB64) { throw "完整性公钥文件为空：$PubKeyFile" }
+# 【V3.0.23 断言改造】库 V2.11.7 起 IntegrityGuard 的 header/公钥改为**构建期注入**
+# （宿主 csproj 传 KxIntegrityHeader/KxIntegrityPubKeyB64 → 库 csproj 生成 KxIntegrityConfig.cs
+#  → 编进 Kaleidoscope.Security.dll）。所以"公钥字面量出现在库源码里"这条老断言已不适用。
+#
+# 【为什么库里的 #else 回落值必须保持旧值】库是 10 个宿主共用的子模块：回落分支是
+# "**没有注入的宿主**"的路径，它们仍用历史完整性公钥。IrisVision 换成自己的密钥后，
+# 若把库的回落值也换成新公钥 → 那些宿主签出的清单验签全失败（会被判未激活）。
+# 因此**库回落值保持不变**（零影响其它宿主），本项目走注入路径。
+#
+# 构建前校验（任一不满足立即中止，否则发布版完整性校验必失败、软件被判未激活）：
+#   ① 库源码存在构建期注入分支（库版本对得上）；
+#   ② 宿主 csproj 注入的 header == 本脚本期望的 header（两侧不能各写各的）；
+#   ③ 宿主 csproj 的公钥来源文件 == 本脚本读的公钥文件（不能一个用文件、一个用硬编码）。
+$GuardSrc = Join-Path $RepoRoot "ThirdParty\kaleidoscope\Kaleidoscope\Security\IntegrityGuard.cs"
+if (-not (Test-Path -LiteralPath $GuardSrc)) {
+    throw ("找不到库完整性校验源码：{0}" -f $GuardSrc)
+}
+$guardText = [IO.File]::ReadAllText($GuardSrc, [Text.Encoding]::UTF8)
+if (-not $guardText.Contains("KX_INTEGRITY_PUBKEY_B64")) {
+    throw ("库 IntegrityGuard.cs 未包含编译期注入分支（KX_INTEGRITY_PUBKEY_B64）：{0}。请先升级库到 V2.11.7+ 再发布。" -f $GuardSrc)
+}
+if (-not $guardText.Contains("KX_INTEGRITY_CONFIG_GENERATED")) {
+    throw ("库 IntegrityGuard.cs 未包含构建期注入分支（KX_INTEGRITY_CONFIG_GENERATED）：{0}。请先升级库到 V2.11.7+ 再发布。" -f $GuardSrc)
+}
+$hostProj = Join-Path $RepoRoot "IrisVision\IrisVision.csproj"
+if (-not (Test-Path -LiteralPath $hostProj)) { throw ("找不到宿主工程文件：{0}" -f $hostProj) }
+$hostProjText = [IO.File]::ReadAllText($hostProj, [Text.Encoding]::UTF8)
+if (-not $hostProjText.Contains('KxIntegrityHeader')) {
+    throw ("宿主 csproj 缺少 KxIntegrityHeader 注入（{0}）。没有它，库会回落默认 header，native 与清单首行会错配。" -f $hostProj)
+}
+if ($hostProjText.Contains("<KxIntegrityHeader>" + $IntegrityHeader + "</KxIntegrityHeader>") -eq $false) {
+    throw ("宿主 csproj 的 KxIntegrityHeader 不是 {0}（当前脚本期望值）。请同步宿主 csproj 与发布脚本。" -f $IntegrityHeader)
+}
+Write-Host ("  完整性隔离配置已核对：header={0}，公钥长度={1}（库托管侧 / native / 清单三处同源）" -f $IntegrityHeader, $PubKeyB64.Length)
 
 Write-Host "[1/9] 构建 Release ..." -ForegroundColor Cyan
 Push-Location $ScriptDir
@@ -232,6 +288,27 @@ try {
     if (-not (Test-Path (Join-Path $ReleaseDir "IrisVision.exe"))) {
         throw "构建产物缺失：Release\IrisVision.exe"
     }
+    # 【V3.0.23 构建后断言】真正固化进程序集的值必须与仓库公钥文件、header 常量一致。
+    #   这是整套"按项目隔离"链路的最后一环校验：库 csproj 生成 KxIntegrityConfig.cs →
+    #   编进 Kaleidoscope.Security.dll。任一环没生效，发布版完整性校验就会恒失败
+    #   （现场表现：软件被判"未激活"，系统配置打不开）。
+    $cfgGen = Join-Path $RepoRoot "ThirdParty\kaleidoscope\Kaleidoscope.Security\obj\Release\KxIntegrityConfig.cs"
+    if (-not (Test-Path -LiteralPath $cfgGen)) {
+        throw ("完整性配置未生成：{0}`n  说明宿主 csproj 的 ProjectReference 没把 KxIntegrityHeader/KxIntegrityPubKeyB64/KxIntegrityInjected 传进库项目。" -f $cfgGen)
+    }
+    $cfgText = [IO.File]::ReadAllText($cfgGen, [Text.Encoding]::UTF8)
+    $mHdr = [regex]::Match($cfgText, 'Header\s*=\s*"([^"]*)"')
+    $mPub = [regex]::Match($cfgText, 'PubKeyB64\s*=\s*"([^"]*)"')
+    if (-not $mHdr.Success -or -not $mPub.Success) {
+        throw ("完整性配置内容异常（无法解析 Header/PubKeyB64）：{0}" -f $cfgGen)
+    }
+    if ($mHdr.Groups[1].Value -cne $IntegrityHeader) {
+        throw ("固化进程序集的 header 与期望不一致：期望 {0}，实际 {1}" -f $IntegrityHeader, $mHdr.Groups[1].Value)
+    }
+    if ($mPub.Groups[1].Value -cne $PubKeyB64) {
+        throw ("固化进程序集的完整性公钥与仓库公钥文件不一致（长度 {0} vs {1}）。`n  发布版会因验签失败被判未激活，禁止继续！" -f $mPub.Groups[1].Value.Length, $PubKeyB64.Length)
+    }
+    Write-Host ("  完整性隔离配置已固化进程序集：header={0}，公钥长度={1}" -f $mHdr.Groups[1].Value, $mPub.Groups[1].Value.Length)
 } finally { Pop-Location }
 
 Write-Host "[2/9] 第一层：库统一混淆入口（Obfuscar 2.2.50，5 模块同批改名）..." -ForegroundColor Cyan
@@ -392,6 +469,7 @@ $protectedFilesArg = $protectedFiles -join ","
     -TargetDir $OutDir `
     -Files $protectedFilesArg `
     -KeyFile $KeyFileFull `
+    -Header $IntegrityHeader `
     -PubKeyB64 $PubKeyB64 `
     -Version $ManifestVersion `
     -IntegrityPubKeyB64 $PubKeyB64 `
@@ -483,18 +561,47 @@ foreach ($rel in @("x64\SQLite.Interop.dll", "x86\SQLite.Interop.dll")) {
     -TargetDir $OutDir `
     -Files ($protectedFiles -join ",") `
     -KeyFile $KeyFileFull `
-    -Header "RFIDPOSTPRO-INTEGRITY-V1" `
+    -Header $IntegrityHeader `
     -PubKeyB64 $PubKeyB64 `
     -Version $ManifestVersion
 if ($LASTEXITCODE -ne 0) {
     throw ("重算 integrity.dat 失败（退出码 $LASTEXITCODE）：签名后必须用同一把私钥重算清单")
 }
 & powershell -NoProfile -ExecutionPolicy Bypass -File $MakeIntegrity -Verify -TargetDir $OutDir `
-    -Header "RFIDPOSTPRO-INTEGRITY-V1" -PubKeyB64 $PubKeyB64 -Version $ManifestVersion
+    -Header $IntegrityHeader -PubKeyB64 $PubKeyB64 -Version $ManifestVersion
 if ($LASTEXITCODE -ne 0) {
     throw ("重算后的 integrity.dat 复核失败（退出码 $LASTEXITCODE）：受保护文件与签名清单不一致，禁止继续！")
 }
 Write-Host "  清单已重算并复核通过（受保护文件 $($protectedFiles.Count) 个，含 native 与 2 个 SQLite interop）"
+
+# ---- 跨组件契约断言：native 期望的 header/公钥 == 清单实际首行/公钥 ----
+# 【为什么必须断言（V3.0.23 踩坑）】native 侧的清单首行 header 与公钥是**编译期**烧进
+# KxSecurityNative.dll 的（Tools\build-native.ps1 生成 kx_integrity_build.h 注入宏），
+# 而清单首行是 make-integrity.ps1 写文件时决定的。**两者是两份独立来源**：
+#   任一侧没跟上 → native 校验清单首行必失败 → 现场表现"软件被判未激活、系统配置打不开"，
+#   而 `make-integrity.ps1 -Verify` 仍显示 PASS（它只验清单自身，不校验 native 期望值）。
+#   本次真实踩过：新增的 `-IntegrityHeader` 传递被拼到注释行末尾而失效（PowerShell 语法完全合法，
+#   只有行为断言才拦得住）→ guard 版 native 仍认旧 header → 未篡改的包也校验失败。
+# 【怎么验】直接读 native 编译期的配置头（macro 就是实际烧进去的值），与清单首行/公钥比对。
+$nativeBuildHeader = Join-Path $RepoRoot "ThirdParty\kaleidoscope\native\KxSecurityNative\obj\obj-Release-guard\kx_integrity_build.h"
+if (Test-Path -LiteralPath $nativeBuildHeader) {
+    $nbText = [IO.File]::ReadAllText($nativeBuildHeader, [Text.Encoding]::UTF8)
+    $mNativeHdr = [regex]::Match($nbText, '#define\s+KX_INTEGRITY_HEADER\s+"([^"]*)"')
+    $mNativePub = [regex]::Match($nbText, '#define\s+KX_INTEGRITY_PUBKEY_B64\s+"([^"]*)"')
+    if (-not $mNativeHdr.Success -or -not $mNativePub.Success) {
+        throw ("native 编译期配置头无法解析 header/公钥：{0}。native 可能没带上注入参数。" -f $nativeBuildHeader)
+    }
+    $manifestFirstLine = (Get-Content (Join-Path $OutDir "integrity.dat") -Encoding UTF8 -TotalCount 1).Trim()
+    if ($mNativeHdr.Groups[1].Value -cne $manifestFirstLine) {
+        throw ("native 期望的清单 header 与清单实际首行不一致！`n  native 编译期 = {0}`n  清单实际首行 = {1}`n  发布版启动时完整性校验必失败（软件被判未激活）。`n  查 build-native.ps1 的 -IntegrityHeader 是否真的传到了（极易被注释吞掉）。" -f $mNativeHdr.Groups[1].Value, $manifestFirstLine)
+    }
+    if ($mNativePub.Groups[1].Value -cne $PubKeyB64) {
+        throw ("native 期望的完整性公钥与仓库公钥文件不一致（长度 {0} vs {1}）。`n  发布版会因验签失败被判未激活，禁止继续！" -f $mNativePub.Groups[1].Value.Length, $PubKeyB64.Length)
+    }
+    Write-Host ("  跨组件契约已核对：native 期望 header/公钥 == 清单实际首行/仓库公钥（{0}）" -f $manifestFirstLine)
+} else {
+    throw ("找不到 native 编译期配置头：{0}（native 必须用 Release-guard 档重编才会生成）。" -f $nativeBuildHeader)
+}
 
 # ---- [8/9] IL 健康探针 + 启动冒烟（2026-12-02 现场事故防线，不可删除/跳过）----
 # 历史事故：旧版 Obfuscar 2.2.010716 的 HideStrings 会向部分方法注入无效 IL，
@@ -566,7 +673,7 @@ foreach ($runtimeDir in @("Logs", "Config", "MainSetting")) {
 # 探针/冒烟/清理运行时目录之后一个字节都没变；任何不一致立即中止，绝不把坏包发出去。
 # 注意：-Verify 只读校验，不修改任何文件，也不会动打包清单。
 & powershell -NoProfile -ExecutionPolicy Bypass -File $MakeIntegrity -Verify -TargetDir $OutDir `
-    -Header "RFIDPOSTPRO-INTEGRITY-V1" -PubKeyB64 $PubKeyB64 -Version $ManifestVersion
+    -Header $IntegrityHeader -PubKeyB64 $PubKeyB64 -Version $ManifestVersion
 if ($LASTEXITCODE -ne 0) {
     throw "打包前 integrity.dat 复核失败（退出码 $LASTEXITCODE）：受保护文件与签名清单不一致，禁止打包！"
 }

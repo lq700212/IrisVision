@@ -6,7 +6,7 @@
 它派两台基恩士相机切程序开拍，每张图一个 OK/NG 徽标落进大屏窗口矩阵，
 判定立刻写回 PLC 放行，图片按 SN 全量归档。**
 
-![version](https://img.shields.io/badge/version-V3.0.22-blue)
+![version](https://img.shields.io/badge/version-V3.0.23-blue)
 ![framework](https://img.shields.io/badge/-.NET%20Framework%204.7.2%20WinForms-5C2D91?logo=dotnet)
 ![language](https://img.shields.io/badge/language-C%23%207.3-239120?logo=csharp)
 ![platform](https://img.shields.io/badge/platform-Windows-0078D6?logo=windows)
@@ -275,6 +275,15 @@ PLC 写 40001=1（扫码请求）
 > （anti tamper + constants + ctrl flow，不改名）；`integrity.dat` 改用**独立完整性密钥**（`tools/IntegrityKey/`，
 > 与激活码私钥分离）并带 `VERSION` 行。详见 `CHANGELOG.md` V3.0.21。
 >
+> **V3.0.23 完整性校验按项目隔离（项目专属完整性密钥 + `IRISVISION-INTEGRITY-V1` 清单头）**：
+> `integrity.dat` 的签名私钥此前与 RFIDPostPro 等项目**共用同一把**（任一方泄露 → 全部失守），
+> 清单首行也共用 `RFIDPOSTPRO-INTEGRITY-V1`（排障易误判）。本版生成**本项目专属**完整性密钥对：
+> 私钥 `tools\IntegrityKey\irisvision-integrity.key`（DPAPI 保护、gitignore 排除、只在厂商电脑），
+> 公钥 `tools\IntegrityKey\integrity-pubkey.txt`（入库）；清单头改为 `IRISVISION-INTEGRITY-V1`。
+> 库侧升级 V2.11.7（完整性参数改为**构建期注入**，托管与 native 同源）；
+> 其它宿主零改动零行为变化（不注入时走库的 `#else` 回落分支）。
+> ⚠️ **换钥后必须整包替换现场**：旧包的清单是旧私钥签的，"新程序 + 旧清单"会验签失败 →
+> 软件被判未激活。详见 `CHANGELOG.md` V3.0.23。
 > **V3.0.22 防逆向加固 P0~P3 + 库升级 V2.11.6（发布链九步 + 协议语义下沉 native）**：
 > ① **P0 混淆日志隔离**：`Mapping.log`（改名对照表）+ `Confuser.log` 从 `bin/Obfuscated/` 移到
 > `bin/Internal/`——此前"整目录拷 `bin/Obfuscated` 给现场"等于把 3700+ 条改名对照送出去；
@@ -482,7 +491,7 @@ IP / 编号 / 目录只在 `CameraConfig.DefaultCameras()` 与 `appconfig.json` 
     全部去明文。
   - **密钥分离与边界**：完整性签发私钥与激活码签发私钥**分离**——私钥放仓库
     `tools/IntegrityKey/*.key`（DPAPI 保护、`KXLSK2:` 前缀；`.gitignore` 排除，只在厂商电脑），
-    对应公钥 `integrity-pubkey.txt` 入库且必须与库 `IntegrityGuard.PubKeyB64` 同值（发布脚本构建前就断言，
+    对应公钥 `integrity-pubkey.txt` 入库且必须与宿主 csproj 注入的值一致（V3.0.23 起**构建期注入**，发布脚本构建前就断言，
     不同值直接中止）；也可用 `-KeyFile <路径>` 显式指定。私钥只传路径给库脚本，绝不复制进
     `bin\Obfuscated\` 或发布 zip。
   - **打包前复核**：`[7/7]` 调 `make-integrity.ps1 -Verify -TargetDir <OutDir> -Header "RFIDPOSTPRO-INTEGRITY-V1"

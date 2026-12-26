@@ -48,7 +48,7 @@ $Sensitive = @(
     "MainForm", "LoginForm", "SettingsForm", "WindowPointForm", "DeveloperModeForm",
     # 授权/完整性相关
     "LicenseGate", "KxNative", "KX_DEV_LICENSE", "LicenseRuntime", "IntegrityGuard",
-    "integrity.dat", "RFIDPOSTPRO-INTEGRITY-V1", "NtQueryInformationProcess",
+    "integrity.dat", "IRISVISION-INTEGRITY-V1", "NtQueryInformationProcess",
     "Software\IrisVision\License",
     # 现场默认网络参数（私有部署信息）
     "19.87.6", "19.87.6.213", "19.87.6.212", "9004",

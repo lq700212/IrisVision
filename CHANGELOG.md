@@ -1,5 +1,101 @@
 # 版本改动记录
 
+## V3.0.23（2026-12-26）完整性校验按项目隔离：项目专属完整性密钥 + `IRISVISION-INTEGRITY-V1` 清单头
+
+> **来源**：一次针对 `IrisVision_3.0.22_release.zip` 的防逆向强度实测评估（结论：防逆向约 7.5/10，
+> 最大残余风险是运行时内存明文，属 .NET 混淆固有上限）。评估给出的加固建议里，
+> 本版落实**建议 2：完整性私钥按项目分离 + 清单头标识改本项目名**。
+
+### 问题（为什么必须改）
+
+`integrity.dat`（受保护文件清单）由**厂商私钥**签名、程序内只放**公钥**验签。改动前：
+
+- 完整性签名私钥**与 RFIDPostPro 等项目共用同一把**（两边公钥同值）；
+- 清单首行 header 也共用同一个 `RFIDPOSTPRO-INTEGRITY-V1`。
+
+后果：① **任一项目私钥泄露 → 所有共用项目一起失守**（不是"该项目失守"，是"这一类项目全失守"）；
+② 排障时看到别的项目的 header 会误判"这不是我们的包 / 是不是拿错了版本"。
+
+> 注：完整性密钥**早已与激活码签发密钥分离**（V3.0.21 起），本次解决的是
+> **完整性密钥在项目之间也分离**，不是重新分离激活码密钥。
+
+### 改动
+
+- **生成 IrisVision 专属完整性密钥对**（ECDSA P-256）：
+  - 私钥 = 仓库 `tools\IntegrityKey\irisvision-integrity.key`（DPAPI / `KXLSK2` 保护、
+    `.gitignore` 排除 `*.key`、**只在厂商电脑**，绝不入库/绝不进发布包）；
+  - 公钥 = 仓库 `tools\IntegrityKey\integrity-pubkey.txt`（96 字符 CNG ECC public blob，
+    **公钥不是秘密，入库**供构建期注入与核对）；
+  - 生成方式 = 库 `Tools\IntegritySigner keygen <私钥路径>`（标准输出即公钥 Base64）。
+  - **旧的共用私钥已移出仓库目录**并备份到 `%USERPROFILE%\.irisvision\`
+    （`legacy-shared-integrity-*.key`），避免发布脚本"目录里多把 key 时选错"——
+    选错会导致"签出来的清单与程序内公钥不配对"→ 完整性校验恒失败 → 软件被判未激活。
+- **库升级 V2.11.7（构建期注入 header 与公钥）**：库侧把完整性校验参数从"源码硬编码"
+  改成"**宿主 csproj 构建期注入**"：
+  - 宿主 csproj 的 `ProjectReference` 上传 `KxIntegrityHeader` / `KxIntegrityPubKeyB64` /
+    `KxIntegrityInjected=true` → 库 csproj 的 `GenerateKxIntegrityConfig` Target 生成
+    `obj\Release\KxIntegrityConfig.cs` → 编进 `Kaleidoscope.Security.dll`；
+  - native 侧同一组值经 `build-native.ps1 -IntegrityHeader / -IntegrityPubKeyB64`
+    编译进 `KxSecurityNative.dll`；
+  - **两侧同源**（同一个 header 常量 + 同一个公钥文件），不会出现"托管认 A 公钥、
+    native 认 B 公钥"的错配。
+  - **库的 `#else` 回落值故意保持不变**（那是"没有注入的其它宿主"的路径）→
+    其它 9 个宿主零改动、零行为变化（已实测：不注入时 header 回落 `RFIDPOSTPRO-INTEGRITY-V1`、
+    公钥回落历史值，且**产物中不含本项目的公钥**）。
+- **清单首行改为 `IRISVISION-INTEGRITY-V1`**：发布链的
+  `make-integrity.ps1` / `harden-release.ps1` / `build-native.ps1` 三处同源传入。
+- **发布链断言改造**（`build-obfuscated.ps1`）：
+  - 构建前 3 条：① 库源码含构建期注入分支；② 宿主 csproj 注入的 header 与脚本期望值一致；
+    ③ 宿主 csproj 的公钥来源文件与脚本读取的文件是**同一个**（防止两边各用一处值）；
+  - 构建后 2 条：读 `obj\Release\KxIntegrityConfig.cs`，断言**真正固化进程序集**的
+    header 与公钥 == 仓库公钥文件（这是整套链路的最后一环校验；
+    任一环没生效 → 发布版完整性校验恒失败 → 现场表现为"软件被判未激活、系统配置打不开"）。
+- **私钥定位改为优先专用文件名**（`irisvision-integrity.key`），找不到才回退到目录内第一个 `*.key`。
+
+- **发布链新增「跨组件契约」断言（V3.0.23 踩坑后补，防同类错配再溜过去）**：native 侧的清单 header
+  与验签公钥是**编译期烧进** `KxSecurityNative.dll` 的（`Tools\build-native.ps1` 生成
+  `kx_integrity_build.h` 注入宏），而清单首行由 `make-integrity.ps1` 写文件时决定 ——
+  **两者是两份独立来源**，任一侧没跟上就会导致「**未篡改的包也校验失败**」
+  （现场表现：软件被判未激活、系统配置打不开），而 `make-integrity.ps1 -Verify` 仍显示 PASS
+  （它只验清单自身，**不校验 native 期望值**）。
+  现在打包前直接读 native 编译期配置头，与**清单实际首行** + **仓库公钥文件**逐字比对，
+  不一致即 `throw` 中止发布。
+  ⚠️ 本次真实踩过：新增的 `-IntegrityHeader` 传递在补丁拼接时**被拼到注释行末尾而失效**
+  （PowerShell 语法完全合法、构建与发布链全绿，只有行为断言才拦得住）→
+  guard 版 native 仍认旧 header → 未篡改的包也 FAIL。教训详见库 `CHANGELOG.md` V2.11.7「踩坑」。
+
+### ⚠️ 现场影响（升级前必读）
+
+- **旧发布包（V3.0.22 及之前）的 `integrity.dat` 是用旧私钥签的**：
+  - 旧包自带旧程序 → **自洽，不受影响**（旧程序内嵌旧公钥）；
+  - **新程序 + 旧清单**（例如现场只替换了 exe / 只替换了部分文件）→ **验签失败** →
+    软件会被判"未激活"、系统配置打不开。
+  - → **换钥后必须整包替换**（用完整发布包覆盖安装目录），不能只替换单个文件。
+- 本版**没有**改动任何运行时业务逻辑、协议、界面；改动全部集中在构建链与密钥材料。
+
+### 换钥操作手册（以后再换一次照此做）
+
+```powershell
+# 1) 生成新密钥对（私钥落在 tools\IntegrityKey\，gitignore 已排除 *.key）
+& ".\ThirdParty\kaleidoscope\Tools\IntegritySigner\bin\Release\IntegritySigner.exe" `
+    keygen ".\tools\IntegrityKey\irisvision-integrity.key"
+# 2) 把上一步打印的公钥 Base64 写进 tools\IntegrityKey\integrity-pubkey.txt（入库）
+# 3) 若要改 header：同步改 IrisVision.csproj 的 <KxIntegrityHeader> 与
+#    build-obfuscated.ps1 的 $IntegrityHeader（两处必须一致，脚本会断言）
+# 4) 整体重跑发布链（签名改字节 → 清单哈希需重算）
+& ".\IrisVision\build-obfuscated.ps1" -VersionTag 3.0.23
+# 5) 现场整包替换（不能只换 exe，理由见上面"现场影响"）
+```
+
+### 验证
+
+- 宿主 Debug/Rebuild 构建零 error、零 warning；全量回归 **用例集 + UI 交互 795/795 + 两轮冒烟全绿**。
+- **注入生效验证（反射读回编进 dll 的实际值）**：`IntegrityGuard.Header = IRISVISION-INTEGRITY-V1`、
+  `IntegrityGuard.PubKeyB64` = 项目专属公钥（96 字符），且与仓库公钥文件、宿主 csproj 读到值三者一致。
+- **零影响验证（模拟"其它宿主"：单独构建库项目、不传注入属性）**：header 回落
+  `RFIDPOSTPRO-INTEGRITY-V1`、公钥回落历史值，**产物中不含本项目公钥**。
+- **native 侧验证**：增量 stamp digest 含项目专属公钥 → 注入确实进了 native 编译。
+- 生成物落 `obj\$(Configuration)\`（已被 `.gitignore` 排除），**不污染源码树**。
 ## V3.0.22（2026-12-26）防逆向加固 P0~P3：发布链签名与日志隔离 + PLC 协议语义下沉 native + 关键路径完整性巡检
 
 > **来源**：一次针对 V3.0.21 发布包（`IrisVision_3.0.21_release.zip`）的防逆向强度实测评估，结论是

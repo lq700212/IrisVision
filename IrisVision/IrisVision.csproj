@@ -8,7 +8,31 @@
     <OutputType>WinExe</OutputType>
     <RootNamespace>IrisVision</RootNamespace>
     <AssemblyName>IrisVision</AssemblyName>
-    <TargetFrameworkVersion>v4.7.2</TargetFrameworkVersion>
+        <TargetFrameworkVersion>v4.7.2</TargetFrameworkVersion>
+
+    <!-- ===================================================================
+      完整性清单"按项目隔离"（IrisVision V3.0.23 / 库 V2.11.7）。
+
+      【为什么】integrity.dat 由**厂商私钥**签名、程序内只放**公钥**验签。
+        历史上本项目与 RFIDPostPro 等项目**共用同一把完整性签名私钥 + 同一个 header**
+        （RFIDPOSTPRO-INTEGRITY-V1）：任一项目私钥泄露 → 全部共用项目一起失守；
+        排障时看到别的项目名也会误判。
+
+      【怎么工作】下面两个值同时喂给两侧，**同源、不会错配**：
+        · 托管侧：ProjectReference 的 AdditionalProperties → 库 Kaleidoscope.Security
+          → DefineConstants: KX_INTEGRITY_HEADER / KX_INTEGRITY_PUBKEY_B64
+          → Kaleidoscope\Security\IntegrityGuard.cs（编译期常量，不是运行时配置）；
+        · native 侧：BuildKxSecurityNative target → 库 Tools\build-native.ps1
+          -IntegrityHeader / -IntegrityPubKeyB64 → 编译进 KxSecurityNative.dll。
+
+      【密钥在哪】公钥 = ..\tools\IntegrityKey\integrity-pubkey.txt（入库，公钥非秘密）；
+        私钥 = ..\tools\IntegrityKey\irisvision-integrity.key（DPAPI 保护、gitignore 排除、
+        只在厂商电脑）。换钥 = 用库 Tools\IntegritySigner keygen 重新生成并覆盖公钥文件。
+      =================================================================== -->
+    <KxIntegrityHeader>IRISVISION-INTEGRITY-V1</KxIntegrityHeader>
+    <KxIntegrityPubKeyFile>$(MSBuildProjectDirectory)\..\tools\IntegrityKey\integrity-pubkey.txt</KxIntegrityPubKeyFile>
+    <KxIntegrityPubKeyRaw Condition="Exists('$(KxIntegrityPubKeyFile)')">$([System.IO.File]::ReadAllText('$(KxIntegrityPubKeyFile)'))</KxIntegrityPubKeyRaw>
+    <KxIntegrityPubKeyB64 Condition="'$(KxIntegrityPubKeyRaw)' != ''">$(KxIntegrityPubKeyRaw.Trim())</KxIntegrityPubKeyB64>
     <FileAlignment>512</FileAlignment>
     <AutoGenerateBindingRedirects>true</AutoGenerateBindingRedirects>
     <Deterministic>true</Deterministic>
@@ -116,6 +140,9 @@
     <ProjectReference Include="..\ThirdParty\kaleidoscope\Kaleidoscope.Security\Kaleidoscope.Security.csproj">
       <Project>{55555555-6666-7777-8888-999999999999}</Project>
       <Name>Kaleidoscope.Security</Name>
+      <!-- V3.0.23：把本项目的完整性 header 与公钥注入库，让库编出的
+           Kaleidoscope.Security.dll 内嵌本项目专属公钥（其它宿主不传 → 走库默认值，零影响）。 -->
+      <AdditionalProperties>KxIntegrityHeader=$(KxIntegrityHeader);KxIntegrityPubKeyB64=$(KxIntegrityPubKeyB64);KxIntegrityInjected=true</AdditionalProperties>
     </ProjectReference>
     <!-- Hsl 层：S7-300/MES 中转走 HSL（SiemensPLCS.S300），建连时需注册商业授权
          （Kaleidoscope.Utils.HslAuthorization.EnsureRegistered）。 -->
@@ -363,7 +390,7 @@
        发布链（build-obfuscated.ps1）会把同一份 DLL 带进混淆目录并打进 release zip。
        ⚠ 原生产物/obj 由库 .gitignore 排除，不入库；VS 需安装"C++ 的桌面开发"工作负载。 -->
   <Target Name="BuildKxSecurityNative" BeforeTargets="BeforeBuild" Condition="'$(DesignTimeBuild)' != 'true'">
-    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)\..\ThirdParty\kaleidoscope\Tools\build-native.ps1&quot; -Configuration $(Configuration)" />
+    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)\..\ThirdParty\kaleidoscope\Tools\build-native.ps1&quot; -Configuration $(Configuration) -IntegrityHeader &quot;$(KxIntegrityHeader)&quot; -IntegrityPubKeyB64 &quot;$(KxIntegrityPubKeyB64)&quot;" />
   </Target>
   <Target Name="CopyKxSecurityNative" AfterTargets="Build">
     <Copy SourceFiles="$(MSBuildProjectDirectory)\..\ThirdParty\kaleidoscope\native\KxSecurityNative\bin\$(Configuration)\KxSecurityNative.dll"

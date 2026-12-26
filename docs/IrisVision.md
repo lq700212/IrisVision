@@ -602,8 +602,7 @@ Windows PowerShell 可直接打开，软件运行期间也能读——每条日�
   ③ **发布目录纪律**：混淆日志（`Mapping.log` 改名对照 + `Confuser.log`）只落 `bin\Internal\`，
   **发布目录 `bin\Obfuscated\` 里一个日志都不会有**；打包前脚本会断言"发布目录 = 打包清单"，
   打包后再自检"包内每个 exe/dll 都被清单覆盖、无日志/映射/调试文件"。
-  **密钥分离**：完整性私钥与激活码私钥分离，私钥在仓库 `tools/IntegrityKey/*.key`（DPAPI 保护、
-  `.gitignore` 排除，只在厂商电脑），公钥 `integrity-pubkey.txt` 入库且须与库
+  **密钥分离（V3.0.23 起三重分离）**：完整性私钥与激活码私钥分离、**且与其它项目分离**（本项目用专属密钥对）；私钥在仓库 `tools/IntegrityKey/*.key`（DPAPI 保护、
   `IntegrityGuard.PubKeyB64` 同值（发布脚本构建前断言）；也可 `-KeyFile` 显式指定，不进发布包。
 - **协议语义下沉 native（V3.0.22，库 V2.11.6）**：PLC 协议里最关键、最容易被逆向读懂的规则
   （DataStore 索引 → 协议号的换算基准、型号字符串的寄存器打包规则、结果码语义
@@ -2321,6 +2320,12 @@ SubDirs 为空时用模型默认含 `{相机}` 的四层 `{年月日}/{SN}/{相�
 
 > 本部分保留原 `通讯接入.md` 的版本演进记录，最新在前。
 
+- V3.0.23（2026-12-26，完整性校验按项目隔离：项目专属完整性密钥 + `IRISVISION-INTEGRITY-V1` 清单头）：
+  - **问题**：完整性签名私钥此前与 RFIDPostPro 等项目**共用同一把**（任一方泄露 → 全部共用项目一起失守），清单首行也共用 `RFIDPOSTPRO-INTEGRITY-V1`（排障易误判拿错版本）。
+  - **改动**：生成**本项目专属**完整性密钥对（私钥 `tools\IntegrityKey\*.key`，DPAPI 保护、gitignore 排除、只在厂商电脑；公钥 `tools\IntegrityKey\integrity-pubkey.txt` 入库）；库升级 **V2.11.7**（完整性 header 与公钥改为**构建期注入**，托管侧生成 `KxIntegrityConfig.cs`、native 侧经 `build-native.ps1` 编译，**两侧同源**）；清单首行改 `IRISVISION-INTEGRITY-V1`；发布链断言改造（构建前 3 条 + 构建后 2 条"真正固化进程序集的值"校验）。
+  - **零影响**：库的 `#else` 回落值**故意不变**（那是"未注入的其它宿主"的路径）→ 其它 9 个宿主零改动零行为变化（实测：不注入时 header 回落 `RFIDPOSTPRO-INTEGRITY-V1`、产物不含本项目公钥）。
+  - **⚠️ 现场影响**：旧包的 `integrity.dat` 用旧私钥签 → **新程序 + 旧清单**会验签失败（软件被判未激活、系统配置打不开）→ **换钥后必须整包替换现场**，不能只换 exe。
+  - **验证**：全量回归（用例集 + UI 交互 795/795 + 两轮冒烟）全绿；反射读回确认 `IntegrityGuard.Header = IRISVISION-INTEGRITY-V1`、公钥与仓库文件一致；不注入构建回落正确。
 - V3.0.21（2026-12-26，现场日志驱动握手加固 + 新件醒目横幅 + 库升级 V2.11.5／两层混淆）：
   **来源**：① 2026-12-25 现场两日运行日志分析暴露的 S7 握手问题；② 用户要求"更新库、适配最新库，混淆也要适配"。
   **现场结论**：25 日 155 次上报中 22 次 `Read_ready 置 1 后 15000ms 未收到 MES 的 COMPLETE`，
