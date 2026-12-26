@@ -1257,6 +1257,18 @@ OK/NG 才回退标准格式逐位判定。改动相机读应答/判定逻辑必�
   **现场升级告示**：升级前必须确认**每一台运行本软件的电脑**都已激活，否则升级即停产
   （CHANGELOG V3.0.25「现场影响」，口径订正见 V3.1.0）。
   未激活每小时提醒一次（启动时只给状态栏提示、不弹窗，不打扰开机）；激活成功关窗即重查解灰，不用重启。
+  **【V3.1.1 状态栏授权提示＝常驻状态，不是"一次性文案"】**：左下角状态栏 `lblStatus` 是**多方共写**
+  的控件（协调器流程状态 `OnStateChanged` / 一次性提示 `ShowStatusMessage` / 型号切换绿字 / 授权告警），
+  谁最后写谁生效。红字若按"写一次就算数"处理 → 没人擦除它，而协调器 `SetState` 对相同状态不重复发、
+  未激活期间流程状态被冻结 → **激活成功后红字赖在屏上**（现场实报：工控机上激活成功仍显示红字，
+  重启软件才正常）。铁律：
+  ① 状态栏写入**只许走唯一入口** `MainForm.WriteStatusBar`（禁止旁路直接写 `lblStatus.Text`）；
+  ② 授权无效时红字**独占**状态栏（现场必须一直看得见"设备连不上"是授权原因，不被流程状态文案冲掉）；
+  ③ 授权放行时状态栏**立刻交还**流程状态（`RestoreFlowStateToStatusBar` 主动写回，红字即刻消失）；
+  ④ 授权结论**缓存**在 `_licenseAllowed`，只刷新于三个低频点（启动同步/激活成功后/每小时巡检）——
+     状态栏写入点含协调器 100ms 级高频路径，在那里问 `LicenseRuntime.IsAllowed` 会走 native 完整性校验，
+     违反 `LicenseRuntime.CommsAllowed` 注释里"绝不能挂到协调器 100ms 轮询路径上"的禁令。
+  回归锁：`TestLicenseStatusHint`（㊱-c 组，纯函数 `MainForm.AuthorizationHintOwnsStatusBar` + 源码锚点）。
   状态文件 `MainSetting\LicenseState.ini`（gitignore 绝不入库）；
   Debug 构建有 90 天兜底（从 exe 编译时间起算、**重编即续**），仅开发方便（`KX_DEV_LICENSE=0` 可关，测试必须关）。
   `LicenseGate.Refresh()` 在 NotActivated/FingerprintError 分支早退、不写防回拨水位——测试不会污染开发机注册表。

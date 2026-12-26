@@ -106,6 +106,12 @@ namespace IrisVision.Views
         // 为什么用字段而不是直接改控件：系统配置已收进下拉，控件每次打开现建、没有常驻实例；
         // 下拉构建时读这个字段决定该项 Enabled。默认 true（启动后由授权巡检刷新）。
         private bool _menuSettingsEnabled = true;
+
+        // 授权放行结论的**缓存**（V3.1.1）：状态栏每次写都要用它判断"红色未激活告警要不要独占状态栏"，
+        // 而状态栏写入点包含协调器流程状态（100ms 级高频路径）——不能在那里问 native
+        // （LicenseRuntime.IsAllowed 会走完整性校验，挂在高频路径上是项目明令禁止的）。
+        // 故结论只在三个低频判定点刷新：启动同步 / 激活成功后 / 每小时巡检。
+        private bool _licenseAllowed = true;
         private ToolTip _plcTip;                    // PLC 灯悬停提示（说明三态灯当前含义，V1.12.11）
         private bool _modelComboInit;     // 型号下拉程序内初始化/刷新时防误触 SelectedIndexChanged
         private bool _modelComboWired;    // 型号下拉事件是否已挂线（构造与热更都会走 InitModelCombo，只挂一次）
@@ -1555,8 +1561,9 @@ namespace IrisVision.Views
             BuildWindowGrid();
 
             // ④ 提示 + 日志（成功绿字，遵循现场 OK=绿 习惯）
-            lblStatus.ForeColor = Color.FromArgb(46, 158, 107);
-            lblStatus.Text = I18n.T("型号切换完成", "Model switched") + ": " + model;
+            // V3.1.1：走统一写入口——授权无效时红字独占状态栏（型号切换提示让位给真实原因）。
+            WriteStatusBar(I18n.T("型号切换完成", "Model switched") + ": " + model,
+                           Color.FromArgb(46, 158, 107));
             LogHelper.Info($"产品型号切换：{model}（已生效并写盘，PLC 型号区已立即下发）");
         }
 
@@ -2434,15 +2441,16 @@ namespace IrisVision.Views
         /// 流程状态文本刷新（工作线程抛出，需回 UI 线程）。
         /// 每次流程状态更新都恢复默认深蓝灰色文字——型号切换成功的"绿色提示"只在切换成功
         /// 的瞬间显示，随后流程推进（如"等待PLC主站到位"）会恢复常规颜色。
+        /// 【V3.1.1】走 <see cref="WriteStatusBar"/> 统一入口：授权无效时红色告警独占状态栏，
+        /// 不会被这里的流程状态文案冲掉（现场要一直看得见"设备连不上"是授权原因）。
         /// </summary>
         private void OnStateChanged(string text)
         {
             if (IsDisposed) return;
             if (InvokeRequired) { BeginInvoke(new Action<string>(OnStateChanged), text); return; }
-            lblStatus.ForeColor = AppTheme.TextPrimary; // 恢复默认文字色（V2.16.2 起跟随主题，深色下不再写死深蓝灰）
-            lblStatus.Text = I18n.T("状态", "Status") + ": " + text;
+            // 恢复默认文字色（V2.16.2 起跟随主题，深色下不再写死深蓝灰）
+            WriteStatusBar(I18n.T("状态", "Status") + ": " + text, AppTheme.TextPrimary);
         }
-
         /// <summary>刷新标题栏统计与产品型号（型号由下拉框自持显示，无需在这里刷）。</summary>
         private void RefreshTitle()
         {
@@ -2524,8 +2532,8 @@ namespace IrisVision.Views
                 string st = _coordinator.CurrentStateUiText;
                 if (!string.IsNullOrEmpty(st))
                 {
-                    lblStatus.ForeColor = AppTheme.TextPrimary; // V2.16.2 跟随主题
-                    lblStatus.Text = I18n.T("状态", "Status") + ": " + st;
+                    // V2.16.2 跟随主题；V3.1.1 走统一写入口（授权无效时红字独占状态栏）。
+                    WriteStatusBar(I18n.T("状态", "Status") + ": " + st, AppTheme.TextPrimary);
                 }
             }
 
@@ -2803,6 +2811,34 @@ namespace IrisVision.Views
         }
 
         /// <summary>
+        /// 左下角状态栏的"授权提示"归属判定（V3.1.1，纯函数，public 供回归用例直测）。
+        ///
+        /// <para><b>为什么要有这个纯函数</b>：状态栏 <c>lblStatus</c> 是**多方共写**的控件——
+        /// 协调器流程状态（<c>OnStateChanged</c>）、一次性提示（<c>ShowStatusMessage</c>）、
+        /// 授权告警（<c>RefreshActivationPermissionState</c>）都往里写，谁最后写谁生效。
+        /// V3.0.25 起的"未激活→已停止与现场设备通讯"红字是**一次性写入**的：
+        /// 写进去之后没有任何人负责擦除，而协调器的 <c>SetState</c> 对相同状态不重复发
+        /// （见 ProductionCoordinator.SetState 的"相同状态不重复发"），
+        /// 于是未激活期间流程状态被冻结在旧值 → 红字永远留在屏上；
+        /// 激活成功后 <c>RefreshActivationPermissionState</c> 的**放行分支什么都不做**
+        /// （只写了 <c>_menuSettingsEnabled</c>）→ 红字也不被擦掉，
+        /// 现场表现就是"激活成功但左下角红字还在，重启软件才正常"。</para>
+        ///
+        /// <para><b>规则</b>：授权告警是**状态**不是文案——只要授权无效，它就占住状态栏；
+        /// 授权一旦放行，状态栏必须立刻交还给流程状态（协调器下一拍就会写回正常文案）。
+        /// 本函数只回答"此刻授权提示该不该占住状态栏"，不碰任何控件。</para>
+        ///
+        /// <para><b>怎么改</b>：判定口径只许 LicenseRuntime.IsAllowed / Refresh，
+        /// 不要在这里自己读 ini 或复刻状态机。</para>
+        /// </summary>
+        /// <param name="licenseAllowed">授权是否放行（= <c>LicenseRuntime.IsAllowed</c> 同一口径）。</param>
+        /// <returns>true = 授权无效，红色告警应继续占住状态栏。</returns>
+        public static bool AuthorizationHintOwnsStatusBar(bool licenseAllowed)
+        {
+            return !licenseAllowed;
+        }
+
+        /// <summary>
         /// 标题栏【结算本件】按钮（V2.18.5 首次加入【选项】下拉，V2.18.12 移到标题栏常驻）：
         /// 操作员手动强制结算当前件的 S7/MES 汇总。
         ///
@@ -2908,6 +2944,41 @@ namespace IrisVision.Views
             lblStatus.Text = I18n.T("状态", "Status") + ": " + text;
         }
 
+        /// <summary>
+        /// 左下角状态栏的**唯一写入口**（V3.1.1 新增）。
+        ///
+        /// <para><b>为什么要有这一层</b>：状态栏 <c>lblStatus</c> 被多方共用——协调器流程状态
+        /// （<c>OnStateChanged</c>）、一次性提示（<c>ShowStatusMessage</c>）、授权告警
+        /// （<c>ShowAuthorizationBlockedHint</c>）、语言/主题刷新都在往里写，
+        /// 谁最后写谁生效。这导致两个现场可见的毛病：
+        /// ① 未激活时的红色"已停止与现场设备通讯"提示**会被后来的流程状态文案冲掉**，
+        ///    操作员就看不到"设备连不上"的真实原因；
+        /// ② 授权放行后，那句红字**没人负责擦除**（协调器的 SetState 对相同状态不重复发，
+        ///    未激活期间流程状态被冻结，没有新状态来覆盖它）→ 激活成功后红字赖在左下角不走
+        ///    （现场实报：工控机上激活成功红字还在，重启软件才正常）。</para>
+        ///
+        /// <para><b>这一层怎么解</b>：把"授权提示"从"一次性文案"改成**常驻状态**——
+        /// 只要授权无效，它就独占状态栏（现场必须一直看得见设备连不上的原因）；
+        /// 授权一旦放行，状态栏立刻交还给流程状态。
+        /// 判定只看 <see cref="AuthorizationHintOwnsStatusBar"/>（纯函数，回归用例直测）。</para>
+        /// </summary>
+        /// <param name="text">要显示的完整文本（已含"状态: "前缀）。</param>
+        /// <param name="color">文字颜色（语义色）。</param>
+        private void WriteStatusBar(string text, Color color)
+        {
+            if (IsDisposed || lblStatus == null) return;
+            // 授权无效 → 红色告警独占状态栏，压掉其它文案（现场要看得见真实原因）。
+            if (AuthorizationHintOwnsStatusBar(_licenseAllowed))
+            {
+                text = I18n.T("状态", "Status") + ": " + I18n.T(
+                    "未激活：已停止与相机 / PLC / 扫码枪通讯，请从【设置】→【软件授权】激活",
+                    "Not activated: device communication stopped. Please activate via Settings -> Activation");
+                color = AppTheme.ResolveForeColor(Color.Red);
+            }
+            lblStatus.ForeColor = color;
+            lblStatus.Text = text;
+        }
+
         // 【V2.18.24】旧"一列蓝色胶囊按钮"的下拉实现（ShowDropdownPopup /
         // ComputePopupItemSize / PopupItemVPad）已整体删除，改由
         // Controls\DropdownMenu 统一弹出（白卡片 + 文字行 + 悬停高亮 + 分组分隔线）。
@@ -2963,19 +3034,64 @@ namespace IrisVision.Views
             {
                 if (IsDisposed || Disposing) return;
                 bool allowed = LicenseRuntime.Refresh();
+                _licenseAllowed = allowed;   // V3.1.1：缓存结论供状态栏高频写入点读取
                 _menuSettingsEnabled = allowed;   // V2.18.16：置灰落点从常驻按钮改为"系统配置"菜单项
                 // 【V3.0.25】未激活 → 与现场设备的通讯已被停止（相机 / 汇川 PLC / S7-300 / 扫码枪）。
                 // 启动后给状态栏留一条明确提示：**不弹窗**（开机时不打扰操作员），
                 // 但一定要让现场看得见"设备连不上"是授权原因，而不是设备/网络坏了。
-                if (!allowed)
+                if (AuthorizationHintOwnsStatusBar(allowed))
                 {
-                    ShowStatusMessage(
-                        I18n.T("未激活：已停止与相机 / PLC / 扫码枪通讯，请从【设置】→【软件授权】激活",
-                               "Not activated: device communication stopped. Please activate via Settings -> Activation"),
-                        AppTheme.ResolveForeColor(Color.Red));
+                    ShowAuthorizationBlockedHint();
+                }
+                else
+                {
+                    // 【V3.1.1 修】授权已放行：把左下角状态栏交还流程状态，红字即刻消失。
+                    // 【为什么原来红字擦不掉】红字是"一次性写入"的文案，写进去后没人负责擦除；
+                    // 而协调器流程状态在未激活期间被冻结（SetState 对相同状态不重复发），
+                    // 没有新状态来覆盖它 → 激活成功后红字赖在屏上（现场实报：工控机上
+                    // 激活成功红字还在，重启软件才正常）。这里主动用协调器当前状态写回去。
+                    RestoreFlowStateToStatusBar();
                 }
             }
             catch { /* 重查永不拖垮主窗 */ }
+        }
+
+        /// <summary>
+        /// 写入"未激活→已停止与现场设备通讯"的红色状态栏告警（V3.1.1；唯一落点）。
+        ///
+        /// <para><b>为什么单独成方法</b>：这句话原本在两处各写一份
+        /// （启动同步 <c>RefreshActivationPermissionState</c> + 每小时巡检 <c>LicenseTimer_Tick</c>），
+        /// 两份文案日后必然漂移（现场曾因口径不一致被误判）。现统一到这一处。</para>
+        /// </summary>
+        private void ShowAuthorizationBlockedHint()
+        {
+            // 走统一写入口：未激活时红字独占状态栏（后续任何文案都盖不掉它）。
+            WriteStatusBar(
+                I18n.T("状态", "Status") + ": " + I18n.T(
+                    "未激活：已停止与相机 / PLC / 扫码枪通讯，请从【设置】→【软件授权】激活",
+                    "Not activated: device communication stopped. Please activate via Settings -> Activation"),
+                AppTheme.ResolveForeColor(Color.Red));
+        }
+
+        /// <summary>
+        /// 把左下角状态栏还原成协调器的当前流程状态（V3.1.1；授权放行后清掉残留红字用）。
+        ///
+        /// <para><b>为什么需要它</b>：红字是一次性写入的文案，授权放行时若只"不再写红字"，
+        /// 屏上那份红字并不会自己消失（没人擦它）。协调器的 SetState 对相同状态不重复发，
+        /// 所以指望"下一拍自然覆盖"在某些时刻不成立（协调器状态冻结在旧值）。
+        /// 这里主动用协调器当前状态把状态栏写回去，红字即刻消失。</para>
+        ///
+        /// <para><b>为什么不用 ShowStatusMessage</b>：它会加上"状态: "前缀，
+        /// 而这里要写回的本来就是带前缀的流程状态文案（OnStateChanged 的格式），
+        /// 重复加前缀会变成"状态: 状态: …"。</para>
+        /// </summary>
+        private void RestoreFlowStateToStatusBar()
+        {
+            if (IsDisposed || lblStatus == null) return;
+            string flow = _coordinator != null ? _coordinator.CurrentStateUiText : null;
+            if (string.IsNullOrEmpty(flow)) return;   // 协调器还没有任何状态：保持现状，等它自己推
+            // 走统一写入口：此刻授权已放行 → 正常流程状态文案，红字即刻被替换掉。
+            WriteStatusBar(I18n.T("状态", "Status") + ": " + flow, AppTheme.TextPrimary);
         }
 
         /// <summary>
@@ -2995,15 +3111,14 @@ namespace IrisVision.Views
             {
                 if (IsDisposed || Disposing) return;
                 bool allowed = LicenseRuntime.Refresh();
+                _licenseAllowed = allowed;   // V3.1.1：缓存结论供状态栏高频写入点读取
                 _menuSettingsEnabled = allowed;   // V2.18.16：落点改为"系统配置"菜单项
                 if (allowed) return;
 
                 // 【V3.0.25】未激活 → 现场设备通讯已被停止：状态栏留一条明确提示
                 //（操作员第一眼能看出"设备连不上"是授权原因，不是设备坏了）。
-                ShowStatusMessage(
-                    I18n.T("未激活：已停止与相机 / PLC / 扫码枪通讯，请从【设置】→【软件授权】激活",
-                           "Not activated: device communication stopped. Please activate via Settings -> Activation"),
-                    AppTheme.ResolveForeColor(Color.Red));
+                // 文案与启动同步路径共用同一处（V3.1.1：避免两处各写一份、日后漂移）。
+                ShowAuthorizationBlockedHint();
 
                 string reason = LicenseRuntime.LastReason;
                 string detail = string.IsNullOrEmpty(reason) ? "" : ("\n" + reason);

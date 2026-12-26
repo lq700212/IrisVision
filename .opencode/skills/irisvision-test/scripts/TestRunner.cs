@@ -223,6 +223,7 @@ internal static class TestRunner
         if (Want("TestProtocolAudit"))      TestProtocolAudit();      // ㊷ V3.0.22 协议语义下沉 native（换算/打包/结果码/握手判定/审计封印）+ 完整性巡检探针
         if (Want("TestLicenseCommsGate"))   TestLicenseCommsGate();   // ㊱ V3.0.25 授权管控增强（未激活 → 停止与相机/汇川 PLC/S7-300/扫码枪通讯）
         if (Want("TestLicenseDocWording"))  TestLicenseDocWording();  // ㊱-b V3.1.0 授权口径订正（一机一码/离线可做/升级方式决定掉不掉授权）
+        if (Want("TestLicenseStatusHint"))  TestLicenseStatusHint();  // ㊱-c V3.1.1 授权提示动态刷新（激活后红字必须消失）
         if (Want("TestI18n"))               TestI18n();               // ⑧ 放最后（改全局语言状态）
     }
 
@@ -456,6 +457,72 @@ internal static class TestRunner
             readme.Contains("一机一码"));
         Check("README 写明判定离线可做、不依赖现场设备在线",
             readme.Contains("离线") || readme.Contains("不联网"));
+    }
+
+    // ───────────────────────── ㊱-c V3.1.1 授权提示动态刷新（激活后红字必须消失） ─────────────────────────
+    // 【验什么】现场实报：**工控机上激活成功后，主界面左下角那条红色"未激活：已停止与相机 / PLC /
+    //   扫码枪通讯…"一直赖着不走，必须关闭软件重开才恢复正常**。
+    //
+    // 【根因（本组守住的就是它）】
+    //   左下状态栏 lblStatus 是**多方共写**的控件：协调器流程状态（OnStateChanged）、
+    //   一次性提示（ShowStatusMessage）、型号切换绿字、授权告警都在往里写，谁最后写谁生效。
+    //   ① 授权告警原本是"一次性写入"的文案 → 写进去后没人负责擦除；
+    //      而协调器 SetState 对相同状态不重复发（ProductionCoordinator.SetState），
+    //      未激活期间流程状态被冻结 → 没有新状态来覆盖它 → 激活成功后红字赖在屏上；
+    //   ② 反过来，未激活时的红字**会被后来的流程状态文案冲掉** → 操作员看不到
+    //      "设备连不上"的真实原因。
+    //   修法：把授权提示从"一次性文案"改成**常驻状态**（授权无效时独占状态栏，
+    //   授权放行时立刻交还流程状态），并把状态栏写入收敛到唯一入口 WriteStatusBar。
+    //
+    // 【怎么测】判定逻辑已抽成纯函数 MainForm.AuthorizationHintOwnsStatusBar（可直测）；
+    //   再用源码锚点守住"唯一写入口 + 放行分支确实清红字 + 缓存结论（不在高频路径问 native）"。
+    // 【不碰设备】纯函数 + 读源码，不连现场 PLC/相机。
+    private static void TestLicenseStatusHint()
+    {
+        Group("㊱-c V3.1.1 授权提示动态刷新（激活后红字必须消失）");
+
+        // ① 纯函数：授权无效 → 红字独占状态栏；授权放行 → 不再独占（状态栏交还流程状态）
+        Check("授权无效时红色告警独占状态栏（现场要看得见设备连不上的真实原因）",
+            MainForm.AuthorizationHintOwnsStatusBar(false));
+        Check("授权放行后红字不再独占状态栏（激活成功必须立刻撤掉红字）",
+            !MainForm.AuthorizationHintOwnsStatusBar(true));
+
+        string repoRoot = Path.GetFullPath(Path.Combine(
+            AppDomain.CurrentDomain.BaseDirectory, @"..\..\.."));
+        string mainPath = Path.Combine(repoRoot, @"IrisVision\Views\MainForm.cs");
+        string mainText = File.Exists(mainPath) ? File.ReadAllText(mainPath, Encoding.UTF8) : "";
+        Check("定位 MainForm.cs 源码（探针运行目录异常时会失败）", mainText.Length > 0);
+
+        // ② 源码锚点：状态栏写入必须收敛到唯一入口（多方共写是本次 bug 的土壤）
+        int writeBarCalls = CountOccurrences(mainText, "WriteStatusBar(");
+        Check("状态栏有唯一写入口 WriteStatusBar（多方共写是本次 bug 的土壤）",
+            writeBarCalls >= 4);
+        Check("MainForm 不再直接写 lblStatus.Text（除统一入口外不得有旁路写入）",
+            CountOccurrences(mainText, "lblStatus.Text =") <= 2);
+
+        // ③ 放行分支必须真的清红字（不能只"不再写红字"——没人擦除它）
+        Check("授权放行分支确实清理状态栏（RestoreFlowStateToStatusBar）",
+            mainText.Contains("RestoreFlowStateToStatusBar"));
+        Check("未激活提示有唯一落点（ShowAuthorizationBlockedHint，避免两处文案漂移）",
+            mainText.Contains("ShowAuthorizationBlockedHint"));
+
+        // ④ 高频路径不得问 native（LicenseRuntime.IsAllowed 会走完整性校验）
+        Check("状态栏高频写入路径用缓存结论 _licenseAllowed，不在写状态栏时问 native",
+            mainText.Contains("_licenseAllowed")
+            && !mainText.Contains("AuthorizationHintOwnsStatusBar(LicenseRuntime.IsAllowed)"));
+    }
+
+    /// <summary>统计文本中子串出现次数（源码锚点断言用；ignoreCase 便于忽略大小写差异）。</summary>
+    private static int CountOccurrences(string text, string needle)
+    {
+        if (string.IsNullOrEmpty(text) || string.IsNullOrEmpty(needle)) return 0;
+        int count = 0, idx = 0;
+        while ((idx = text.IndexOf(needle, idx, StringComparison.Ordinal)) >= 0)
+        {
+            count++;
+            idx += needle.Length;
+        }
+        return count;
     }
 
     // ───────────────────────── ㊷ V3.0.22 协议语义下沉 native + 协议审计 ─────────────────────────

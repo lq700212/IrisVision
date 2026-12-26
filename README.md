@@ -6,7 +6,7 @@
 它派两台基恩士相机切程序开拍，每张图一个 OK/NG 徽标落进大屏窗口矩阵，
 判定立刻写回 PLC 放行，图片按 SN 全量归档。**
 
-![version](https://img.shields.io/badge/version-V3.1.0-blue)
+![version](https://img.shields.io/badge/version-V3.1.1-blue)
 ![framework](https://img.shields.io/badge/-.NET%20Framework%204.7.2%20WinForms-5C2D91?logo=dotnet)
 ![language](https://img.shields.io/badge/language-C%23%207.3-239120?logo=csharp)
 ![platform](https://img.shields.io/badge/platform-Windows-0078D6?logo=windows)
@@ -277,6 +277,15 @@ PLC 写 40001=1（扫码请求）
 > （托管侧 `IntegrityGuard` 独立验签 + `.text` 全段比对），发布链改**七步**并加 ConfuserEx 1.6.0 第二层
 > （anti tamper + constants + ctrl flow，不改名）；`integrity.dat` 改用**独立完整性密钥**（`tools/IntegrityKey/`，
 > 与激活码私钥分离）并带 `VERSION` 行。详见 `CHANGELOG.md` V3.0.21。
+>
+> **V3.1.1 授权提示动态刷新（现场实报修复）**：
+> 现场实报"工控机上激活成功后，左下角那条红色『未激活：已停止与相机 / PLC / 扫码枪通讯…』
+> 一直挂着，必须关闭软件重开才正常"。
+> 根因是左下状态栏被多方共写，而红字是"一次性写入"后没人擦除，
+> 协调器的流程状态在未激活期间又被冻结（相同状态不重复发）→ 没有新状态来覆盖它。
+> 现把授权提示改成**常驻状态**：未激活时红字独占状态栏（现场始终看得见设备连不上的真实原因），
+> 授权放行后状态栏**立刻交还**流程状态，红字即刻消失（**无需重启软件**）。
+> 详见 `CHANGELOG.md` V3.1.1。
 >
 > **V3.1.0 授权口径修订（文档/界面文案修正，不改行为）**：
 > 把 V3.0.25 的歧义措辞改对，并补上黑盒实测出的三条事实——
