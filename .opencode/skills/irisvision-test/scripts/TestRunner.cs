@@ -1345,6 +1345,82 @@ internal static class TestRunner
             s7Src.Contains("_ngEarlySettled = false;")
             && s7Src.IndexOf("_ngEarlySettled = false;") > s7Src.IndexOf("public void BeginPiece("));
 
+        // ⑮-e V3.0.21（2026-12-25 现场日志驱动的四处修正）：
+        //   ① 握手超时 15s → 30s（现场 135 次正常回执里最长 12.04s，15s 只剩 ~3s 余量）；
+        //   ② 超时告警带"等待期 DBB4200 采样纪要"，能区分 MES 没置位 / 置过又被清 / READY 没写成功；
+        //   ③ 位写降级口径修正：只有"位地址语法不支持"才降级，网络超时一律按断线重连（重连后恢复位写）；
+        //   ④ 新件开始打醒目横幅 **********************************（SN）**************************************。
+        Group("㉓-f V3.0.21 握手超时 30s / 超时采样纪要 / 位写降级口径 / 新件醒目横幅");
+        Check("源码 S7RelayService：ReadReadyTimeoutMs 放宽到 30000（原 15000）",
+            s7Src.Contains("private const int ReadReadyTimeoutMs = 30000;"));
+        Check("源码 S7RelayService：等待 COMPLETE 期间把 DBB4200 原始字节计入采样直方图",
+            s7Src.Contains("RecordCompleteSample(rawBoolByte);")
+            && s7Src.Contains("_completeSampleHist[raw]++;"));
+        int readySetIdx = s7Src.IndexOf("_readReadySetUtc = DateTime.UtcNow;");
+        Check("源码 S7RelayService：置 READY 时清零采样（纪要只统计本轮等待期）",
+            readySetIdx >= 0 && s7Src.IndexOf("ResetCompleteSamples();", readySetIdx) > readySetIdx);
+        Check("源码 S7RelayService：超时告警带采样纪要 BuildByteSampleSummary",
+            s7Src.Contains("S7SignalCodec.BuildByteSampleSummary(")
+            && s7Src.Contains("sampleSummary"));
+        Check("源码 S7RelayService：位写只对“语法不支持”降级，其它失败抛出走断线重连",
+            s7Src.Contains("IsBitAddressUnsupportedError(bitErr)")
+            && s7Src.Contains("_bitWriteUnsupported = true;")
+            && s7Src.Contains("throw new Exception($\"{name} 位写入失败"));
+        Check("源码 S7RelayService：重连成功复位 _bitWriteUnsupported（误降级可自愈）",
+            s7Src.Contains("_bitWriteUnsupported = false;"));
+        Check("源码 S7RelayService：BeginPiece 打新件醒目横幅 FormatNewPieceBanner",
+            s7Src.Contains("LogHelper.Info(FormatNewPieceBanner(s));"));
+
+        // 纯函数①：位写失败消息归类
+        Check("位写降级口径：Socket 超时 → false（按断线重连，不降级）",
+            !S7RelayService.IsBitAddressUnsupportedError(
+                "PipeTcpNet[19.87.6.50:102] : Socket Exception -> 由于连接方在一段时间后没有正确答复或连接的主机没有反应，连接尝试失败。 Timeout: 3000"));
+        Check("位写降级口径：地址格式错误 → true（允许降级读-改-写）",
+            S7RelayService.IsBitAddressUnsupportedError("地址格式不正确：DB1.4200.2"));
+        Check("位写降级口径：not supported → true",
+            S7RelayService.IsBitAddressUnsupportedError("Address not supported by device"));
+        Check("位写降级口径：空/未知消息 → false（保守不降级）",
+            !S7RelayService.IsBitAddressUnsupportedError(null)
+            && !S7RelayService.IsBitAddressUnsupportedError("   ")
+            && !S7RelayService.IsBitAddressUnsupportedError("Unknown error"));
+
+        // 纯函数②：新件醒目横幅
+        string banner = S7RelayService.FormatNewPieceBanner("ABC123");
+        Check("新件横幅：前后星号 + SN 在中文括号内",
+            banner.StartsWith("*") && banner.EndsWith("*") && banner.Contains("（ABC123）"));
+        Check("新件横幅：SN 两侧紧贴括号（星号不混进括号里）", banner.Contains("*（ABC123）*"));
+        Check("新件横幅：空 SN 显示（无 SN）",
+            S7RelayService.FormatNewPieceBanner("").Contains("（无 SN）")
+            && S7RelayService.FormatNewPieceBanner(null).Contains("（无 SN）"));
+        Check("新件横幅：前后空白裁剪",
+            S7RelayService.FormatNewPieceBanner("  ABC123  ").Contains("（ABC123）"));
+
+        // 纯函数③：超时采样纪要（现场对照 MES 的关键证据）
+        var hist = new int[256];
+        hist[0x04] = 74;   // READY=1、心跳=0
+        hist[0x05] = 74;   // READY=1、心跳=1（PLC 心跳在翻转）
+        string summary = S7SignalCodec.BuildByteSampleSummary(hist, 30000, 0, 1, 2, 3);
+        Check("采样纪要：含窗口 30s / 采样总数 / 字节分布",
+            summary.Contains("30s") && summary.Contains("共采样 148 次")
+            && summary.Contains("04×74") && summary.Contains("05×74"));
+        Check("采样纪要：四个位状态（心跳变化 / MES心跳恒0 / READY恒1 / COMPLETE恒0）",
+            summary.Contains("PLC心跳(位0)=变化(74/148 次为1)")
+            && summary.Contains("MES心跳(位1)=恒0")
+            && summary.Contains("READY(位2)=恒1")
+            && summary.Contains("COMPLETE(位3)=恒0"));
+        Check("采样纪要：0 次采样明确提示（写线程未进等待分支/读即失败）",
+            S7SignalCodec.BuildByteSampleSummary(null, 30000, 0, 1, 2, 3).Contains("无有效采样")
+            && S7SignalCodec.BuildByteSampleSummary(new int[256], 30000, 0, 1, 2, 3).Contains("无有效采样"));
+        var histBlink = new int[256];
+        histBlink[0x04] = 5;    // READY=1、COMPLETE=0
+        histBlink[0x0C] = 5;    // READY=1、COMPLETE=1（置过又被清/刚好拍到）
+        Check("采样纪要：COMPLETE 出现过 1 → 标为变化（置过又被清的线索）",
+            S7SignalCodec.BuildByteSampleSummary(histBlink, 30000, 0, 1, 2, 3)
+                .Contains("COMPLETE(位3)=变化(5/10 次为1)"));
+        Check("采样纪要：位号非法不崩（标出非法位号）",
+            S7SignalCodec.BuildByteSampleSummary(hist, 30000, 0, 1, 2, 9)
+                .Contains("COMPLETE=位号非法(9)"));
+
         // ⑯ S7 信号编解码（V2.18.6 引入 / V2.18.7 改按位 / V2.18.8 按点表真实类型 / V2.18.9 String[18]）
         // 【为什么单独测】测试页"手发信号"要现场可见即所得，字节一旦写错就是整晚排查：
         // 布尔写成整字节、条码少写 S7 String 头、Result 落小端或写成 Word，MES 侧表现全是"读不到/乱码"。

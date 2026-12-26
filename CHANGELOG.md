@@ -1,5 +1,84 @@
 # 版本改动记录
 
+## V3.0.21（2026-12-26）现场日志驱动的握手加固 + 新件醒目横幅 + 库升级 V2.11.5（ConfuserEx 第二层 + 独立完整性密钥 + 清单 VERSION）
+
+> **来源**：① 2026-12-25 现场两日运行日志分析（`C:\Users\Administrator\Desktop\log`，24 日 1605 行、
+> 25 日 86032 行）暴露的 S7 握手问题；② 用户要求"更新库、适配最新库，混淆也要适配"。
+>
+> ### 一、现场日志结论（驱动本节代码改动）
+>
+> 25 日 155 件上报中 **22 次** `Read_ready 置 1 后 15000ms 未收到 MES 的 COMPLETE`（14.2%），
+> 而 155 次都写进了 DB1、135 次正常回执（含 28 次 NG 回执）——证明**与判定是 OK 还是 NG 无关**，
+> 是 MES 侧偶发漏回一拍；但上位机侧有三处配合性问题：
+>
+> 1. **15s 阈值太紧**：正常回执中位 2.03s、P90 4.30s、**P99 11.56s、最长 12.04s**（NG 早发 #66），
+>    只剩约 3s 余量，慢件会被误判超时（22 次里 19 次是 OK 件）。
+> 2. **位写降级判定过宽**：17:44:54 一次 S7 网络超时（`Socket Exception ... Timeout: 3000`）
+>    被当成"位地址语法不支持"→ `_bitWriteUnsupported=true` **永久**降级为"读 1 字节→改位→写回"，
+>    之后与 MES 并发写同一字节时存在覆盖 COMPLETE 位的风险。
+> 3. **超时无诊断证据**：告警只有一句"未收到 COMPLETE"，无法区分"MES 没置位 / 置过又被清 /
+>    READY 没写成功 / 压根没采样"，现场只能猜。
+>
+> ### 二、S7 握手与日志改动（`Services/S7RelayService.cs`、`Utils/S7SignalCodec.cs`）
+>
+> 1. **握手超时 15s → 30s**（`ReadReadyTimeoutMs`）：依据现场回执长尾（最长 12.04s），给足余量；
+>    MES 真停机时最多少等 15s，后续件仍由同一兜底自愈。
+> 2. **超时告警带"等待期 DBB4200 采样纪要"**（新增 `S7SignalCodec.BuildByteSampleSummary` 纯函数 +
+>    写线程内 256 项字节直方图 `_completeSampleHist`，置 READY 时清零、回执/超时后清零）：
+>    输出形如 `采样纪要：30s 内共采样 148 次；DBB4200 分布 04×74、05×74；位状态 PLC心跳(位0)=变化(74/148 次为1)、
+>    MES心跳(位1)=恒0、READY(位2)=恒1、COMPLETE(位3)=恒0` —— 一眼看出是哪一环断的。
+> 3. **位写降级口径修正**（新增 `IsBitAddressUnsupportedError` 纯函数）：先排除网络/连接/超时类关键词
+>    （timeout/socket/pipe/连接/超时/拒绝/重置…），再匹配"地址格式/语法/不支持"类关键词；
+>    **网络类错误一律抛异常走断线重连，不再降级**；重连成功后复位 `_bitWriteUnsupported`
+>    （误降级可自愈），降级告警加了 `_bitWriteFallbackWarned` 去重（只提示一次）。
+> 4. **新件开始醒目横幅**（用户要求）：`BeginPiece` 打
+>    `**********************************（SN码）**************************************`
+>    （`FormatNewPieceBanner` 纯函数；空 SN 显示 `（无 SN）`），长日志里一眼定位每件起点。
+>
+> ### 三、库升级 V2.11.3 → V2.11.5 + 混淆链适配
+>
+> - 子模块 `ThirdParty/kaleidoscope` 快进 3 个提交（`4c2ee30` → `78f5a35`）：V2.11.3 追记（中文文件名验签）、
+>   V2.11.4（协议核心下沉 native + 令牌真消费 + 反调试加固 + `Tools/confuse-host.ps1` 第二层入口）、
+>   V2.11.5（托管侧 `Kaleidoscope.Security.IntegrityGuard` 独立验签 + 全导出守卫内联 + `.text` 全段比对）。
+> - **发布链六步 → 七步**（`IrisVision/build-obfuscated.ps1`）：
+>   `[1/7]` Release 构建 → `[2/7]` Obfuscar 2.2.50 改名（暂存 `bin\Obfuscated-obf`）→
+>   `[3/7]` 未混淆依赖补进**暂存目录**（ConfuserEx 从 InDir 解析引用，缺依赖会 Failed to resolve）→
+>   `[4/7]` **ConfuserEx 1.6.0 第二层**（`confuse-host.ps1`：anti tamper 方法体加密 + constants +
+>   ctrl flow + anti ildasm，**不改名**）→ `[5/7]` guard native + 签名 `integrity.dat`
+>   （**VERSION 行 = exe FileVersion 主.次.构建**，库 V2.11.5 托管/native 双侧比对）→
+>   `[6/7]` IL 探针（5308 方法）+ 冒烟 → `[7/7]` 打包前 `-Verify` 复核（带 `-PubKeyB64`/`-Version`）。
+> - **完整性密钥分离**：新增仓库 `tools/IntegrityKey/`（`integrity-pubkey.txt` 入库、
+>   `*.key` 私钥 `.gitignore` 排除）；发布脚本默认取 `tools/IntegrityKey/*.key`，
+>   并在构建前**断言公钥与库 `IntegrityGuard.PubKeyB64` 同值**（不同值直接中止，避免签完才发现发布版
+>   托管完整性校验必失败）。
+> - 库工具 `Tools/ConfuserEx/`（库 gitignore 排除、不入库）由本机放置 ConfuserEx 1.6.0，
+>   缺失时发布脚本在构建前中止并给出下载提示。
+>
+> ### 改动范围
+>
+> 1. `IrisVision/Services/S7RelayService.cs`：超时 30s、采样纪要、位写降级口径、重连复位降级标志、
+>    新件横幅。
+> 2. `IrisVision/Utils/S7SignalCodec.cs`：`BuildByteSampleSummary` / `DescribeSampleBit` 纯函数。
+> 3. `IrisVision/build-obfuscated.ps1`：七步流程 + 暂存目录 + ConfuserEx + 独立密钥 + VERSION 行。
+> 4. `.gitignore`：新增 `tools/IntegrityKey/*.key` 忽略规则。
+> 5. `IrisVision/Properties/AssemblyInfo.cs`：`3.0.20.0 → 3.0.21.0`。
+> 6. 回归用例（`.opencode/skills/irisvision-test/scripts/TestRunner.cs` ㉓-f 组）：新增源码锚点 +
+>    纯函数断言（位写降级口径 4 条、新件横幅 4 条、采样纪要 5 条、超时阈值/采样清零/重连复位锚点）。
+> 7. 文档同步：`README.md`、`docs/IrisVision.md`、`AGENTS.md`、`.opencode/skills/irisvision-test/SKILL.md`、
+>    `docs/光阑视界内部手册.md`。
+>
+> ### 验证
+>
+> - 回归：`run-all.ps1 -Only TestS7Relay -SkipUi -SkipSmoke` **306 条 0 失败**；Debug 构建 0 error。
+> - 发布链：`build-obfuscated.ps1 -VersionTag 3.0.21` 全流程 PASS——Obfuscar 5 模块 → ConfuserEx 5 模块
+>   （exe 754,176 → 1,116,160 字节，方法体已加密）→ guard native sha256=`55E9809EF5D0…` →
+>   `integrity.dat` sha256=`E8A7F6143FB4…`（13 个受保护文件 + `VERSION 3.0.21`）→
+>   IL 探针 `BAD_METHODS=0 TOTAL_METHODS=5308`（3 条 `BadImageFormatException` 属 ConfuserEx 原生壳形态，
+>   不计坏 IL）→ 冒烟存活 → zip `IrisVision_3.0.21_release.zip` **16 条目**
+>   （含 `integrity.dat` / guard native / `hsl.dat`，不含 `Mapping.log`/`Confuser.log`/PDB/私钥）。
+> - 混淆产物通讯：`run-e2e-obf.ps1 -S7` **46/46 PASS**（反射探针 + 扫码/上相机/下相机三通道 +
+>    报表落库 + 归档 + S7 故障退避 + 优雅退出）。
+
 ## V3.0.20（2026-12-25）接入库 Release 加固链（ReleaseGuard native 反调试 + 签名 integrity.dat 完整性校验）
 
 > **来源（2026-12-25 用户要求）**：把库内 `ThirdParty/kaleidoscope/Tools/harden-release.ps1`

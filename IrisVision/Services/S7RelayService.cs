@@ -234,20 +234,38 @@ namespace IrisVision.Services
         private DateTime _nextConnectUtc = DateTime.UtcNow;  // 最早允许重连的时刻
 
         /// <summary>
-        /// HSL 位地址写（DB1.DBX4200.n）是否不可用（V2.18.7）。
+        /// HSL 位地址写（DB1.DBX4200.n）是否不可用（V2.18.7；V3.0.21 修正判定口径）。
         /// 正常情况下位写是首选（PLC 侧只改这一位，不会误清 MES 写在同一字节的位）；
-        /// 万一现场 HSL 版本不支持 DB 位地址，第一次失败后置 true，之后统一降级为
+        /// 只有明确的"位地址语法/格式不被支持"类错误才会置 true，之后统一降级为
         /// "读 1 字节 → 改位 → 写回 1 字节"（有极小的读改写竞态，但比整字节覆盖安全）。
-        /// 只告警一次，避免每 200ms 刷日志。
+        /// 【V3.0.21 血泪】旧实现把任何失败（含一次 S7 网络超时）都当成"位地址不可用"并永久降级，
+        /// 2026-12-25 17:44:54 现场断网 3s 就触发了误降级；现在网络/超时类错误一律按断线重连处理，
+        /// 不置本标志；重连成功后还会复位本标志，重新尝试原生位写（见 EnsureConnected）。
         /// </summary>
         private volatile bool _bitWriteUnsupported;
 
+        /// <summary>位写降级告警是否已经打过（V3.0.21：重连复位 _bitWriteUnsupported 后不重复刷同一条告警）。</summary>
+        private volatile bool _bitWriteFallbackWarned;
+
         /// <summary>
-        /// Read_ready 置 1 后等待 MES 回 COMPLETE 的最长时间（毫秒，默认 15 秒）。
+        /// Read_ready 置 1 后等待 MES 回 COMPLETE 的最长时间（毫秒，默认 30 秒）。
         /// 超时未等到 COMPLETE 就强制清 Read_ready 并告警——防"某件 MES 没取走"导致后续所有件
         /// 的数据都卡在"等待握手"里（现场 MES 停机/断网时的自愈兜底，宁可丢一件的握手也不卡死）。
+        /// 【V3.0.21 由 15s 放宽到 30s】依据 2026-12-25 现场日志：155 次上报里 135 次正常回执，
+        /// 耗时中位 2.0s、P95 5.3s、最长 12.04s（NG 早发 #66）/11.56s（OK）；15s 只留 ~3s 余量，
+        /// 慢件会被误判超时（22 次 15s 超时其中 19 次是 OK）。放宽到 30s 给足余量；MES 真停机时
+        /// 最多少等 15s，后续件仍会由本兜底自愈（MES 恢复后下一件起正常）。
         /// </summary>
-        private const int ReadReadyTimeoutMs = 15000;
+        private const int ReadReadyTimeoutMs = 30000;
+
+        /// <summary>
+        /// 等待 MES COMPLETE 期间的 DBB4200 采样（V3.0.21，超时诊断纪要）。
+        /// 【仅写线程访问】WriteCycle 每次读 COMPLETE 时把原始字节计入直方图；置 READY 时清零、
+        /// 收到 COMPLETE 或超时后清零。超时告警时用 <see cref="S7SignalCodec.BuildByteSampleSummary"/>
+        /// 拼成一句话，能区分"MES 在线但没置 COMPLETE / 置过又被清 / READY 没写成功 / 压根没采样"。
+        /// 采样次数由直方图求和得出，不另设计数器（避免两份数据不一致）。
+        /// </summary>
+        private readonly int[] _completeSampleHist = new int[256];
 
         /// <summary>连接状态（供主界面状态灯/开发者模式窗体展示）。</summary>
         public bool IsConnected => _connected;
@@ -758,6 +776,9 @@ namespace IrisVision.Services
 
             if (log != null) LogHelper.Info(log);
             if (warn != null) LogHelper.Warn(warn);
+            // V3.0.21：新件开始醒目横幅（用户要求，如 **********************************（SN）**************************************），
+            // 方便现场在长日志里一眼定位每一件的起点（扫码 OK / 人工补录 / 同 SN 重做都会打）。
+            LogHelper.Info(FormatNewPieceBanner(s));
             LogHelper.Info($"S7 中转：新批次开始——SN=\"{s}\"，应检 {expectedCount} 个点位"
                 + (expectedCount == 0 ? "（点位数未知，只靠下一批到达/超长兜底结算）" : ""));
             if (wakeWrite) WakeWriteNow();   // V3.0.17：上一批入队 / 新件清零 → 立刻写 DB1
@@ -894,22 +915,35 @@ namespace IrisVision.Services
                 //    另加超时兜底（ReadReadyTimeoutMs 未等到 COMPLETE 就强制清），防 MES 停机时卡死后续所有件。
                 if (_readReady)
                 {
-                    // V2.18.7：COMPLETE 是 DBB4200 的某一位（默认 D4200.3），按位读
-                    bool complete = ReadBit(_cfg.BoolByteOffset, _cfg.ReadCompleteBit, "Read_compl");
+                    // V2.18.7：COMPLETE 是 DBB4200 的某一位（默认 D4200.3），按位读。
+                    // V3.0.21：改读原始字节并计入采样直方图（超时纪要依据）；位号非法按未置位处理。
+                    byte rawBoolByte = ReadFirstByte(_cfg.BoolByteOffset);
+                    RecordCompleteSample(rawBoolByte);
+                    int completeBit = _cfg.ReadCompleteBit;
+                    bool complete = completeBit >= 0 && completeBit <= 7
+                        && (rawBoolByte & (1 << completeBit)) != 0;
                     if (complete)
                     {
                         _readReady = false;
                         WriteBit(_cfg.BoolByteOffset, _cfg.ReadReadyBit, false, "Read_ready");
+                        ResetCompleteSamples();
                         LogHelper.Info($"S7 中转：MES 已回 COMPLETE，Read_ready 已清 0（本件握手完成）——"
                             + $"SN=\"{_lastWrittenSerial}\"，判定={ResultText(_lastWrittenResult)}");
                     }
                     else if ((DateTime.UtcNow - _readReadySetUtc).TotalMilliseconds >= ReadReadyTimeoutMs)
                     {
+                        // V3.0.21：超时告警带"等待期间 DBB4200 采样纪要"（采样次数/字节分布/四个位状态），
+                        // 现场凭它区分 MES 是否在线、COMPLETE 是否出现过 1、READY 是否真置起来、有没有采样。
+                        string sampleSummary = S7SignalCodec.BuildByteSampleSummary(
+                            _completeSampleHist, ReadReadyTimeoutMs,
+                            _cfg.PlcHeartbeatBit, _cfg.MesHeartbeatBit, _cfg.ReadReadyBit, _cfg.ReadCompleteBit);
                         _readReady = false;
                         WriteBit(_cfg.BoolByteOffset, _cfg.ReadReadyBit, false, "Read_ready");
+                        ResetCompleteSamples();
                         LogHelper.Warn($"S7 中转：Read_ready 置 1 后 {ReadReadyTimeoutMs}ms 未收到 MES 的 COMPLETE，"
                             + $"已强制清 0（本件 SN=\"{_lastWrittenSerial}\"，判定={ResultText(_lastWrittenResult)}；"
-                            + "请检查 MES 侧订阅/COMPLETE 位号配置）");
+                            + sampleSummary
+                            + "；请检查 MES 侧订阅/COMPLETE 位号配置）");
                     }
                 }
 
@@ -953,6 +987,7 @@ namespace IrisVision.Services
                     }
                     _readReady = true;
                     _readReadySetUtc = DateTime.UtcNow;
+                    ResetCompleteSamples();   // V3.0.21：新一轮等待从 0 开始采样（超时纪要只统计本件等待期）
                     WriteBit(_cfg.BoolByteOffset, _cfg.ReadReadyBit, true, "Read_ready");
                     LogHelper.Info($"S7 中转：已写 DB{_cfg.DataBlock} 并置 Read_ready——SN=\"{piece.Serial}\"（{piece.Serial.Length} 字符）"
                         + $" → DBB{_cfg.BarcodeOffset}（S7 String[{S7SignalCodec.NormalizeBarcodeChars(_cfg.BarcodeMaxChars)}]，共 "
@@ -1085,6 +1120,9 @@ namespace IrisVision.Services
 
                     _retrySeconds = 1;                        // 连上即重置退避
                     LastError = "";
+                    // V3.0.21：重连成功恢复原生位写尝试（误降级/环境变化可自愈）；
+                    // 告警去重标志 _bitWriteFallbackWarned 不复位，防每次重连重复刷日志。
+                    _bitWriteUnsupported = false;
                     LogHelper.Info($"S7-300 已连接：{_cfg.IpAddress} rack{_cfg.Rack}/slot{_cfg.Slot}，DB{_cfg.DataBlock}");
                     FullRewriteNoLock();                       // 全量重写一次，保证断线期间丢的状态补齐
                     return true;
@@ -1200,18 +1238,33 @@ namespace IrisVision.Services
                 if (_s7 == null || !_connected)
                     throw new Exception($"{name} 位写入失败（DB{_cfg.DataBlock}.DBB{byteOffset}.{bit}）：S7 未连接");
                 OperateResult r = _s7.Write(DbBitAddress(byteOffset, bit), value);
-                if (r.IsSuccess)
+                if (r != null && r.IsSuccess)
                 {
                     if (_cfg.VerboseLog)
                         LogHelper.Info($"S7 中转[详细]：{name} 位写 DB{_cfg.DataBlock}.DBX{byteOffset}.{bit}={BoolText(value)}"
                             + "（只改本位，不覆盖 MES 的位）");
                     return;
                 }
-                // 位地址语法不被当前 HSL 版本支持 → 永久降级（只告警一次）
-                _bitWriteUnsupported = true;
-                LogHelper.Warn($"S7 中转：位地址写入不可用（{r.Message}），"
-                    + "已降级为\"读 1 字节 → 改位 → 写回\"（功能不变，但请留意同字节并发写；"
-                    + "此提示只出现一次）");
+                string bitErr = r == null ? "无返回结果" : (r.Message ?? "");
+                // 【V3.0.21 红线】只有明确的"位地址语法/格式不被支持"才永久降级为读-改-写；
+                // 网络超时/断线等错误必须抛出去走 WriteCycle 的统一"断连 + 退避重连"。
+                // 绝不能把一次网络抖动误判成"位地址不可用"（2026-12-25 17:44:54 现场事故：
+                // 一次 Socket Timeout 触发降级，之后永久走读改写，存在与 MES 并发写同字节的风险）。
+                if (IsBitAddressUnsupportedError(bitErr))
+                {
+                    _bitWriteUnsupported = true;
+                    if (!_bitWriteFallbackWarned)
+                    {
+                        _bitWriteFallbackWarned = true;
+                        LogHelper.Warn($"S7 中转：位地址写入不可用（{bitErr}），"
+                            + "已降级为\"读 1 字节 → 改位 → 写回\"（功能不变，但请留意同字节并发写；"
+                            + "此提示只出现一次）");
+                    }
+                }
+                else
+                {
+                    throw new Exception($"{name} 位写入失败（DB{_cfg.DataBlock}.DBB{byteOffset}.{bit}）：{bitErr}");
+                }
             }
 
             // 降级路径：读-改-写单字节（保留其它位）
@@ -1235,6 +1288,66 @@ namespace IrisVision.Services
             if (bit < 0 || bit > 7) return false;
             byte b = ReadFirstByte(byteOffset);
             return (b & (1 << bit)) != 0;
+        }
+
+        /// <summary>重置 COMPLETE 等待期采样统计（V3.0.21，仅写线程调用）。</summary>
+        private void ResetCompleteSamples()
+        {
+            Array.Clear(_completeSampleHist, 0, _completeSampleHist.Length);
+        }
+
+        /// <summary>记录一次 DBB4200 原始字节采样（V3.0.21，仅写线程调用）。</summary>
+        private void RecordCompleteSample(byte raw)
+        {
+            _completeSampleHist[raw]++;
+        }
+
+        /// <summary>
+        /// 判断 S7 位地址写失败消息是否属于"位地址语法/格式不被支持"（V3.0.21 纯函数）。
+        /// 用于区分两种情况：
+        ///   - true → HSL 版本/驱动不认识 DB1.4200.2 这种位地址，允许永久降级为读-改-写；
+        ///   - false → 网络超时/断线/未知错误，按断线重连处理，绝不降级（重连后恢复位写）。
+        /// 【口径】先排除网络/连接类关键词（Timeout/Socket/Pipe/连接/超时/拒绝/重置/网络），
+        /// 再匹配地址/语法/格式/不支持类关键词；都不含时保守返回 false（宁可重连一次，也不误关位写）。
+        /// </summary>
+        public static bool IsBitAddressUnsupportedError(string message)
+        {
+            if (string.IsNullOrWhiteSpace(message)) return false;
+            string m = message.ToLowerInvariant();
+            // ① 网络/连接/超时类：即使消息里凑巧带"地址"字样也绝不能当"语法不支持"
+            string[] netKeys =
+            {
+                "timeout", "timed out", "socket", "pipetcp", "超时", "连接", "断网", "网络",
+                "refused", "reset", "拒绝", "远程主机"
+            };
+            for (int i = 0; i < netKeys.Length; i++)
+            {
+                if (m.IndexOf(netKeys[i], StringComparison.Ordinal) >= 0) return false;
+            }
+            // ② 明确的地址/语法/格式/不支持类关键词
+            string[] syntaxKeys =
+            {
+                "地址格式", "地址输入", "地址无效", "地址不合法", "地址不正确", "地址解析",
+                "格式不正确", "格式错误", "语法", "不支持", "未支持", "not support", "unsupported",
+                "invalid address", "address format", "address invalid", "parse error",
+                "参数错误", "参数不正确", "非法地址"
+            };
+            for (int i = 0; i < syntaxKeys.Length; i++)
+            {
+                if (m.IndexOf(syntaxKeys[i], StringComparison.Ordinal) >= 0) return true;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// 新件开始时的醒目分隔横幅（V3.0.21 用户要求）：
+        /// `**********************************（SN码）**************************************`。
+        /// 空 SN（扫码失败还没补录）显示 `（无 SN）`；纯函数便于回归用例断言格式。
+        /// </summary>
+        public static string FormatNewPieceBanner(string serial)
+        {
+            string sn = string.IsNullOrWhiteSpace(serial) ? "无 SN" : serial.Trim();
+            return "**********************************（" + sn + "）**************************************";
         }
 
         /// <summary>读 1 字节的内部实现（调用方已持 _lock；失败抛异常走统一断连链路）。</summary>
@@ -1594,7 +1707,8 @@ namespace IrisVision.Services
         /// 【为什么必须走服务而不是 TestWrite 整字节】整字节写会把同一字节里 MES 写的
         /// MES_heartbeat / COMPLETE 位一起覆盖；测试页发"PLC_heartbeat=1"时若整字节写
         /// `01 00`，现场会看到"发完心跳，MES 的 COMPLETE 也没了"，误判成 MES 问题。
-        /// 本方法内部走正式链路同一条 <see cref="WriteBitNoLock"/>（优先 S7 位写、失败降级读-改-写）。
+        /// 本方法内部走正式链路同一条 <see cref="WriteBitNoLock"/>（优先 S7 位写；仅"位地址语法不支持"
+        /// 才降级读-改-写，网络超时按断线重连处理，V3.0.21 修正）。
         /// </summary>
         /// <param name="offset">DB1 字节偏移（0 起）</param>
         /// <param name="bit">位号 0~7</param>

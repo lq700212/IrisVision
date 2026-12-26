@@ -35,6 +35,9 @@ MainSetting/*.ini
 LicenseSignKey.dat
 LicenseSignKey.dat.tmp
 *.plainkey
+# 完整性清单签发私钥（V3.0.21 / 库 V2.11.5：与激活码私钥分离的独立密钥对；
+# 私钥只签 integrity.dat，绝不入库/进包；同目录 integrity-pubkey.txt 公钥需入库核对）
+tools/IntegrityKey/*.key
 
 # VS 用户文件
 *.user

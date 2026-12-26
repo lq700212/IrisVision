@@ -587,12 +587,15 @@ Windows PowerShell 可直接打开，软件运行期间也能读——每条日�
   只是 P/Invoke 薄封装，原生核按 exe 同目录加载，**必须与 `IrisVision.exe` 同目录部署**
   （构建与 `build-obfuscated.ps1` 已自动带上；缺失时按未激活锁定）。原生核仅 x64，
   **宿主 exe 必须是 64 位进程**（`Prefer32Bit=false`，V3.0.15 起锁定，部署即普通双击即可）。
-  **发布版加固（V3.0.20 起）**：`build-obfuscated.ps1` 在发布流程 `[4/6]` 调库
-  `ThirdParty/kaleidoscope/Tools/harden-release.ps1`，把发布包里的 `KxSecurityNative.dll` 换成
-  `KX_RELEASE_GUARD` 版（反调试 + 启动自校验），并生成 ECDSA P-256/SHA256 签名的
-  `integrity.dat`（受保护 13 个文件：5 个混淆模块 + 未混淆依赖/config + 原生核）；篡改任意受保护
-  文件或 `integrity.dat` 时原生核启动自校验直接失败（`[integrity][FAIL]`，退出码 1）。私钥
-  `LicenseSignKey.dat` 只在厂商电脑（`LicenseIssuer/bin/Debug` 或 `-KeyFile` 指定），不进发布包。
+  **发布版加固（V3.0.20 起；V3.0.21 升级到库 V2.11.5 七步链）**：`build-obfuscated.ps1` 在
+  `[5/7]` 调库 `ThirdParty/kaleidoscope/Tools/harden-release.ps1`，把发布包里的 `KxSecurityNative.dll`
+  换成 `KX_RELEASE_GUARD` 版（反调试 + 启动自校验 + 内嵌独立完整性公钥），并生成 ECDSA P-256/SHA256
+  签名的 `integrity.dat`（受保护 13 个文件：5 个混淆模块 + 未混淆依赖/config + 原生核，带
+  `VERSION` 行 = exe FileVersion 主.次.构建，托管 `IntegrityGuard` 与 native 双侧比对）；
+  篡改任意受保护文件或 `integrity.dat` 时托管/native 自校验直接失败（Release 判未授权）。
+  **密钥分离**：完整性私钥与激活码私钥分离，私钥在仓库 `tools/IntegrityKey/*.key`（DPAPI 保护、
+  `.gitignore` 排除，只在厂商电脑），公钥 `integrity-pubkey.txt` 入库且须与库
+  `IntegrityGuard.PubKeyB64` 同值（发布脚本构建前断言）；也可 `-KeyFile` 显式指定，不进发布包。
 - **结算本件（V2.18.5；V2.18.12 移到标题栏常驻）**：主界面标题栏【结算本件】按钮——把本件
   已检测点位的汇总结果**立即**发给 MES，用于"某点位永远不来"（相机故障 / PLC 漏发 / 产线提前收工）
   以及测试只拍几个点位就要出结果的场合。**点击即生效，不弹确认/结果对话框**（高频操作，V2.18.12
@@ -1363,7 +1366,8 @@ jpeg 先到 iv4p 迟到（或未推/被误删）时返回 `iv4p=null` 记 WARN�
 > - **失败点位按 NG 计入**（切程序 / T2 / 取图失败）：汇总 = 所有相机点位的总结果，一个点位没拍成
 >   不能算 OK；
 > - 已结算后晚到 / 重复点位一律忽略，不改写已发结论（防 MES 数据前后矛盾）；
-> - 结算结果进**待发送队列**逐件发送（等 MES 回 COMPLETE 或 15s 超时才发下一件），
+> - 结算结果进**待发送队列**逐件发送（等 MES 回 COMPLETE 或 30s 超时才发下一件；V3.0.21 由 15s
+>   放宽——现场正常回执最长 12.04s，超时告警带等待期 DBB4200 采样纪要），
 >   新件开始不会覆盖上一件还没发出去的数据。
 >
 > **手动强制结算（V2.18.5；V2.18.12 移到标题栏；V3.0.16 补清 40004）**：主界面标题栏【结算本件】按钮，用于"某点位永远不来"
@@ -2296,6 +2300,34 @@ SubDirs 为空时用模型默认含 `{相机}` 的四层 `{年月日}/{SN}/{相�
 # 第八部分 版本
 
 > 本部分保留原 `通讯接入.md` 的版本演进记录，最新在前。
+
+- V3.0.21（2026-12-26，现场日志驱动握手加固 + 新件醒目横幅 + 库升级 V2.11.5／两层混淆）：
+  **来源**：① 2026-12-25 现场两日运行日志分析暴露的 S7 握手问题；② 用户要求"更新库、适配最新库，混淆也要适配"。
+  **现场结论**：25 日 155 次上报中 22 次 `Read_ready 置 1 后 15000ms 未收到 MES 的 COMPLETE`，
+  但 135 次正常回执（含 28 次 NG）证明与判定无关，是 MES 偶发漏回一拍；正常回执中位 2.03s、
+  P99 11.56s、最长 12.04s，15s 阈值只剩约 3s 余量。
+  **改动**：
+  ① `S7RelayService.ReadReadyTimeoutMs` **15s → 30s**；超时告警附「等待期 DBB4200 采样纪要」
+  （`S7SignalCodec.BuildByteSampleSummary`：采样次数 / 字节值分布 / PLC心跳·MES心跳·READY·COMPLETE
+  四位各恒 0、恒 1 或变化），可区分"MES 没置位 / 置过又被清 / READY 没写成功 / 压根没采样"；
+  ② **位写降级口径修正**（`IsBitAddressUnsupportedError`）：先排除网络/超时类关键词，
+  只有明确的"位地址语法/格式不支持"才永久降级为读-改-写；网络超时一律抛异常走断线重连，
+  重连成功后复位 `_bitWriteUnsupported`（2026-12-25 17:44:54 一次 Socket 超时误触发永久降级）；
+  ③ **新件开始醒目横幅**：`BeginPiece` 打 `**********************************（SN）**************************************`
+  （`FormatNewPieceBanner`，空 SN 显示"（无 SN）"）；
+  ④ 子模块 `ThirdParty/kaleidoscope` 升级 **V2.11.3 → V2.11.5**（托管 `IntegrityGuard` 独立验签 +
+  `.text` 全段比对），发布链 **六步 → 七步**：`[2/7]` Obfuscar 改名（暂存 `bin/Obfuscated-obf`）→
+  `[3/7]` 未混淆依赖补进暂存目录 → `[4/7]` **ConfuserEx 1.6.0 第二层**（anti tamper 方法体加密 +
+  constants + ctrl flow + anti ildasm，不改名）→ `[5/7]` guard native + 签名 `integrity.dat`
+  （13 个受保护文件 + `VERSION` 行 = exe FileVersion 主.次.构建）→ `[6/7]` IL 探针 + 冒烟 →
+  `[7/7]` 打包前 `-Verify`（带 `-PubKeyB64`/`-Version`）复核 + 打包；
+  ⑤ **完整性密钥分离**：新增仓库 `tools/IntegrityKey/`（`integrity-pubkey.txt` 入库、`*.key` 私钥
+  `.gitignore` 排除），发布脚本默认取该私钥并在构建前断言公钥与库 `IntegrityGuard.PubKeyB64` 同值。
+  **验证**：Debug 构建 0 error；`run-all.ps1 -Only TestS7Relay` 306 条 0 失败；
+  `build-obfuscated.ps1 -VersionTag 3.0.21` 七步全 PASS（Obfuscar 5 模块 → ConfuserEx 5 模块，
+  exe 754,176 → 1,116,160 字节；native sha256 `55E9809E…`、`integrity.dat` sha256 `E8A7F614…` 13 文件）；
+  IL 探针 `BAD_METHODS=0 TOTAL_METHODS=5308`；zip `IrisVision_3.0.21_release.zip` 16 条目；
+  `run-e2e-obf.ps1 -S7` **46/46 PASS**（两层混淆后通讯链路、报表、归档、S7 故障退避全通）。
 
 - V3.0.20（2026-12-25，接入库 Release 加固链：guard native + 反调试 + 签名 `integrity.dat`）：
   **来源**：用户要求把库内 `ThirdParty/kaleidoscope/Tools/harden-release.ps1`（含 guard native、反调试和
@@ -3662,7 +3694,7 @@ SubDirs 为空时用模型默认含 `{相机}` 的四层 `{年月日}/{SN}/{相�
   同时撤掉还没被 MES 取走的同 SN 旧记录；扫码失败按"下一批（无 SN）"处理，绝不吞数据。
   ③ **失败点位按 NG 计入**：`DoCameraShot` 的 `finally` 在没写入判定时调 `SetStationFailed(相机ID, 点位号)`
   （仅 `!_disposed`，防旧协调器污染新件）——切程序/T2/取图失败的点位不再"藏掉"，汇总仍 NG 优先。
-  ④ **待发送队列**：结算结果进 `_pending` 队列逐件发送（等 MES 回 COMPLETE 或 15s 超时才发下一件），
+  ④ **待发送队列**：结算结果进 `_pending` 队列逐件发送（等 MES 回 COMPLETE 或 30s 超时才发下一件，V3.0.21 由 15s 放宽），
   新件 `BeginPiece` 清 `_result` 不再覆盖上一件还没发出去的数据（V2.18.4 及以前的隐性丢件点）；
   深度上限 4 件，溢出丢最旧并告警；`PerStation` 保持"后写覆盖前写"（入队前清旧）。
   ⑤ **`aggregateIdleMs` 语义变更**：默认 3000 → **300000（5 分钟）**，由"正常结算判据"降级为
@@ -3728,7 +3760,7 @@ SubDirs 为空时用模型默认含 `{相机}` 的四层 `{年月日}/{SN}/{相�
   `WriteBytesNoLock/ReadFirstByte` 统一把失败转异常，复用原"失败 → 断连标记 → 指数退避重连"链路；
   地址语法改 `DB{n}.DBB{offset}`；HSL 无 `IsConnected`，用 `_connected` 标志维护；
   `ClosePlcNoLock` 用 `ConnectClose()+Dispose()`。**业务红线一行未动**（Boolean 首字节 0x01、
-  Barcode 22 字节截断 18 位、Result 大端 Word、READY 三拍 15s 兜底、DB1 越界防御、Aggregate NG 优先、
+  Barcode 22 字节截断 18 位、Result 大端 Word、READY 三拍 30s 兜底（V3.0.21 由 15s 放宽）、DB1 越界防御、Aggregate NG 优先、
   BeginPiece 新件重置）〔V2.18.8 已按点表改为 BYTE[18] 纯 ASCII + REAL 4 字节，见该版本条目〕。授权文件 `Resources/hsl.dat` 随 exe 发布（`hsl.dat` 已 gitignore；
   建连前 `Kaleidoscope.Utils.HslAuthorization.EnsureRegistered()` 幂等注册）。
   ② **引入 `ThirdParty/kaleidoscope`（git submodule + ProjectReference）**：复用
@@ -3780,7 +3812,7 @@ SubDirs 为空时用模型默认含 `{相机}` 的四层 `{年月日}/{SN}/{相�
   **Boolean 统一写"首字节 0x01 + 次字节 0x00"**（写 Word=1 会让 MES 心跳永远 False，指南 4.2.2）；
   **Barcord 按 S7 String 写 22 字节并硬截断 18 位**（19 位起覆盖 Result，指南 4.4）
   〔V2.18.8 已按 MES 点表改为 `BYTE[18]` 纯 ASCII @4204，Result 同时后移到 REAL @4224，见该版本条目〕；
-  **Result 按大端 Word 写**（禁用 `BitConverter.GetBytes`）；**Read_ready 三拍握手 + 15s 超时兜底**；
+  **Result 按大端 Word 写**（禁用 `BitConverter.GetBytes`）；**Read_ready 三拍握手 + 30s 超时兜底**（V3.0.21 由 15s 放宽）；
   `MES_heartbeat`/`COMPLETE` 只读不写（MES 拥有）。新增配置段 `s7Relay`（IP/CPU/Rack/Slot/DB/
   超时/两周期/**6 个偏移全可配**——指南 8.2 明确地址语义待实测，改配置即可无需改代码）。
   **同时去掉向汇川 PLC 写 SN**：`SnRouteConfig.Target` 默认 `Plc`→**`Off`**，

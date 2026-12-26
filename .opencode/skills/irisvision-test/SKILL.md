@@ -126,12 +126,16 @@ V2.18.10 的事故（旧版 Obfuscar 2.2.010716 的 `HideStrings` 写坏 8 个�
 （库 V2.11.3：模板 `Tools/obfuscate-host.template.xml` + 可选 `-ProjectDir` 约定模式；
 Obfuscar 2.2.50，`HideStrings=true` 恢复，5 模块同批混淆：`IrisVision.exe` + Core/Stores/Hsl/Security，
 已实测 4997 方法全量 JIT `BAD_METHODS=0`），本层仍是最后一道功能防线。**V3.0.20 起**发布链在补依赖后
-多一步库 Release 加固（`[4/6]` `ThirdParty/kaleidoscope/Tools/harden-release.ps1`：把 `KxSecurityNative.dll`
-换成 `KX_RELEASE_GUARD` 版〔反调试 + 启动自校验〕并生成 ECDSA P-256/SHA256 签名 `integrity.dat`，
-受保护 13 个文件 = 5 个混淆模块 + 未混淆依赖/config + `hsl.dat` + 原生核；`[6/6]` 打包前再用
-`make-integrity.ps1 -Verify` 复核）；缺私钥时在 `[1/6]` 构建前就中止（私钥只在厂商电脑，
-可 `-KeyFile` 指定），发布 zip 为 15 项固定清单 + 可选 `hsl.dat` = 16 条目（含 `integrity.dat`，
-不含 `Mapping.log`/PDB/私钥）。**出包后仍须跑本层**（默认与 `-S7` 都要过）。本层用**真实协议**把上位机围成"现场"：
+多一步库 Release 加固；**V3.0.21 起**按库 V2.11.5 改为**七步**并加 ConfuserEx 第二层：
+`[2/7]` Obfuscar 2.2.50 改名 → `[3/7]` 未混淆依赖补进暂存目录 `bin\Obfuscated-obf`（ConfuserEx 从 InDir
+解析引用）→ `[4/7]` 库 `Tools/confuse-host.ps1`（ConfuserEx 1.6.0：anti tamper 方法体加密 + constants +
+ctrl flow，**不改名**）→ `[5/7]` `harden-release.ps1`（`KX_RELEASE_GUARD` 版 `KxSecurityNative.dll` 反调试 +
+启动自校验 + ECDSA P-256/SHA256 签名 `integrity.dat`，13 个受保护文件 + `VERSION` 行 = exe FileVersion
+主.次.构建）→ `[6/7]` IL 探针 + 冒烟 → `[7/7]` 打包前 `make-integrity.ps1 -Verify` 复核。缺私钥时在
+`[1/7]` 构建前就中止（**完整性私钥与激活码私钥分离**：`tools/IntegrityKey/*.key` 只在厂商电脑，
+公钥 `integrity-pubkey.txt` 入库且须与库 `IntegrityGuard.PubKeyB64` 同值；可 `-KeyFile` 指定），
+发布 zip 为 15 项固定清单 + 可选 `hsl.dat` = 16 条目（含 `integrity.dat`，
+不含 `Mapping.log`/`Confuser.log`/PDB/私钥）。**出包后仍须跑本层**（默认与 `-S7` 都要过）。本层用**真实协议**把上位机围成"现场"：
 
 **第 0 步：混淆产物反射探针（V2.18.71 新增，最快、最独立）**
 脚本先编译 `scripts/PointTableProbe.cs`，加载**被测目录真实的 IrisVision.exe**，按**构造签名**

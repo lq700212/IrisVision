@@ -203,6 +203,82 @@ namespace IrisVision.Utils
         }
 
         /// <summary>
+        /// 等待 MES COMPLETE 超时后的诊断纪要（V3.0.21，纯函数）：
+        /// 把等待期间每拍读到的 DBB4200 原始字节统计成一段短文——采样次数、字节值分布、
+        /// 以及 4 个配置位（PLC心跳 / MES心跳 / READY / COMPLETE）各自是恒 0、恒 1 还是变化。
+        ///
+        /// 【为什么需要】现场 2026-12-25 日志出现 22 次"未收到 MES 的 COMPLETE"超时，但日志里
+        /// 只有一句超时告警，无法区分：MES 没置位 / 置过又被清 / READY 没写成功 / 上位机压根没采样。
+        /// 纪要能直接给出方向：① MES心跳位在变化而 COMPLETE 恒 0 → MES 在线但没置 COMPLETE；
+        /// ② COMPLETE 位出现过 1 却仍超时 → 置位时序/位号需核对；③ READY 位恒 0 → 写 READY 没成功；
+        /// ④ 0 次采样 → 写线程没进等待分支（或每次读位即失败）。
+        /// 输出示例：`采样纪要：30s 内共采样 148 次；DBB4200 分布 04×74、05×74；位状态
+        /// PLC心跳(位0)=变化(74/148 次为1)、MES心跳(位1)=恒0、READY(位2)=恒1、COMPLETE(位3)=恒0`。
+        /// </summary>
+        /// <param name="histogram">256 项字节值直方图（下标=原始字节，值=出现次数）；null/空=无采样</param>
+        /// <param name="timeoutMs">超时阈值毫秒（写进纪要，便于现场算实际平均采样周期）</param>
+        /// <param name="plcHeartbeatBit">PLC_heartbeat 位号（配置值，用于标出对应位状态）</param>
+        /// <param name="mesHeartbeatBit">MES_heartbeat 位号</param>
+        /// <param name="readyBit">Read_ready 位号</param>
+        /// <param name="completeBit">COMPLETE 位号</param>
+        public static string BuildByteSampleSummary(
+            int[] histogram, int timeoutMs,
+            int plcHeartbeatBit, int mesHeartbeatBit, int readyBit, int completeBit)
+        {
+            int len = histogram == null ? 0 : Math.Min(256, histogram.Length);
+            int total = 0;
+            if (histogram != null)
+            {
+                for (int i = 0; i < len; i++)
+                {
+                    if (histogram[i] > 0) total += histogram[i];
+                }
+            }
+            string secs = (Math.Max(0, timeoutMs) / 1000.0).ToString("0.#", CultureInfo.InvariantCulture);
+            if (total <= 0)
+                return "采样纪要：" + secs + "s 内无有效采样（0 次，写线程可能未进入等待分支或每次读位即失败）";
+
+            // 字节值分布：最多列 8 种（现场正常只有 0x00/0x01/0x04/0x05 四种：心跳翻转 × READY）
+            var dist = new StringBuilder();
+            int kinds = 0;
+            int shown = 0;
+            for (int v = 0; v < len; v++)
+            {
+                if (histogram[v] <= 0) continue;
+                kinds++;
+                if (shown >= 8) continue;
+                if (shown > 0) dist.Append('、');
+                dist.Append(v.ToString("X2", CultureInfo.InvariantCulture)).Append('×').Append(histogram[v]);
+                shown++;
+            }
+            if (kinds > shown) dist.Append("…共").Append(kinds).Append("种");
+
+            var sb = new StringBuilder();
+            sb.Append("采样纪要：").Append(secs).Append("s 内共采样 ").Append(total)
+              .Append(" 次；DBB4200 分布 ").Append(dist)
+              .Append("；位状态 ");
+            sb.Append(DescribeSampleBit(histogram, len, total, plcHeartbeatBit, "PLC心跳")).Append('、');
+            sb.Append(DescribeSampleBit(histogram, len, total, mesHeartbeatBit, "MES心跳")).Append('、');
+            sb.Append(DescribeSampleBit(histogram, len, total, readyBit, "READY")).Append('、');
+            sb.Append(DescribeSampleBit(histogram, len, total, completeBit, "COMPLETE"));
+            return sb.ToString();
+        }
+
+        /// <summary>某配置位在采样直方图中的状态文本（V3.0.21，供 BuildByteSampleSummary 用）。</summary>
+        private static string DescribeSampleBit(int[] histogram, int len, int total, int bit, string label)
+        {
+            if (bit < 0 || bit > 7) return label + "=位号非法(" + bit + ")";
+            int ones = 0;
+            for (int v = 0; v < len; v++)
+            {
+                if (histogram[v] > 0 && (v & (1 << bit)) != 0) ones += histogram[v];
+            }
+            if (ones == 0) return label + "(位" + bit + ")=恒0";
+            if (ones >= total) return label + "(位" + bit + ")=恒1";
+            return label + "(位" + bit + ")=变化(" + ones + "/" + total + " 次为1)";
+        }
+
+        /// <summary>
         /// 【历史整字节写法，V2.18.7 起正式链路已弃用】True → {0x01,0x00}、False → {0x00,0x00}。
         /// 旧假设是"每个布尔各占一个 Word"，故按首字节 0x01 写；**现场实测已推翻**（4 个布尔共享
         /// DBB4200 的 bit0~bit3），整字节写会覆盖同字节里 MES 的位，正式链路与测试页统一走

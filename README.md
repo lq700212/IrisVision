@@ -6,7 +6,7 @@
 它派两台基恩士相机切程序开拍，每张图一个 OK/NG 徽标落进大屏窗口矩阵，
 判定立刻写回 PLC 放行，图片按 SN 全量归档。**
 
-![version](https://img.shields.io/badge/version-V3.0.20-blue)
+![version](https://img.shields.io/badge/version-V3.0.21-blue)
 ![framework](https://img.shields.io/badge/-.NET%20Framework%204.7.2%20WinForms-5C2D91?logo=dotnet)
 ![language](https://img.shields.io/badge/language-C%23%207.3-239120?logo=csharp)
 ![platform](https://img.shields.io/badge/platform-Windows-0078D6?logo=windows)
@@ -266,6 +266,14 @@ PLC 写 40001=1（扫码请求）
 > 可选 `hsl.dat`，zip 实际 16 条目）。签发私钥 `LicenseSignKey.dat` 只在厂商电脑（默认探测
 > `Tools/LicenseIssuer/bin/Debug`、其次 `bin/Release`，也可用 `-KeyFile` 显式指定；缺失在构建前就中止），
 > 绝不进 `bin/Obfuscated` 或发布包。详见 `CHANGELOG.md` V3.0.20。
+>
+> **V3.0.21 现场日志驱动加固 + 库升级 V2.11.5（两层混淆）**：S7 握手超时 15s → 30s（现场 135 次正常回执
+> 最长 12.04s），超时告警带等待期 DBB4200 采样纪要（可区分 MES 没置位 / 置过又被清 / READY 没写成功 / 没采样）；
+> 位写降级只认"位地址语法不支持"，网络超时一律走断线重连且重连后复位降级标志；新件开始打醒目横幅
+> `**********************************（SN）**************************************`。库子模块升级到 **V2.11.5**
+> （托管侧 `IntegrityGuard` 独立验签 + `.text` 全段比对），发布链改**七步**并加 ConfuserEx 1.6.0 第二层
+> （anti tamper + constants + ctrl flow，不改名）；`integrity.dat` 改用**独立完整性密钥**（`tools/IntegrityKey/`，
+> 与激活码私钥分离）并带 `VERSION` 行。详见 `CHANGELOG.md` V3.0.21。
 
 ## 现场设备对表
 
@@ -338,7 +346,8 @@ IP / 编号 / 目录只在 `CameraConfig.DefaultCameras()` 与 `appconfig.json` 
 - **结果粒度** `resultMode`：`Aggregate`（默认，整件一条、任一点位 NG 则整件 NG）或
   `PerStation`（逐点位立即发，后写覆盖前写）。
 - **整件结算** = 应检点位集合全部到齐；重复点位去重、失败点位按 NG 计入；
-  【结算本件】按钮可手动兜底，待发送队列等 MES 回 `COMPLETE` 或 15 秒超时才发下一件。
+  【结算本件】按钮可手动兜底，待发送队列等 MES 回 `COMPLETE` 或 30 秒超时才发下一件
+  （V3.0.21 由 15s 放宽：现场正常回执最长 12.04s；超时告警带等待期 DBB4200 采样纪要）。
 - **新件清零** `clearOnNewPiece`（默认开）：新件扫码后在安全窗口把 DB1 写成"本件 SN + Result=0"，
   不置 READY，避免检测期间现场看到上一件旧结论。
 - 配置入口：【设置】→【系统配置】→【S7 中转配置…】；地址全部可配，现场改点表不用改代码。
@@ -398,38 +407,49 @@ IP / 编号 / 目录只在 `CameraConfig.DefaultCameras()` 与 `appconfig.json` 
 & ".\IrisVision\build-obfuscated.ps1"
 ```
 
-- 流程（六步）：Release 构建 → 库统一入口 `ThirdParty/kaleidoscope/Tools/obfuscate-host.ps1`（Obfuscar 2.2.50）
-  同批混淆 5 个模块（`IrisVision.exe` + `Kaleidoscope.Core/Stores/Security/Hsl.dll`）并断言敏感明文消失
-  → 补未混淆的 UI 控件库 + 第三方 dll + config + `KxSecurityNative.dll` → **库 Release 加固**
-  （`ThirdParty/kaleidoscope/Tools/harden-release.ps1`：guard 版原生核 + 签名 `integrity.dat`）→
-  **IL 健康探针** → 启动保活冒烟 → 打包前 `make-integrity.ps1 -Verify` 复核 → 自动打包
-  `IrisVision\bin\IrisVision_{版本号}_release.zip`（版本号取最近 git tag；重命名对照日志 `Mapping.log`
+- 流程（V3.0.21 起**七步**）：Release 构建 → 第一层 `ThirdParty/kaleidoscope/Tools/obfuscate-host.ps1`
+  （Obfuscar 2.2.50）同批改名 5 个模块（`IrisVision.exe` + `Kaleidoscope.Core/Stores/Security/Hsl.dll`）
+  并断言敏感明文消失 → 未混淆依赖（UI 控件库 / 第三方 dll / config / `KxSecurityNative.dll`）
+  补进暂存目录 `bin\Obfuscated-obf` → **第二层 ConfuserEx**
+  （`ThirdParty/kaleidoscope/Tools/confuse-host.ps1`：anti tamper 方法体加密 + constants + ctrl flow +
+  anti ildasm，**不改名**）→ **库 Release 加固**
+  （`harden-release.ps1`：guard 版原生核 + 签名 `integrity.dat`，带 `VERSION` 行）→
+  **IL 健康探针**（5 模块全量 JIT）+ 启动保活冒烟 → 打包前 `make-integrity.ps1 -Verify` 复核 → 自动打包
+  `IrisVision\bin\IrisVision_{版本号}_release.zip`（版本号取最近 git tag；`Mapping.log` / `Confuser.log`
   只留在 `bin\Obfuscated\` 内部排查用，不进发布包）。
-- **Release 加固链（V3.0.20 接入，库 V2.11.3 工具链）**：
-  - `harden-release.ps1` 编译 `KX_RELEASE_GUARD` 版 `KxSecurityNative.dll`（反调试 + 启动自校验，
-    篡改 `integrity.dat` 或任一受保护文件时启动自校验失败：`[integrity][FAIL]`），并用厂商私钥对
+- **两层混淆（V3.0.21 起，库 V2.11.5 工具链）**：Obfuscar 只改名 + 字符串 XOR，方法体 IL 仍可反编译；
+  ConfuserEx 1.6.0 补上方法体加密（anti tamper）与常量/控制流混淆，且**不启用 rename**
+  （改名已做过；反射/BAML/按类型名判断的契约不允许二次改名）。顺序红线：Obfuscar → 补依赖 →
+  ConfuserEx → guard native → 清单签名。工具放 `ThirdParty/kaleidoscope/Tools/ConfuserEx/`
+  （库 gitignore 排除、不入库；缺失时发布脚本在构建前中止并提示下载）。
+- **Release 加固链（V3.0.20 接入，V3.0.21 升级到库 V2.11.5）**：
+  - `harden-release.ps1` 编译 `KX_RELEASE_GUARD` 版 `KxSecurityNative.dll`（反调试 + 启动自校验 +
+    内嵌独立完整性公钥，篡改任意受保护文件时启动自校验失败：`[integrity][FAIL]`），并签名
     **13 个受保护文件**（5 个混淆模块 + `Newtonsoft.Json.dll` / `NModbus.dll` / `HslCommunication.dll` /
     `Kaleidoscope.UI.WinForms.dll` / `System.Data.SQLite.dll` / `IrisVision.exe.config` / `hsl.dat` +
-    `KxSecurityNative.dll`）生成 ECDSA P-256/SHA256 签名清单 `integrity.dat`；native 敏感明文扫描 16 项
-    在编译期全部去明文。
-  - **私钥边界**：签发私钥 `LicenseSignKey.dat`（DPAPI 保护、`KXLSK2:` 前缀）只在厂商电脑；
-    脚本默认探测 `ThirdParty/kaleidoscope/Tools/LicenseIssuer/bin/Debug`（其次 `bin/Release`），
-    也支持 `-KeyFile <路径>` 显式指定；找不到时在 `[1/6]` 构建前就中止，旧包不受影响。私钥只传路径给库脚本，
-    绝不复制进 `bin\Obfuscated\` 或发布 zip。
-  - **打包前复核**：`[6/6]` 调 `make-integrity.ps1 -Verify -TargetDir <OutDir> -Header "RFIDPOSTPRO-INTEGRITY-V1"`
-    确认签名有效且 13 个文件哈希一致，任一项不一致直接中止打包。发布包固定清单新增 `integrity.dat`
-    （不含 `Mapping.log`/PDB/私钥/运行时配置）。
+    `KxSecurityNative.dll`）生成 ECDSA P-256/SHA256 清单 `integrity.dat`（含 `VERSION` 行 =
+    exe FileVersion 主.次.构建，托管/native 双侧比对防旧清单配新文件）；native 敏感明文扫描在编译期
+    全部去明文。
+  - **密钥分离与边界**：完整性签发私钥与激活码签发私钥**分离**——私钥放仓库
+    `tools/IntegrityKey/*.key`（DPAPI 保护、`KXLSK2:` 前缀；`.gitignore` 排除，只在厂商电脑），
+    对应公钥 `integrity-pubkey.txt` 入库且必须与库 `IntegrityGuard.PubKeyB64` 同值（发布脚本构建前就断言，
+    不同值直接中止）；也可用 `-KeyFile <路径>` 显式指定。私钥只传路径给库脚本，绝不复制进
+    `bin\Obfuscated\` 或发布 zip。
+  - **打包前复核**：`[7/7]` 调 `make-integrity.ps1 -Verify -TargetDir <OutDir> -Header "RFIDPOSTPRO-INTEGRITY-V1"
+    -PubKeyB64 <公钥> -Version <版本>` 确认签名有效、13 个文件哈希一致且 VERSION 匹配，任一项不一致直接
+    中止打包。发布包固定清单含 `integrity.dat`（不含 `Mapping.log`/`Confuser.log`/PDB/私钥/运行时配置）。
 - **配置照库模板改写（库 V2.11.3）**：`IrisVision/obfuscar.xml` 的 4 占位符与模块清单来自库
   `ThirdParty/kaleidoscope/Tools/obfuscate-host.template.xml`（新增宿主模板）；库脚本同时提供
   `-ProjectDir <宿主工程目录>` 约定模式（自动取 `<目录>\obfuscar.xml` / `bin\Release` / `bin\Obfuscated`），
   本工程发布链仍显式传 `-Config`/`-InPath`/`-OutPath` + `-LogFile` 以固定对照表输出位置。
 - **保护范围**：主 exe 与 4 个库分层 dll 同批混淆；`Kaleidoscope.UI.WinForms.dll`（宿主按类型名/命名空间过滤）、
   第三方 dll（Newtonsoft.Json / NModbus / HslCommunication / System.Data.SQLite）与原生核
-  `KxSecurityNative.dll` 原样保留。库版 Obfuscar 2.2.50 缓存于
+  `KxSecurityNative.dll` 原样保留（但参与 `integrity.dat` 签名）。库版 Obfuscar 2.2.50 缓存于
   `ThirdParty/kaleidoscope/Tools/obfuscar/2.2.50`（库 gitignore 排除、不入库，离线机器需预置）。
 - **IL 探针不可跳过**：`tools/Check-ObfuscatedIl.ps1` 对 5 个混淆目标全部方法强制 JIT，任何坏方法
-  立即中止发布。`obfuscar.xml` 的 `HideStrings` 在 2.2.50 下已恢复 `true`（实测 4997 方法
-  `BAD_METHODS=0`；旧版 2.2.010716 曾写坏 IL 导致 V2.18.10 现场事故），升级混淆器或改配置后仍必须过探针。
+  立即中止发布。`obfuscar.xml` 的 `HideStrings` 在 2.2.50 下已恢复 `true`（V3.0.21 实测两层处理后
+  `TOTAL_METHODS=5308`、`BAD_METHODS=0`；旧版 2.2.010716 曾写坏 IL 导致 V2.18.10 现场事故），
+  升级混淆器/ConfuserEx 或改配置后仍必须过探针。
 - 混淆只改名/加密字符串、不改功能；`IrisVision.Models*` 与 `Kaleidoscope.Models*` 命名空间豁免
   （字段名 = appconfig.json 键名），保证旧配置可升级。
 - 混淆版 PDB 失配无法断点，排查用 Debug 版 + `Logs\` 按天日志（V3.0.5 起为 **UTF-8 带 BOM**，
