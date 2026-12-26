@@ -453,10 +453,14 @@ namespace IrisVision.Services
                 ScheduleScanAuditLocked((ushort)code);
             }
             string why = string.IsNullOrEmpty(reason) ? "未指定" : reason;
-            string audit = $"扫码结果写入审计：D{addr}（协议 {40000 + addr}）写前={prev} → 写入={code} → 立即回读={actual}（原因={why}）";
+            // V3.0.22：协议号换算下沉 native（基准常量不在托管程序集里）；native 不可用时显示"—"。
+            int protoNo = ProtocolAudit.ProtocolNo(addr);
+            string audit = $"扫码结果写入审计：D{addr}（协议 {(protoNo > 0 ? protoNo.ToString() : "—")}）写前={prev} → 写入={code} → 立即回读={actual}（原因={why}）";
             LogHelper.Info(audit);
             if (actual != (ushort)code)
                 LogHelper.Warn(audit + "；立即回读与写入不一致（从站未就绪/越界/未建站）");
+            // V3.0.22：协议审计（结果码语义校验 + native 审计封印）。旁路，不影响写入与节拍。
+            ProtocolAudit.AuditResult(ProtocolAudit.KindScanResult, code, "扫码结果");
         }
 
         /// <summary>
@@ -549,11 +553,13 @@ namespace IrisVision.Services
 
         /// <summary>写某台相机的拍照结果（V2.12.6 起每台相机一路通道）：0=默认/复位，1=OK，2=NG，
         /// 3=点位禁用跳过。结果地址 = 相机配置 PlcResultAddress（不再按列表序号自动推导）；
-        /// 0=未配置结果通道 → 跳过该台（不写、也不报错）。</summary>
+        /// 0=未配置结果通道 → 跳过该台（不写、也不报错）。
+        /// 【V3.0.22】写完顺手做一次协议审计（结果码语义校验 + native 审计封印），旁路不影响生产。</summary>
         public void WriteCameraResult(CameraConfig cam, int code)
         {
             ushort addr = (ushort)(cam?.PlcResultAddress > 0 ? cam.PlcResultAddress : 0);
             if (addr > 0) WriteLocalSafe(addr, (ushort)code);
+            ProtocolAudit.AuditResult(ProtocolAudit.KindCameraResult, code, "相机结果");
         }
 
         /// <summary>
@@ -592,6 +598,8 @@ namespace IrisVision.Services
                 // ② 型号 ASCII（协议 40008 起）：寄存器数钳位 1~20 防异常配置，打包走公共方法
                 int len = Math.Max(1, Math.Min(20, _cfg.ProductModelLen));
                 WriteLocalMulti(_cfg.ProductModelAddress, PackAsciiToRegisters(model, len));
+                // V3.0.22：型号下发留痕（native 审计封印；型号字符串本身不进日志）
+                ProtocolAudit.AuditModelWrite(len);
                 return true;
             }
         }
@@ -601,11 +609,22 @@ namespace IrisVision.Services
         /// 仅型号使用）：每寄存器存 2 个 ASCII 字符——高字节=前一字符、低字节=后一字符；
         /// 不足 regCount×2 个字符的尾部补 0x00（PLC 以 0x00 作字符串结束符）；超长的截断丢弃并返回。
         /// 非 ASCII 字符会被 Encoding.ASCII 替成 '?'（0x3F），条码/型号正常全为 ASCII 不受影响。
+        ///
+        /// 【V3.0.22 协议下沉】打包**规则**已下沉到 native（KxSecurityNative 序号 26
+        /// `KxLicPlcPackModel`）：协议细节不再留在托管程序集里，脱壳也读不到，
+        /// 改托管代码也改不动打包规则。native 不可用（未发布版/加载失败）时走下面的
+        /// 托管兜底并记一次 Warn——**兜底只为现场不停线**，正常发布版永远走 native。
         /// </summary>
         /// <param name="text">待写入的字符串（null 安全，按空串处理=全 0）</param>
         /// <param name="regCount">目标寄存器个数（调用方已钳位）</param>
         private static ushort[] PackAsciiToRegisters(string text, int regCount)
         {
+            ushort[] nativeRegs;
+            if (ProtocolAudit.TryPackModel(text, regCount, out nativeRegs))
+            {
+                return nativeRegs;
+            }
+            LogHelper.Warn("[协议] native 型号打包不可用，本次走托管兜底（发布版不应出现）");
             ushort[] regs = new ushort[regCount];
             byte[] bytes = Encoding.ASCII.GetBytes(text ?? "");
             int charCount = Math.Min(bytes.Length, regCount * 2);
@@ -758,7 +777,9 @@ namespace IrisVision.Services
                 string tag = string.IsNullOrEmpty(name) ? "未登记地址" : name;
                 try
                 {
-                    LogHelper.Info($"PLC 主站写入 D{addr}（协议 {40000 + addr}）: {oldVal} → {newVal}（{tag}）");
+                    // V3.0.22：协议号换算下沉 native（基准常量不在托管程序集里）
+                    int protoNo = ProtocolAudit.ProtocolNo(addr);
+                    LogHelper.Info($"PLC 主站写入 D{addr}（协议 {(protoNo > 0 ? protoNo.ToString() : "—")}）: {oldVal} → {newVal}（{tag}）");
                 }
                 catch { /* 日志异常不影响从站应答 */ }
             }

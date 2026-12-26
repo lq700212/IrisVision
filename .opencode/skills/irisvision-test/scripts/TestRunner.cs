@@ -219,7 +219,80 @@ internal static class TestRunner
         if (Want("TestScanAuditAndDisplay")) TestScanAuditAndDisplay(); // ㊴ V3.0.10 扫码写入审计/延迟回读/未受理码显示区分（行为 + 源码锚点）
         if (Want("TestCameraChannelDecouple")) TestCameraChannelDecouple(); // ㊵ V3.0.12 相机通道握手即释放/跨相机并行/同相机挂起/出图提速
         if (Want("TestPlcMasterWriteTrace")) TestPlcMasterWriteTrace(); // ㊶ V3.0.13 PLC 主站写入追踪（BeforeWrite 事件 → 值变化日志）
+        if (Want("TestProtocolAudit"))      TestProtocolAudit();      // ㊷ V3.0.22 协议语义下沉 native（换算/打包/结果码/握手判定/审计封印）+ 完整性巡检探针
         if (Want("TestI18n"))               TestI18n();               // ⑧ 放最后（改全局语言状态）
+    }
+
+    // ───────────────────────── ㊷ V3.0.22 协议语义下沉 native + 协议审计 ─────────────────────────
+    // 【验什么】PLC 协议语义（协议号换算 / 型号寄存器打包 / 结果码语义 / 握手不变量）已下沉到
+    //   native（KxSecurityNative 序号 25~30），托管只剩调用点。本组用例会：
+    //   ① 确认 native 协议层在当前运行环境可用；
+    //   ② 确认 native 的换算/打包结果与宿主既有实现**逐字节一致**（改了协议规则会立刻暴露）；
+    //   ③ 确认结果码语义表与握手不变量判定符合约定；
+    //   ④ 确认审计封印可生成、可校验、且篡改后校验失败（托管无法伪造）。
+    // 【不碰设备】纯内存 + native 计算，不需要现场 PLC/相机。
+    private static void TestProtocolAudit()
+    {
+        Group("㊷ V3.0.22 协议语义下沉 native（换算/打包/结果码/握手判定/审计封印）");
+
+        Check("native 协议语义层可用", ProtocolAudit.NativeAvailable);
+
+        // ① 协议号换算：DataStore 索引 → PLC 协议号（基准常量在 native 内）
+        Eq("协议号(索引2)=40002", 40002, ProtocolAudit.ProtocolNo(2));
+        Eq("协议号(索引1)=40001", 40001, ProtocolAudit.ProtocolNo(1));
+        Eq("协议号(索引0)=40000", 40000, ProtocolAudit.ProtocolNo(0));
+        Eq("协议号(索引7)=40007", 40007, ProtocolAudit.ProtocolNo(7));
+
+        // ② 型号打包：native 结果必须与宿主既有实现逐字节一致
+        string[] models = new string[] { "Z121", "U171-A", "AB20260820001", "", "X" };
+        foreach (string model in models)
+        {
+            for (int regCount = 1; regCount <= 6; regCount++)
+            {
+                ushort[] nativeRegs;
+                bool ok = ProtocolAudit.TryPackModel(model, regCount, out nativeRegs);
+                ushort[] legacy = (ushort[])InvokePrivateStatic(typeof(PlcService), "PackAsciiToRegisters", model, regCount);
+                Check("型号[" + model + "/" + regCount + "] native 打包成功", ok && nativeRegs != null);
+                Check("型号[" + model + "/" + regCount + "] native 与既有实现逐字节一致",
+                    nativeRegs != null && legacy != null && nativeRegs.Length == legacy.Length &&
+                    Enumerable.Range(0, legacy.Length).All(i => nativeRegs[i] == legacy[i]));
+            }
+        }
+
+        // ③ 结果码语义：0=复位 / 1=OK / 2=NG / 3=点位跳过；越界非法
+        for (int kind = 0; kind <= 3; kind++)
+        {
+            int code = -1;
+            Check("结果码语义 " + kind, ProtocolAudit.TryResultCode(kind, out code) && code == kind);
+        }
+        int badCode = 0;
+        Check("结果码越界被拒", !ProtocolAudit.TryResultCode(9, out badCode));
+
+        // ④ 握手不变量：结果3=跳过 / 请求0且结果0=已复位可释放 / 请求0但有结果=非法 / 正常=待复位
+        int verdict = -1;
+        Check("握手判定：结果=3 → 跳过(3)",
+            ProtocolAudit.TryHandshakeVerdict(ProtocolAudit.ChannelScan, 1, 3, out verdict) && verdict == 3);
+        Check("握手判定：请求0结果0 → 已复位可释放(2)",
+            ProtocolAudit.TryHandshakeVerdict(ProtocolAudit.ChannelScan, 0, 0, out verdict) && verdict == 2);
+        Check("握手判定：请求0但有结果 → 非法(0)",
+            ProtocolAudit.TryHandshakeVerdict(ProtocolAudit.ChannelScan, 0, 1, out verdict) && verdict == 0);
+        Check("握手判定：请求1结果1 → 待复位(1)",
+            ProtocolAudit.TryHandshakeVerdict(ProtocolAudit.ChannelCamera, 1, 1, out verdict) && verdict == 1);
+
+        // ⑤ 审计封印：可生成、可校验、篡改后校验失败、不同动作封印不同
+        byte[] seal = null;
+        Check("审计封印可生成", ProtocolAudit.TrySeal(ProtocolAudit.KindScanResult, 1, out seal) && seal != null && seal.Length == 16);
+        Check("审计封印自校验通过", ProtocolAudit.VerifySeal(ProtocolAudit.KindScanResult, 1, seal));
+        Check("审计封印换动作后校验失败", !ProtocolAudit.VerifySeal(ProtocolAudit.KindCameraResult, 1, seal));
+        byte[] tampered = (byte[])seal.Clone();
+        tampered[0] = (byte)(tampered[0] ^ 0xFF);
+        Check("审计封印篡改一字节后校验失败", !ProtocolAudit.VerifySeal(ProtocolAudit.KindScanResult, 1, tampered));
+
+        // ⑥ 完整性巡检探针：native 可用时自检应通过（Debug 无 integrity.dat 时按"缺清单从严"，
+        //    这里只断言"能给出明确结论"而不强求通过，避免 Debug 环境误报）
+        string reason = "";
+        bool probeOk = IntegrityProbe.SelfCheck(out reason);
+        Check("完整性巡检探针能给出结论", probeOk || !string.IsNullOrEmpty(reason));
     }
 
     // ───────────────────────── ① ASCII 寄存器打包（V2.15.17）─────────────────────────

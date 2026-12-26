@@ -849,6 +849,11 @@ namespace IrisVision.Services
             // 之前执行（与 40004 的其它写入同线程，且先清掉上一轮残留再让 PLC 的下一轮请求进来）。
             FlushScanResultClearAfterPiece();
 
+            // 【V3.0.22 / P2-7】关键路径采样式完整性巡检：5 分钟节流一次，失败只记日志、
+            // 不改任何受理条件、不阻断生产（门禁红线）。放在这里是因为轮询线程是"一直在跑"的
+            // 后台线程，巡检不影响 UI 线程与相机节拍。
+            ProtocolAudit.TickIntegrityProbe();
+
             bool ok;
             // 【V3.0.8 盲区A】本拍 PLC 数据区读取失败详情（null=全部读成功）。只说"读不到"，
             // 不改任何受理条件——原来怎么判请求、怎么受理，下面一行都没动。
@@ -1318,6 +1323,8 @@ namespace IrisVision.Services
                     _plc.WriteScanResult(1, "扫码OK");   // 扫码 OK（V3.0.10 带原因进审计日志）
                     _scanResultWriteUtc = DateTime.UtcNow;   // V2.14.43：记扫码结果写时刻（排查日志）
                     _scanResultWritten = 1;       // V2.14.33：记录本轮已写入的结果值（供补录覆盖判断）
+                    // V3.0.22 协议审计：结果已写、PLC 仍持请求 → 判定"待复位"（旁路，不改节拍）
+                    ProtocolAudit.AuditHandshake(ProtocolAudit.ChannelScan, 1, 1, "扫码握手（结果已写）");
                     _chStep = 1;
                     SetState("扫码完成，等待 PLC 复位请求", "Scan complete, waiting for PLC reset");
                     LogHelper.Info($"扫码 OK：SN={sn}，已上报型号[{_productModel}]、SN 与结果(1)");
@@ -1706,6 +1713,8 @@ namespace IrisVision.Services
                     shot.ChanResult = -1;
                     _plc.WriteCameraResult(cfg, code);
                     Interlocked.Exchange(ref shot.ResultWriteTicks, DateTime.UtcNow.Ticks);   // V2.14.43：记写结果时刻（排查日志）
+                    // V3.0.22 协议审计：结果已写、PLC 仍持请求 → 判定"待复位"（旁路，不改节拍）
+                    ProtocolAudit.AuditHandshake(ProtocolAudit.ChannelCamera, 1, code, "相机握手（结果已写）");
                     _chStep = 2;
                     SetState($"点位{pendStation} 已上报结果({code})，等待 PLC 复位请求", $"Point {pendStation} result({code}) sent, waiting for PLC reset");
                     LogHelper.Info($"相机[{CameraLabel(camIdx)}] 点位{pendStation} step1 兜底补写结果({code})到 D{cfg.PlcResultAddress}");

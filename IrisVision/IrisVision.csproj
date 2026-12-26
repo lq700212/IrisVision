@@ -295,6 +295,8 @@
     <!-- 软件授权（V2.17.0 引入；V2.18.4 换 ECDsa 体系）：产品身份/指纹预热/状态刷新/双语文案
          统一封装，算法与状态机在 ThirdParty/kaleidoscope 的 Kaleidoscope.Security.LicenseGate -->
     <Compile Include="Utils\LicenseRuntime.cs" />
+    <!-- V3.0.22：PLC 协议审计层（协议语义下沉 native + 关键路径完整性巡检） -->
+    <Compile Include="Utils\ProtocolAudit.cs" />
     <!-- 软件授权窗（V2.17.0 引入；V2.18.4 接 ECDsa 体系，原生 WinForms，外观对齐 LoginForm） -->
     <Compile Include="Views\ActivationForm.cs">
       <SubType>Form</SubType>

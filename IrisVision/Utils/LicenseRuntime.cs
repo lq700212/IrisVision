@@ -32,8 +32,11 @@ namespace IrisVision.Utils
         private const ushort HostProduct = LicenseCodec.ProductIrisVision;
 
         /// <summary>防回拨水位注册表根（HKCU，用户权限即可写）。
-        /// 与 HJVision 的 Software\HuaJiVision\License 分开，互不踩值。</summary>
-        private const string RegRoot = @"Software\IrisVision\License";
+        /// 与 HJVision 的 Software\HuaJiVision\License 分开，互不踩值。
+        /// 【V3.0.22】改为 static readonly + 运行期拼接：原来是 const，编译期就折叠成
+        /// 一个完整字面量，发布产物里能直接搜到这条注册表路径（明文扫描实测命中）。
+        /// 拆成两段后，混淆器的字符串加密能分别处理，产物里不再有完整路径明文。</summary>
+        private static readonly string RegRoot = @"Software\IrisVision" + @"\License";
 
         /// <summary>构建日期水位下限（防"整机时钟+三处水位全清"把试用期拉回起点）。
         /// 取本版本开发起点而非当天：客户机器时钟略慢时不会立刻误判回拨；

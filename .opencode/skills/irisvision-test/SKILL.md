@@ -12,7 +12,9 @@ IrisVision（WinForms/.NET Framework 4.7.2）项目专属的**构建验证 + 回
 - **交付前 / 大改动 / 动了通讯协议、混淆相关代码**：必须全量 `run-all.ps1`；
 - 排查"这次改动是否引入回归"时；
 - **出混淆发布包时**：`build-obfuscated.ps1` 之后必须补跑 `run-e2e-obf.ps1`
-  （验证混淆与 Release 加固没有破坏 PLC/扫码枪/相机/S7 四条通讯链路，默认 43 条 + `-S7` 46 条）。
+  （验证混淆与 Release 加固没有破坏 PLC/扫码枪/相机/S7 四条通讯链路，默认 45 条；
+  `-S7Live` 60 条验 S7-300/MES 真实链路（需 `pip install python-snap7`）；
+  `-NG` 验 NG 判定路径；**`-Diff` 做混淆版 vs Debug 版差分比对——直接回答"混淆有没有混坏"**）。
 
 ## 使用方法
 
@@ -116,9 +118,69 @@ powershell -ExecutionPolicy Bypass -File ".opencode\skills\irisvision-test\scrip
 # S7 中转故障专项（指向不可达 IP，验指数退避重连不拖累生产）
 powershell -ExecutionPolicy Bypass -File ".opencode\skills\irisvision-test\scripts\run-e2e-obf.ps1" -S7
 
+# S7-300 / MES 真实链路专项（V3.0.22 新增：mock S7-300 + mock MES，验 DB1 写入与三拍握手）
+powershell -ExecutionPolicy Bypass -File ".opencode\skills\irisvision-test\scripts\run-e2e-obf.ps1" -S7Live
+
+# NG 判定路径（下相机返 NG，验结果码 2 / 归档落 NG 目录 / S7 Result=2.0）
+powershell -ExecutionPolicy Bypass -File ".opencode\skills\irisvision-test\scripts\run-e2e-obf.ps1" -NG
+
+# 差分比对：混淆版 vs Debug 版逐项对照（发布前最硬的一道，见下）
+powershell -ExecutionPolicy Bypass -File ".opencode\skills\irisvision-test\scripts\run-e2e-obf.ps1" -Diff -S7Live
+
 # 对照验证 Debug 版 / 保留测试目录排查
 powershell -ExecutionPolicy Bypass -File ".opencode\skills\irisvision-test\scripts\run-e2e-obf.ps1" -Debug -Keep
 ```
+
+**V3.0.22 新增：S7-300 / MES 真实链路专项（`-S7Live`）——补上最大的测试盲区**
+
+改这一段之前，e2e 对 S7-300 中转**只测了故障路径**（指向不可达 IP → 验退避重连不拖累生产），
+也就是说"上位机真连上 S7-300 之后，DB1 里到底写了什么"**从来没有被端到端验证过**。
+而这正是现场最关键的一段——MES 只读 DB1，写错一个字节 = 现场永远收不到/收错数据。
+V2.18.7（4 个布尔按位写）/ V2.18.8（Result 大端 REAL）/ V2.18.9（条码 S7 String[18] 带 2 字节头）/
+V2.18.11（新件清零）连续四个版本都在修这一段，每一条都是**现场事故**，却没有一条有自动化回归。
+
+`-S7Live` 用 **python-snap7**（真实 S7 协议栈）起一台 mock S7-300 + 一台站在 MES 视角的取数器，
+与生产流程**同时跑**（有相机/扫码枪才会有件结算，单独起 S7 mock 是空转——首版就踩了这个坑）：
+
+| 断言 | 对应的现场事故 |
+| --- | --- |
+| 上位机用 HSL 连上 mock S7-300（ISO-TCP 102） | S7 链路整体不可用（V2.18.10 混淆事故的形态） |
+| MES 通过 S7 协议真的读到一件（SN + 判定） | MES 收不到数据 |
+| 条码区 = S7 String[18]（`[0]`=maxLen=18 / `[1]`=actLen / `[2..]`=ASCII） | V2.18.8 现场截图坐实：裸 ASCII 无头 → MES 读成 `00789A25` 丢前 2 位 |
+| 判定区 = 大端 REAL（OK=1.0 → `3F 80 00 00`；NG=2.0 → `40 00 00 00`） | V2.18.8：写反被 MES 读成 0 或超大数 |
+| 三拍握手：MES 置 COMPLETE → 上位机清 Read_ready | V2.18.0 设计的握手被破坏 → MES 反复取同一件 / 永远取不到 |
+| MES_heartbeat(D4200.1) **没被**上位机抹掉 | V2.18.7 现场事故：整字节覆盖把 MES 写的位一起清 0 |
+| 新件清零：DB1 上是"本件 SN + Result=0.0" | V2.18.11：DB1 挂着上一件结论，现场误判"新件已有结果" |
+| PLC_heartbeat(D4200.0) 按期翻转 | 心跳停 = 现场判上位机离线 |
+| DB1 无越界告警 + 日志无未处理异常 | 地址写错 / 协议异常 |
+
+**依赖**：`pip install python-snap7`（纯 wheel，无需编译；协议栈自带）。
+缺库时脚本给明确提示并以退出码 2 结束，不会跑到一半崩。
+
+**V3.0.22 新增：差分比对（`-Diff`）——直接回答"混淆有没有把功能混坏"**
+
+单跑混淆产物全绿，只能证明"能通过既定断言"；若混淆把某个行为改成了
+**另一个同样能通过断言的值**，单跑发现不了。`-Diff` 让 **Debug 版与混淆版在完全相同的
+mock 环境下跑同一流程**，然后逐项比对两边的**可观测行为**：
+
+- 相机指令序列与触发次数（PW/T2/OF/PR/T1）
+- MES 取到的件（SN + 判定值）
+- 归档文件路径与层级（日期/SN/相机/OKNG）
+- 报表内容（件级 + 点位级）
+- 关键日志行为锚点（18 条：连接/写入/握手/清零/整件完成）
+
+比对时**归一化随机量**（SN 里的秒级时间戳、归档文件名里的毫秒时间戳、日志里的耗时）——
+不归一化会把随机量差异误报成行为差异（首版就报了 4 处假差异）。
+
+任一项不一致 → 退出码 1 并打印差异明细 → **发布阻断**。
+实测混淆版与 Debug 版在 8 个维度逐项一致。
+
+**`-NG` 路径**：默认只测 OK 判定。`-NG` 让下相机返 NG（`RT,00001,NG,01,NG`），
+验证结果寄存器写 2、整件汇总 NG 优先不可回退、归档落 NG 目录、S7 Result=2.0。
+
+**断言条数**：默认 45 条 / `-S7` 50 条 / `-S7Live` 60 条 / `-S7Live -NG` 61 条；
+`-Diff` 额外 8 项差分判定。整轮约 25 秒（前面另有约 0.5 秒的探针）。
+
 
 **为什么必须单列这一层**：前三层验的是 Debug 源码构建，证明不了"混淆后二进制还能说协议"。
 V2.18.10 的事故（旧版 Obfuscar 2.2.010716 的 `HideStrings` 写坏 8 个方法 → S7 心跳全丢、现场"连上即崩"）
@@ -149,10 +211,12 @@ opens 都不 open 时 e2e 35 条全 PASS，现场一点按钮就崩——"协议
 | --- | --- | --- |
 | 手写 Modbus TCP 主站（MBAP + FC3/FC6） | 汇川 PLC 主站 | 40001→40004、40002→40005、40003→40006 三通道握手往返与复位（**扫码结果通道释放保留，V3.0.9；e2e 把应检缩成 2 点位，拍满 2 拍 = 整件检测完成 → 40004 清 0，V3.0.16**） |
 | Mock 扫码枪 TCP 服务端 | 基恩士 SR 无协议 | 连上收 LON、每次触发推码；第 2 次起的**每次** LON 都推（真实枪每次触发都重读） |
-| 两台 Mock 基恩士相机 | IV4 无协议 | `PW`/`T2`/`OF`/`PR`/`T1` 应答；T2 时把真实 JPEG + iv4p 落 FTP |
-| 真实 SQLite + 归档目录 | 本地报表 / 存图 | 件级 1 条（SN/型号/总结果/OK/NG/点位数）+ 点位明细 2 条（图片路径真实存在）+ FTP 源已删 |
+| 两台 Mock 基恩士相机 | IV4 无协议 | `PW`/`T2`/`OF`/`PR`/`T1` 应答；T2 时把真实 JPEG + iv4p 落 FTP；**`-NG` 时下相机返 NG** |
+| 真实 SQLite + 归档目录 | 本地报表 / 存图 | 件级 1 条（SN/型号/总结果/OK/NG/点位数）+ 点位明细 2 条（图片路径真实存在）+ FTP 源已删 + **OK/NG 分目录正确** |
+| **mock S7-300（python-snap7）+ mock MES**（`-S7Live`） | 西门子 S7-300 / MES | ISO-TCP 建连、条码 String[18]、判定大端 REAL、三拍握手、位隔离、心跳翻转、新件清零（详见上节断言表） |
 
-默认 43 条断言、`-S7` 46 条；任一条失败非零退出。整轮约 25 秒（前面另有约 0.5 秒的探针）。
+默认 45 条断言（`-S7` 50 条 / `-S7Live` 60 条 / `-S7Live -NG` 61 条）；
+任一条失败非零退出。整轮约 25 秒（前面另有约 0.5 秒的探针）。
 
 **V3.0.9 / V3.0.16 口径（改 e2e 扫码断言前必读）**：
 - V3.0.9：扫码结果 40004 **不在一复位请求就清 0**——第一件复位 `40001=0` 后要断言 **40004 仍为 1**

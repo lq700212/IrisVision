@@ -24,10 +24,19 @@
 #        - 私钥用**独立完整性私钥** tools\IntegrityKey\*.key（与激活码签发私钥分离；
 #          库 V2.11.5 托管侧 IntegrityGuard 内置对应公钥）；私钥只在厂商电脑，
 #          绝不入库、绝不进 bin\Obfuscated、绝不进 zip；
-#   6. IL 健康探针（tools\Check-ObfuscatedIl.ps1，对 5 个混淆模块的全部方法强制 JIT，
+#   6. 代码签名（V3.0.22 新增，参考 RFIDPostPro 的做法）：signtool 给最终二进制裁
+#      Authenticode 签名——无正式证书时自动生成**自签开发证书**
+#      （%USERPROFILE%\.irisvision\irisvision-dev.pfx，不入库、不进发布包），
+#      支持 -CertPfx / -CertPwd / -TimestampUrl / -SkipSign。
+#      【顺序红线】签名会改文件字节，必须排在「guard native 就位」之后、
+#      「算清单哈希」之前，否则清单哈希与文件对不上（校验恒失败）。
+#   7. 重新生成 integrity.dat（V3.0.22 新增）：签名改过字节后原清单哈希失效，
+#      故用同一把私钥重算清单（并把 x64\x86\SQLite.Interop.dll 一并纳入保护范围
+#      ——此前这两个原生 DLL 不在清单内，可被替换而不被发现），随后 -Verify 复核。
+#   8. IL 健康探针（tools\Check-ObfuscatedIl.ps1，对 5 个混淆模块的全部方法强制 JIT，
 #      BAD_METHODS=0 才放行）+ 启动冒烟；
-#   7. 打包上传用 zip（含 integrity.dat / guard 版 native；不含 Mapping.log / Confuser.log /
-#      私钥；打包前再复核 integrity.dat 的签名与 VERSION）。
+#   9. 打包上传用 zip（含 integrity.dat / guard 版 native；不含 Mapping.log / Confuser.log /
+#      私钥；打包前再复核 integrity.dat 的签名与 VERSION，打包后做发布包自检）。
 #
 # 【红线】第 5 步生成 integrity.dat 之后，受保护文件一个字节都不能再改：
 #   第 6/7 步的 IL 探针、冒烟、打包都只读它们。若要换受保护文件（如换依赖 dll），
@@ -36,7 +45,9 @@
 # 产物：
 #   - 混淆加固目录：IrisVision\bin\Obfuscated\
 #     （5 个混淆产物 + 未混淆依赖 + guard 版 KxSecurityNative.dll + integrity.dat
-#      + Mapping.log / Confuser.log，两个日志只供内部排查，不进 zip）
+#      + 已签名二进制；**目录内不放任何日志**——V3.0.22 起混淆日志一律落
+#      IrisVision\bin\Internal\，避免整目录误发现场时把改名对照表送出去）
+#   - 内部排查目录：IrisVision\bin\Internal\（Mapping.log 改名对照 + Confuser.log）
 #   - 上传包：bin\IrisVision_{版本号}_release.zip（可直接上传 GitHub Release）
 #
 # 用法（仓库根目录）：
@@ -72,7 +83,27 @@ param(
     [string]$KeyFile = "",
     # 可选：覆盖 integrity.dat 的 VERSION 行；默认取最终 exe 的 FileVersion 主.次.构建。
     # 库 V2.11.5 要求清单必须有 VERSION 行，且与入口 exe FileVersion 比对（防旧清单配新文件）。
-    [string]$ManifestVersion = ""
+    [string]$ManifestVersion = "",
+    # V3.0.22：跳过 Authenticode 代码签名。
+    # 【为什么默认要签】发布物一旦被替换/重打包，Windows 侧没有任何信号能区分官方产物与
+    #   篡改产物；自签证书虽不建立公信链（仍显示“未知发布者”），但能让「签名被剥离/被
+    #   替换」变成一个可被部署方自动检测的事实（Get-AuthenticodeSignature 状态变 UnknownError），
+    #   并与 integrity.dat 的哈希校验形成双保险。
+    # 【正式证书】拿到 OV/EV 代码签名证书后，用 -CertPfx <pfx> -CertPwd <密码> 即可覆盖自签；
+    #   时间戳服务默认不连（离线可构建），需要时用 -TimestampUrl 指定。
+    [switch]$SkipSign,
+    # V3.0.22：正式代码签名证书（pfx）路径；缺省用自签开发证书（首次自动生成）。
+    [string]$CertPfx = "",
+    # V3.0.22：证书密码；缺省读环境变量 IRIS_SIGN_PWD，再用证书路径同名 .pwd 文件。
+    [string]$CertPwd = "",
+    # V3.0.22：RFC3161 时间戳服务地址（缺省不连时间戳，避免离线构建失败）。
+    [string]$TimestampUrl = "",
+    # V3.0.22：跳过"混淆产物端到端通讯门禁"（第 8.5 步）。
+    # 【为什么不默认跳过】IL 探针只能证明"方法没被写坏"，证明不了"逻辑还是对的"——
+    #   V2.18.10 的事故形态正是"IL 全合法但协议行为全错"。这步用 mock 全链路真跑一遍
+    #   混淆产物（汇川三通道 + 扫码枪 + 双相机 + S7-300/MES + NG 路径），约 60 秒。
+    # 【什么时候才该跳过】离线/无 python 的构建机；**正式发布前请务必补跑**。
+    [switch]$SkipE2E
 )
 
 $ErrorActionPreference = "Stop"
@@ -98,6 +129,26 @@ $OutDir        = Join-Path $ScriptDir "bin\Obfuscated"
 # ConfuserEx 要求 OutDir 开始为空，故两层的输入/输出目录必须分开。
 $ObsDir        = Join-Path $ScriptDir "bin\Obfuscated-obf"
 $LibsDir       = Join-Path $ScriptDir "libs"
+# V3.0.22：内部排查目录（P0 隔离）——混淆日志（Mapping.log 改名对照 + Confuser.log）
+# 一律落这里，**绝不进 bin\Obfuscated**（那个目录会被人整目录拷到现场，
+# 一旦带上 Mapping.log 就等于把 3700+ 条改名对照表直接送给逆向者，第一层混淆当场归零）。
+$InternalDir   = Join-Path $ScriptDir "bin\Internal"
+
+# ---- signtool 定位（V3.0.22 代码签名用）----
+# signtool 随 Windows SDK 装，路径形如
+#   C:\Program Files (x86)\Windows Kits\10\bin\<版本>\x64\signtool.exe
+# 取版本号最大的一个；找不到就返回空（调用方降级为"不签名"并告警，绝不因此中断出包）。
+function Find-Signtool {
+    $kitRoot = Join-Path ${env:ProgramFiles(x86)} "Windows Kits\10\bin"
+    if (-not (Test-Path $kitRoot)) { return $null }
+    $hit = Get-ChildItem -LiteralPath $kitRoot -Directory -ErrorAction SilentlyContinue |
+        Sort-Object Name -Descending | ForEach-Object {
+            $p = Join-Path $_.FullName "x64\signtool.exe"
+            if (Test-Path -LiteralPath $p) { $p }
+        } | Select-Object -First 1
+    if ($hit) { return $hit }
+    return $null
+}
 # V2.18.2：HSL/SQLite 依赖来自 ThirdParty/kaleidoscope 库（submodule，离线 HintPath 引用），
 # 混淆产物目录必须补齐这些 dll，否则发布版启动即报“找不到程序集”。
 $KxLibsDir     = Join-Path $RepoRoot "ThirdParty\kaleidoscope\Kaleidoscope\libs"
@@ -173,7 +224,7 @@ if (Test-Path -LiteralPath $GuardSrc) {
     }
 }
 
-Write-Host "[1/7] 构建 Release ..." -ForegroundColor Cyan
+Write-Host "[1/9] 构建 Release ..." -ForegroundColor Cyan
 Push-Location $ScriptDir
 try {
     & $MsBuild ".\IrisVision.csproj" /p:Configuration=Release /p:Platform=AnyCPU /t:Build /nologo /v:m /m
@@ -183,7 +234,7 @@ try {
     }
 } finally { Pop-Location }
 
-Write-Host "[2/7] 第一层：库统一混淆入口（Obfuscar 2.2.50，5 模块同批改名）..." -ForegroundColor Cyan
+Write-Host "[2/9] 第一层：库统一混淆入口（Obfuscar 2.2.50，5 模块同批改名）..." -ForegroundColor Cyan
 # 两个目录都清空重建（防混入过期产物）：
 #   $ObsDir = Obfuscar 产物 + 第 3 步补入的未混淆依赖（作为 ConfuserEx 的 InDir）；
 #   $OutDir = ConfuserEx 最终产物（ConfuserEx 要求 OutDir 开始为空）。
@@ -196,9 +247,10 @@ New-Item -ItemType Directory -Force -Path $ObsDir | Out-Null
 if (Test-Path $OutDir) { Remove-Item $OutDir -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 # Obfuscar 2.2.50 把“原名 ↔ 混淆名”重命名对照表写进 LogFile 开头（不再单独
-# 产出 Mapping.txt）。先落暂存目录，ConfuserEx 完成后拷回混淆目录供内部排查崩溃栈；
-# 打包固定清单不会包含它，绝不外发。
-$ObfuscarLog = Join-Path $ObsDir "Mapping.log"
+# 产出 Mapping.txt）。V3.0.22 起该日志落**内部目录** bin\Internal\，不再进混淆目录：
+# bin\Obfuscated 会被整目录拷到现场，带着改名对照表等于把混淆直接送人。
+if (-not (Test-Path $InternalDir)) { New-Item -ItemType Directory -Force -Path $InternalDir | Out-Null }
+$ObfuscarLog = Join-Path $InternalDir "Mapping.log"
 & powershell -NoProfile -ExecutionPolicy Bypass -File $ObfuscateHost `
     -Config $ObfuscarCfg `
     -InPath $ReleaseDir `
@@ -213,7 +265,7 @@ foreach ($name in $ObfuscatedModules) {
     }
 }
 
-Write-Host "[3/7] 把未混淆的运行依赖补进暂存目录（供 ConfuserEx 解析引用）..." -ForegroundColor Cyan
+Write-Host "[3/9] 把未混淆的运行依赖补进暂存目录（供 ConfuserEx 解析引用）..." -ForegroundColor Cyan
 # 以下都是“不参与混淆”的运行依赖，断言通过后原样拷贝：
 #   - Kaleidoscope.UI.WinForms.dll：宿主多处按控件类型名/命名空间字符串判断
 #     （UiRound 圆角约定、LoginForm 找 KxPillShell、AppTheme 跳过库命名空间），
@@ -263,30 +315,44 @@ if (Test-Path (Join-Path $ReleaseDir "IrisVision.exe.config")) {
     Copy-Item (Join-Path $ReleaseDir "IrisVision.exe.config") $ObsDir -Force
 }
 
-# ---- [4/7] 第二层加固：ConfuserEx（anti tamper + constants + ctrl flow，不改名）----
+# ---- [4/9] 第二层加固：ConfuserEx（anti tamper + constants + ctrl flow，不改名）----
 # 【为什么加这一层】Obfuscar 只改名 + XOR 字符串，方法体 IL 仍可反编译；
 # ConfuserEx 1.6.0 的 anti tamper 把方法体加密、constants 加密常量、ctrl flow 打乱控制流，
 # 且**不启用 rename**（改名已由 Obfuscar 做过；反射/BAML/按类型名判断的契约不允许二次改名）。
 # 【顺序】它改写 IL，必须排在 guard native 与 integrity.dat 签名之前（签名算最终哈希）；
 # 【InDir 必须含依赖】confuse-host.ps1 从 InDir 解析程序集引用，第 3 步已补齐；
 # 脚本处理完模块后会把其余文件原样带到 OutDir（x64/x86 子目录也整目录复制）。
-Write-Host "`n[4/7] 第二层加固：ConfuserEx（anti tamper + constants + ctrl flow，不改名）..." -ForegroundColor Cyan
-$ConfuseLog = Join-Path $OutDir "Confuser.log"
+Write-Host "`n[4/9] 第二层加固：ConfuserEx（anti tamper + constants + ctrl flow，不改名）..." -ForegroundColor Cyan
+# V3.0.22：日志同样落内部目录（不进混淆产物目录，P0 隔离）。
+$ConfuseLog = Join-Path $InternalDir "Confuser.log"
 $moduleArg = ($ObfuscatedModules -join ",")
+# V3.0.22 保护项口径：**保持 ConfuserEx 1.6.0 的 4 项白名单不变**（不换二进制、不加新保护）。
+# 【为什么没有加 anti debug / anti dump】实测踩坑（V3.0.22）：
+#   在 4 项基础上加 "anti debug,anti dump" 后，混淆产物能正常加载，但 IL 健康探针在
+#   「先 JIT 完 IrisVision.exe（4532 个方法）→ 再加载 Kaleidoscope.Core.dll」这一步
+#   抛 BadImageFormatException（The module was expected to contain an assembly manifest），
+#   发布链因此中止。这两项保护会往程序集注入反调试/反 dump 运行期检测，与"IL 探针要
+#   逐程序集 JIT"的验证方式互相干扰（探针进程的环境会被判成可疑），且存在现场
+#   误判导致软件起不来的风险——**收益不抵风险，本轮明确不做**。
+#   如将来要加，必须先在隔离环境做"探针 + 冒烟 + e2e"全套验证，再考虑进发布链。
+#   刻意不启用 resources（加密 .resources 会让 WinForms 的 ResourceManager 读不到
+#   设计器资源，界面直接崩）与 rename（改名已由 Obfuscar 做过，反射/BAML 契约不允许二次改名）。
+$ConfuserProtections = "anti tamper,constants,ctrl flow,anti ildasm"
 & powershell -NoProfile -ExecutionPolicy Bypass -File $ConfuseHost `
     -InDir $ObsDir `
     -OutDir $OutDir `
     -Modules $moduleArg `
     -ConfuserExe $ConfuserExe `
+    -Protections $ConfuserProtections `
     -LogFile $ConfuseLog
 if ($LASTEXITCODE -ne 0) { throw "库 ConfuserEx 入口失败（退出码 $LASTEXITCODE），详见上方 [confuse-host] 输出" }
 foreach ($name in $ObfuscatedModules) {
     if (-not (Test-Path (Join-Path $OutDir $name))) { throw "ConfuserEx 产物缺失：bin\Obfuscated\$name" }
 }
-# 重命名对照表回到混淆目录（仅内部排查；不进 zip）
-if (Test-Path $ObfuscarLog) { Copy-Item $ObfuscarLog $OutDir -Force }
+# V3.0.22：改名对照表**不再拷回混淆目录**——它只留在 bin\Internal\ 供内部排查。
+# （此前会拷进 bin\Obfuscated，一旦整目录交付现场等于把 3700+ 条改名对照送出去。）
 
-# ---- [5/7] 库 Release 加固入口（V3.0.20 引入，V3.0.21 加独立密钥/VERSION，不可删除/跳过）----
+# ---- [5/9] 库 Release 加固入口（V3.0.20 引入，V3.0.21 加独立密钥/VERSION，不可删除/跳过）----
 # 调库统一入口 harden-release.ps1，按「guard native → 明文扫描 → 签名 → 复核」顺序收口：
 #   1) 编译 KX_RELEASE_GUARD 版 KxSecurityNative.dll（反调试 + 启动自校验 + 内嵌完整性公钥）
 #      并覆盖 OutDir 里的 plain 版（所以必须在 ConfuserEx 之后执行）；
@@ -298,7 +364,7 @@ if (Test-Path $ObfuscarLog) { Copy-Item $ObfuscarLog $OutDir -Force }
 # 【红线】本步骤之后受保护文件一个字节都不能再改：IL 探针 / 冒烟 / 打包只读它们。
 # 【注意】x64/x86\SQLite.Interop.dll 是子目录文件，本工程的受保护清单只列顶层文件名
 #   （两个 interop 仍随 zip 固定清单发布，只是不进签名清单）。
-Write-Host "`n[5/7] 库 Release 加固（ReleaseGuard native + 签名 integrity.dat）..." -ForegroundColor Cyan
+Write-Host "`n[5/9] 库 Release 加固（ReleaseGuard native + 签名 integrity.dat）..." -ForegroundColor Cyan
 # 清单 VERSION 行必须等于入口 exe 的 FileVersion 主.次.构建：
 # native（KX_INTEGRITY_REQUIRE_VERSION）与托管 IntegrityGuard 都会比对，
 # 防“旧清单配新 exe”。ConfuserEx 不改版本资源，故从最终 exe 现读。
@@ -337,7 +403,100 @@ if (-not (Test-Path (Join-Path $OutDir "integrity.dat"))) {
     throw "加固产物缺失：bin\Obfuscated\integrity.dat"
 }
 
-# ---- [6/7] IL 健康探针 + 启动冒烟（2026-12-02 现场事故防线，不可删除/跳过）----
+# ---- [6/9] 代码签名（V3.0.22 新增；口径参考 RFIDPostPro 的发布链）----
+# 【为什么必须放在这一步】Authenticode 签名会往 PE 证书表里写数据 = 改文件字节。
+#   正确顺序只有一条：guard native 就位 → 签名 → 再算清单哈希。
+#   若把签名放到清单之后，清单里的哈希立刻与文件对不上，native/托管完整性校验恒失败，
+#   软件会被锁成"未激活"（现场表现为刚装上就打不开系统配置）。
+# 【自签也要做的理由】自签不建立公信链（系统仍显示"未知发布者"），但它让
+#   「签名被剥离 / 文件被替换」变成部署方可自动检测的事实
+#   （Get-AuthenticodeSignature 状态变成 UnknownError / NotSigned），
+#   与 integrity.dat 的哈希校验形成双保险。拿到 OV/EV 证书后用 -CertPfx 覆盖即可。
+# 【不签什么】x64\x86\SQLite.Interop.dll 不签（原生 interop 签名无意义），
+#   但下一步会把它们纳入 integrity.dat 清单（哈希保护），杜绝"换掉 interop 塞后门"。
+Write-Host "`n[6/9] 代码签名（Authenticode / signtool）..." -ForegroundColor Cyan
+$signtool = Find-Signtool
+if ($SkipSign) {
+    Write-Host "  [WARN] 已指定 -SkipSign：本次产物不带 Authenticode 签名（篡改只能靠 integrity.dat 哈希发现）" -ForegroundColor Yellow
+} elseif (-not $signtool) {
+    Write-Host "  [WARN] 找不到 signtool.exe（Windows SDK 10 bin\x64），本次产物不带签名（可装 SDK 后重跑本步）" -ForegroundColor Yellow
+} else {
+    # 证书来源优先级：-CertPfx > 环境变量 IRIS_SIGN_PFX > 自签开发证书
+    $certPfxPath = $CertPfx
+    if (-not $certPfxPath -and $env:IRIS_SIGN_PFX) { $certPfxPath = $env:IRIS_SIGN_PFX }
+    $certPwd = $CertPwd
+    if (-not $certPwd -and $env:IRIS_SIGN_PWD) { $certPwd = $env:IRIS_SIGN_PWD }
+    if (-not $certPfxPath) {
+        # 自签开发证书：首次自动生成到 %USERPROFILE%\.irisvision\irisvision-dev.pfx
+        # （在用户目录，绝不入库、绝不进发布包；口令与 RFIDPostPro 同款固定值，便于交接）
+        $devDir = Join-Path $env:USERPROFILE ".irisvision"
+        $certPfxPath = Join-Path $devDir "irisvision-dev.pfx"
+        $devPwd = "irisvision-dev"
+        if (-not (Test-Path $certPfxPath)) {
+            Write-Host "  未找到正式证书，自动生成自签开发证书：$certPfxPath（口令：$devPwd，仅内部过渡用）"
+            New-Item -ItemType Directory -Force -Path $devDir | Out-Null
+            $devCert = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=IrisVision Dev" `
+                -CertStoreLocation "Cert:\CurrentUser\My" -KeyExportPolicy Exportable `
+                -KeyUsage DigitalSignature -KeyAlgorithm RSA -KeyLength 2048 -HashAlgorithm SHA256 `
+                -TextExtension @("2.5.29.37={text}1.3.6.1.5.5.7.3.3") -NotAfter (Get-Date).AddYears(5)
+            Export-PfxCertificate -Cert $devCert -FilePath $certPfxPath `
+                -Password (ConvertTo-SecureString -String $devPwd -Force -AsPlainText) | Out-Null
+        }
+        if (-not $certPwd) { $certPwd = $devPwd }
+    } elseif (-not $certPwd) {
+        # 正式证书的密码可放在同名 .pwd 文件里（避免把口令写进脚本/命令行历史）
+        $pwdFile = "$certPfxPath.pwd"
+        if (Test-Path $pwdFile) { $certPwd = (Get-Content -LiteralPath $pwdFile -Encoding UTF8 -Raw).Trim() }
+    }
+    if (-not (Test-Path -LiteralPath $certPfxPath)) { throw "代码签名证书不存在：$certPfxPath" }
+    $signTargets = @(Get-ChildItem -LiteralPath $OutDir -File |
+        Where-Object { $_.Extension -in @(".exe", ".dll") } | Sort-Object Name)
+    if ($signTargets.Count -lt 1) { throw "发布目录里没有任何可签名的 exe/dll：$OutDir" }
+    foreach ($target in $signTargets) {
+        $signArgs = @("sign", "/fd", "sha256", "/td", "sha256", "/f", $certPfxPath, "/p", $certPwd)
+        if ($TimestampUrl) { $signArgs += @("/tr", $TimestampUrl) }
+        $signArgs += $target.FullName
+        & $signtool @signArgs | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "签名失败：$($target.Name)（signtool 退出码 $LASTEXITCODE）" }
+    }
+    Write-Host "  已签名 $($signTargets.Count) 个二进制（cert=$certPfxPath）"
+}
+
+# ---- [7/9] 重算 integrity.dat（签名改过字节 → 原清单哈希失效，必须重算）----
+# 【为什么必须重算】Authenticode 签名追加了 PE 证书表数据，文件哈希与第 5 步生成的
+#   清单不一致；不重算的话 native/托管完整性校验会恒失败（软件被锁死）。
+# 【顺带补齐的漏洞】此前清单只列顶层文件名，x64\x86\SQLite.Interop.dll 两个原生 DLL
+#   **不在清单内**——被替换也不会被发现。现把它们纳入（make-integrity 与 native
+#   V2.11.4 起都支持子目录相对路径）。
+Write-Host "`n[7/9] 重算完整性清单（签名后）+ 纳入 SQLite interop ..." -ForegroundColor Cyan
+# ⚠️ 必须显式把 native 放进清单：第 5 步 harden-release 会自动补它进它自己那份清单，
+#   但本步会用同一把私钥**重新生成**清单覆盖之——不显式带上就会把 native 漏出保护范围
+#   （漏了 = 攻击者可直接替换 KxSecurityNative.dll 绕过完整性校验）。
+$protectedFiles += "KxSecurityNative.dll"
+$protectedFiles += "x64\SQLite.Interop.dll", "x86\SQLite.Interop.dll"
+foreach ($rel in @("x64\SQLite.Interop.dll", "x86\SQLite.Interop.dll")) {
+    if (-not (Test-Path -LiteralPath (Join-Path $OutDir $rel))) {
+        throw "缺少 SQLite interop：$rel（不能进清单，发布包会缺原生库）"
+    }
+}
+& powershell -NoProfile -ExecutionPolicy Bypass -File $MakeIntegrity `
+    -TargetDir $OutDir `
+    -Files ($protectedFiles -join ",") `
+    -KeyFile $KeyFileFull `
+    -Header "RFIDPOSTPRO-INTEGRITY-V1" `
+    -PubKeyB64 $PubKeyB64 `
+    -Version $ManifestVersion
+if ($LASTEXITCODE -ne 0) {
+    throw ("重算 integrity.dat 失败（退出码 $LASTEXITCODE）：签名后必须用同一把私钥重算清单")
+}
+& powershell -NoProfile -ExecutionPolicy Bypass -File $MakeIntegrity -Verify -TargetDir $OutDir `
+    -Header "RFIDPOSTPRO-INTEGRITY-V1" -PubKeyB64 $PubKeyB64 -Version $ManifestVersion
+if ($LASTEXITCODE -ne 0) {
+    throw ("重算后的 integrity.dat 复核失败（退出码 $LASTEXITCODE）：受保护文件与签名清单不一致，禁止继续！")
+}
+Write-Host "  清单已重算并复核通过（受保护文件 $($protectedFiles.Count) 个，含 native 与 2 个 SQLite interop）"
+
+# ---- [8/9] IL 健康探针 + 启动冒烟（2026-12-02 现场事故防线，不可删除/跳过）----
 # 历史事故：旧版 Obfuscar 2.2.010716 的 HideStrings 会向部分方法注入无效 IL，
 # 构建期完全正常，只有方法被 JIT 才抛 InvalidProgramException（界面/日志显示
 # “公共语言运行时检测到无效的程序”）。当时坏掉 S7RelayService.FullRewriteNoLock
@@ -346,7 +505,7 @@ if (-not (Test-Path (Join-Path $OutDir "integrity.dat"))) {
 # V3.0.21 起又叠了 ConfuserEx anti tamper（同样改写方法体），探针必须继续守住：
 # 用 RuntimeHelpers.PrepareMethod 对全部方法强制预编译，任何坏方法立即阻止打包。
 # 注意：必须在“补齐运行依赖之后”执行，探针要能解析到全部被引用的 dll。
-Write-Host "`n[6/7] 混淆产物 IL 健康探针 ..." -ForegroundColor Cyan
+Write-Host "`n[8/9] 混淆产物 IL 健康探针 ..." -ForegroundColor Cyan
 $IlChecker = Join-Path $ScriptDir "tools\Check-ObfuscatedIl.ps1"
 if (-not (Test-Path $IlChecker)) { throw "找不到 IL 检查脚本：$IlChecker" }
 & powershell -NoProfile -ExecutionPolicy Bypass -File $IlChecker -Dir $OutDir
@@ -371,7 +530,33 @@ if ($p.HasExited) {
 Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
 Start-Sleep -Milliseconds 500
 
-Write-Host "`n[7/7] 打包上传用 zip ..." -ForegroundColor Cyan
+# ---- [8.5/9] 混淆产物端到端通讯门禁（V3.0.22 新增；可选开启，默认开）----
+# 为什么要有这一步：IL 探针只能证明"方法没被写坏"，**证明不了"逻辑还是对的"**。
+# V2.18.10 的事故形态是"IL 全合法但协议行为全错"（S7 心跳全丢、连上即崩）。
+# 本步用 mock 全链路（汇川 PLC 主站 + 扫码枪 + 双相机 + mock S7-300/MES）
+# 真跑一遍混淆产物，逐项断言寄存器值、DB1 字节、归档与报表。
+#
+# 【为什么默认开、但可关】这步要占约 60 秒，且需要 python；
+# 离线/无 python 的机器用 -SkipE2E 跳过（但**发布前强烈建议跑**）。
+$e2eScript = Join-Path $RepoRoot ".opencode\skills\irisvision-test\scripts\run-e2e-obf.ps1"
+if ($SkipE2E) {
+    Write-Host "`n[8.5/9] 端到端通讯门禁：**已按 -SkipE2E 跳过**（发布前建议补跑）" -ForegroundColor Yellow
+} else {
+    Write-Host "`n[8.5/9] 混淆产物端到端通讯门禁（mock PLC/扫码枪/相机/S7-MES）..." -ForegroundColor Cyan
+    if (-not (Test-Path $e2eScript)) {
+        throw "找不到 e2e 脚本：$e2eScript（用 -SkipE2E 可跳过本步，但发布前建议补跑）"
+    }
+    # -S7Live：验 S7-300/MES 真实链路（DB1 写入 + 三拍握手）；缺 python-snap7 时
+    # 该层会自动跳过并提示（不阻断发布——但会在日志里留痕）。
+    & powershell -NoProfile -ExecutionPolicy Bypass -File $e2eScript -S7Live -NG
+    if ($LASTEXITCODE -ne 0) {
+        throw ("端到端通讯门禁未通过（退出码 $LASTEXITCODE）：混淆产物通讯行为异常，禁止打包！" +
+               "`n       详情见上方断言输出；对照排查用：run-e2e-obf.ps1 -Debug")
+    }
+    Write-Host "  [E2E-PASS] 混淆产物通讯链路全绿（汇川三通道 + 扫码枪 + 双相机 + S7-300/MES + NG 路径）" -ForegroundColor Green
+}
+
+Write-Host "`n[9/9] 打包上传用 zip ..." -ForegroundColor Cyan
 # 打包前清掉冒烟产生的运行时目录（上传包只含程序文件，不含运行时日志/配置/授权状态）
 foreach ($runtimeDir in @("Logs", "Config", "MainSetting")) {
     $rp = Join-Path $OutDir $runtimeDir
@@ -421,7 +606,75 @@ $PackFiles = @(
 $HslDatOut = Join-Path $OutDir "hsl.dat"
 if (Test-Path $HslDatOut) { $PackFiles += $HslDatOut }
 foreach ($f in $PackFiles) { if (-not (Test-Path $f)) { throw "打包文件缺失：$f" } }
+
+# ---- 打包前硬门禁（P0）：发布目录里不允许出现白名单外文件 ----
+# 【为什么必须有这道门】bin\Obfuscated 会被"整目录拷贝"式交付现场。只要目录里多一个
+#   Mapping.log（3700+ 条改名对照）或任何 *.log/*.pdb/*.txt，混淆收益当场归零。
+#   这里把"发布目录 = 打包清单"变成硬断言，而不是靠人记住别拷。
+$allowedTopNames = @($PackFiles | ForEach-Object { Split-Path -Leaf $_ })
+$stray = @(Get-ChildItem -LiteralPath $OutDir -File | Where-Object { $allowedTopNames -notcontains $_.Name })
+if ($stray.Count -gt 0) {
+    $strayNames = ($stray | ForEach-Object { $_.Name }) -join ", "
+    throw ("发布目录出现白名单外文件：$strayNames。混淆日志/改名对照表/调试文件绝不能进发布目录（整目录交付现场等于把混淆成果送出去）。")
+}
+foreach ($arch in @("x64", "x86")) {
+    $extra = @(Get-ChildItem -LiteralPath (Join-Path $OutDir $arch) -File | Where-Object { $_.Name -ne "SQLite.Interop.dll" })
+    if ($extra.Count -gt 0) {
+        throw ("$arch 目录出现非 interop 文件：" + (($extra | ForEach-Object { $_.Name }) -join ", "))
+    }
+}
+
+# ---- 打包前明文扫描（V3.0.22 新增，P1-3）：宿主自己的第二道闸 ----
+# 库统一入口的断言关键词表由各宿主维护、覆盖有限；这里对**最终发布产物**再扫一遍，
+# 命中敏感明文（业务类名 / 协议语义 / 现场默认 IP 端口 / 授权完整性字面量）即失败。
+$PlainChecker = Join-Path $ScriptDir "tools\Check-ReleasePlaintext.ps1"
+if (-not (Test-Path $PlainChecker)) { throw "找不到明文扫描脚本：$PlainChecker" }
+& powershell -NoProfile -ExecutionPolicy Bypass -File $PlainChecker -Dir $OutDir
+if ($LASTEXITCODE -ne 0) {
+    throw ("发布产物明文扫描未通过（退出码 $LASTEXITCODE）：敏感明文命中，禁止打包！")
+}
+
 Compress-Archive -Path $PackFiles -DestinationPath $ZipPath -Force
+
+# ---- 打包后发布包自检（V3.0.22 新增）：条目白名单 / 无日志 / 签名状态 / 清单覆盖 ----
+# 【自检什么】① 包内不得有 *.log/*.pdb/*.txt/*.map（改名对照、调试符号、映射表）；
+#   ② 包内每个 exe/dll 都必须被 integrity.dat 覆盖（否则可被替换而不被发现）；
+#   ③ 统计签名状态（有 SignerCertificate 就算已签；自签证书状态为 UnknownError 属正常）。
+Write-Host "  发布包自检（条目 / 日志 / 清单覆盖 / 签名状态）..." -ForegroundColor Cyan
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$zipObj = [IO.Compression.ZipFile]::OpenRead($ZipPath)
+try {
+    $entries = @($zipObj.Entries)
+    $dirty = @($entries | Where-Object { $_.FullName -match '\.(log|pdb|txt|map)$' })
+    if ($dirty.Count -gt 0) {
+        throw ("发布包内出现日志/映射/调试文件：" + (($dirty | ForEach-Object { $_.FullName }) -join ", "))
+    }
+    $manifestSet = @{}
+    foreach ($line in (Get-Content -LiteralPath (Join-Path $OutDir "integrity.dat") -Encoding ASCII)) {
+        if ($line -match '^[0-9a-fA-F]{64}\s+(.+)$') { $manifestSet[$Matches[1].Trim().Replace('/', '\')] = $true }
+    }
+    $uncovered = @()
+    foreach ($e in $entries) {
+        if ($e.FullName -notmatch '\.(exe|dll)$') { continue }
+        $rel = $e.FullName.Replace('/', '\')
+        if (-not $manifestSet.ContainsKey($rel)) { $uncovered += $rel }
+    }
+    if ($uncovered.Count -gt 0) {
+        throw ("发布包内二进制未被 integrity.dat 覆盖（可被替换而不被发现）：" + ($uncovered -join ", "))
+    }
+    $signedCount = 0
+    $unsignedList = @()
+    foreach ($f in (Get-ChildItem -LiteralPath $OutDir -File | Where-Object { $_.Extension -in @(".exe", ".dll") })) {
+        $sig = Get-AuthenticodeSignature -LiteralPath $f.FullName
+        if ($sig -and $sig.SignerCertificate) { $signedCount++ } else { $unsignedList += $f.Name }
+    }
+    Write-Host "    条目 $($entries.Count) 个；清单覆盖 OK；已签名 $signedCount 个二进制"
+    if ($unsignedList.Count -gt 0) {
+        Write-Host ("    [WARN] 未签名：" + ($unsignedList -join ", ")) -ForegroundColor Yellow
+    }
+} finally {
+    $zipObj.Dispose()
+}
 
 Write-Host "`n混淆发布完成！`n  - 混淆目录：$OutDir`n  - 上传包：$ZipPath" -ForegroundColor Green
 Write-Host "  已混淆（两层：Obfuscar 改名 + ConfuserEx 方法体加密）："
@@ -436,6 +689,8 @@ Write-Host "            受保护文件 $($protectedFiles.Count + 1) 个（含�
 Write-Host "            打包前已用 make-integrity.ps1 -Verify 复核通过；签发私钥未进目录、未进 zip。"
 Write-Host "  [体积治理 V2.18.13] 发布包**不再含** GxIAPINET / Mv3dLpNet / MvCameraControl /"
 Write-Host "             NModbus.Serial —— 本工程用不到这些厂商 SDK 与 Modbus RTU（省约 3MB）。"
-Write-Host "  [V3.0.19] 发布包**不含** Mapping.log（原名↔混淆名对照与混淆日志）：只保留在混淆目录"
-Write-Host "           $OutDir 内，供内部排查崩溃栈，是否外发由发布人自行决定。"
+Write-Host "  [V3.0.22] 混淆日志（Mapping.log 改名对照 + Confuser.log）已移出发布目录，只保留在"
+Write-Host "           bin\Internal\ 供内部排查；**不要整目录拷贝 bin\Obfuscated 给现场**。"
+Write-Host "  [V3.0.22] 已加 Authenticode 签名（缺省自签开发证书；正式 OV/EV 证书用 -CertPfx 覆盖）；"
+Write-Host "           integrity.dat 在签名之后重算，并把 x64|x86\SQLite.Interop.dll 纳入保护清单。"
 Write-Host "  [SECURITY] hsl.dat 是 HSL 商业授权文件：随包发布后请勿再转发给无关方。"

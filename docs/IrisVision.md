@@ -587,15 +587,35 @@ Windows PowerShell 可直接打开，软件运行期间也能读——每条日�
   只是 P/Invoke 薄封装，原生核按 exe 同目录加载，**必须与 `IrisVision.exe` 同目录部署**
   （构建与 `build-obfuscated.ps1` 已自动带上；缺失时按未激活锁定）。原生核仅 x64，
   **宿主 exe 必须是 64 位进程**（`Prefer32Bit=false`，V3.0.15 起锁定，部署即普通双击即可）。
-  **发布版加固（V3.0.20 起；V3.0.21 升级到库 V2.11.5 七步链）**：`build-obfuscated.ps1` 在
-  `[5/7]` 调库 `ThirdParty/kaleidoscope/Tools/harden-release.ps1`，把发布包里的 `KxSecurityNative.dll`
+  **发布版加固（V3.0.20 起；V3.0.21 升级到库 V2.11.5；V3.0.22 扩到九步链）**：`build-obfuscated.ps1` 在
+  `[5/9]` 调库 `ThirdParty/kaleidoscope/Tools/harden-release.ps1`，把发布包里的 `KxSecurityNative.dll`
   换成 `KX_RELEASE_GUARD` 版（反调试 + 启动自校验 + 内嵌独立完整性公钥），并生成 ECDSA P-256/SHA256
-  签名的 `integrity.dat`（受保护 13 个文件：5 个混淆模块 + 未混淆依赖/config + 原生核，带
-  `VERSION` 行 = exe FileVersion 主.次.构建，托管 `IntegrityGuard` 与 native 双侧比对）；
-  篡改任意受保护文件或 `integrity.dat` 时托管/native 自校验直接失败（Release 判未授权）。
+  签名的 `integrity.dat`（受保护 15 个文件：5 个混淆模块 + 未混淆依赖/config + 原生核 +
+  `x64\x86\SQLite.Interop.dll`，带 `VERSION` 行 = exe FileVersion 主.次.构建，托管 `IntegrityGuard`
+  与 native 双侧比对）；篡改任意受保护文件或 `integrity.dat` 时托管/native 自校验直接失败
+  （Release 判未授权）。
+  **V3.0.22 三处新增**：
+  ① **代码签名**（第 6 步，signtool；缺省自签开发证书，正式 OV/EV 证书用 `-CertPfx`）——
+  签名会改文件字节，**必须在"原生核就位"之后、"算清单哈希"之前**，否则完整性校验恒失败；
+  ② **清单重算**（第 7 步）：签名后用同一把私钥重算 `integrity.dat`（并把两个 SQLite interop
+  纳入保护范围——此前它们可被替换而不被发现）；
+  ③ **发布目录纪律**：混淆日志（`Mapping.log` 改名对照 + `Confuser.log`）只落 `bin\Internal\`，
+  **发布目录 `bin\Obfuscated\` 里一个日志都不会有**；打包前脚本会断言"发布目录 = 打包清单"，
+  打包后再自检"包内每个 exe/dll 都被清单覆盖、无日志/映射/调试文件"。
   **密钥分离**：完整性私钥与激活码私钥分离，私钥在仓库 `tools/IntegrityKey/*.key`（DPAPI 保护、
   `.gitignore` 排除，只在厂商电脑），公钥 `integrity-pubkey.txt` 入库且须与库
   `IntegrityGuard.PubKeyB64` 同值（发布脚本构建前断言）；也可 `-KeyFile` 显式指定，不进发布包。
+- **协议语义下沉 native（V3.0.22，库 V2.11.6）**：PLC 协议里最关键、最容易被逆向读懂的规则
+  （DataStore 索引 → 协议号的换算基准、型号字符串的寄存器打包规则、结果码语义
+  0=复位/1=OK/2=NG/3=点位跳过、三通道握手的不变量判定）已下沉到原生核
+  `KxSecurityNative.dll`（导出序号 25~30），托管侧只剩调用点——即使程序集被脱壳也读不到规则与常量，
+  改托管代码也改不动语义（每个 native 入口先过完整性 + 自身代码段 + 反调试守卫）。
+  宿主入口统一在 `IrisVision/Utils/ProtocolAudit.cs`：
+  ① 写 PLC 结果 / 型号下发 / 握手判定时调 native 校验，并附一枚 **审计封印**
+  （HMAC，绑定机器指纹 + 动作 + 值，托管无法伪造，事后可核验日志有没有被改写）；
+  ② **关键路径采样式完整性巡检**：协调器后台线程每 5 分钟主动跑一次 native 全量自检
+  （清单验签 + 全部受保护文件哈希 + 原生核代码段比对）——**失败只记日志，不抛异常、
+  不改握手、不阻断生产**（遵守"门禁不得加严"的项目红线），对现场使用无任何影响。
 - **结算本件（V2.18.5；V2.18.12 移到标题栏常驻）**：主界面标题栏【结算本件】按钮——把本件
   已检测点位的汇总结果**立即**发给 MES，用于"某点位永远不来"（相机故障 / PLC 漏发 / 产线提前收工）
   以及测试只拍几个点位就要出结果的场合。**点击即生效，不弹确认/结果对话框**（高频操作，V2.18.12

@@ -1,5 +1,191 @@
 # 版本改动记录
 
+## V3.0.22（2026-12-26）防逆向加固 P0~P3：发布链签名与日志隔离 + PLC 协议语义下沉 native + 关键路径完整性巡检
+
+> **来源**：一次针对 V3.0.21 发布包（`IrisVision_3.0.21_release.zip`）的防逆向强度实测评估，结论是
+> "静态反编译门槛高、但防篡改偏弱、协议语义仍有明文侧漏、混淆日志存在误发风险"，本版按评估建议
+> 逐项加固（P0 流程隔离 / P1 明文与清单 / P2 关键路径校验 + native 下沉 / P3 收尾）。
+>
+> ### 一、评估结论与本版对应（详见交付说明）
+>
+> | 评估项 | V3.0.21 现状 | 本版动作 |
+> | --- | --- | --- |
+> | 混淆日志误发 | `bin\Obfuscated\` 里放着 `Mapping.log`（3726 条改名对照）+ `Confuser.log` | **P0**：日志移出发布目录到 `bin\Internal\`，打包前加白名单硬门禁 |
+> | 发布物无签名 | 全部 exe/dll `NotSigned`，重打包无任何系统级信号 | **P1**：发布链加 Authenticode 签名（自签开发证书过渡，参考 RFIDPostPro 口径） |
+> | 清单漏保护 | `x64\x86\SQLite.Interop.dll` 不在 `integrity.dat` 内 → 可被替换而不被发现 | **P1**：两个 interop 纳入受保护清单 |
+> | 协议语义明文 | 库模型 Description 明文写着协议号换算、结果码表、相机指令帧 | **P1**：删掉**重复的那一份**（库里界面 Label 已有同一说明），Core.dll 中文残留 654 段/3194 字 → 341 段/2332 字 |
+> | 关键路径无校验 | 完整性校验只在"启动 + 每小时授权刷新"时被动触发 | **P2**：协调器后台线程 5 分钟节流主动巡检（失败只告警，不阻断生产） |
+> | 协议语义在托管 | 寄存器打包、结果码语义、握手不变量全在托管程序集里 | **P2**：下沉 native（序号 25~30），托管只剩调用点 |
+> | 混淆器版本 | ConfuserEx 1.6.0（2018 官方最后版），社区 fork 未验证 | **P2**：按保守路线**不换二进制**（仅实测新保护项，见踩坑 1） |
+>
+> ### 新增
+>
+> - **发布链 Authenticode 签名（V3.0.22 第 6 步）**：用 Windows SDK 的 `signtool` 给最终二进制裁
+>   Authenticode 签名——无正式证书时自动生成**自签开发证书**（`%USERPROFILE%\.irisvision\irisvision-dev.pfx`，
+>   不入库、不进包），支持 `-CertPfx` / `-CertPwd` / `-TimestampUrl` / `-SkipSign`。
+>   自签不建立公信链（系统仍显示"未知发布者"），但让"签名被剥离/文件被替换"成为部署方可自动检测的事实，
+>   与 `integrity.dat` 哈希校验形成双保险。拿到 OV/EV 证书后 `-CertPfx` 一行切换。
+> - **发布包自检（打包后）**：条目白名单（不得出现 `*.log/*.pdb/*.txt/*.map`）、包内每个 exe/dll
+>   必须被 `integrity.dat` 覆盖、签名状态统计（自签时 `SignerCertificate` 有值即算已签）。
+> - **打包前白名单硬门禁**：发布目录出现打包清单之外的文件即中止发布（把"别整目录拷给现场"
+>   从口头约定变成脚本断言）。
+> - **宿主明文扫描 `IrisVision/tools/Check-ReleasePlaintext.ps1`（P1-3）**：对 5 个混淆产物做
+>   ASCII + UTF-16LE 双视图扫描，敏感明文（业务类名 / 协议语义中文串 / 现场默认 IP 端口 /
+>   授权与完整性字面量）命中即失败；另附中文残留统计（仅报告，供人工判断是否还要精简运维文案）。
+>   已接入发布链（第 9 步，打包前必过）。
+> - **PLC 协议语义下沉 native（库 V2.11.6，序号 25~30）**：新增 `KxLicPlcProtocolNo`（DataStore 索引 →
+>   PLC 协议号）、`KxLicPlcPackModel`（型号寄存器打包）、`KxLicPlcResultCode`（结果码语义）、
+>   `KxLicPlcHandshakeVerdict`（三通道握手不变量判定）、`KxLicPlcSeal` / `KxLicPlcSealVerify`
+>   （审计封印与校验）。**规则与常量只存在于 native**，托管程序集被脱壳也读不到；
+>   每个入口先过完整性 + 自身代码段 + 反调试守卫，改托管代码改不动协议语义。
+>   库侧新增 public 薄封装 `Kaleidoscope.Security.PlcProtocolNative` 与完整性探针
+>   `Kaleidoscope.Security.IntegrityProbe`。
+> - **宿主协议审计层 `IrisVision/Utils/ProtocolAudit.cs`**：把写 PLC 结果 / 型号下发 / 握手判定
+>   接到 native 协议层——校验结果码合法性 + 生成审计封印（HMAC，绑定机器指纹 + 动作 + 值，
+>   托管无法伪造，事后可核验日志是否被改写）+ 关键路径完整性巡检。
+> - **关键路径采样式完整性巡检（P2-7）**：协调器轮询线程每拍调用 `ProtocolAudit.TickIntegrityProbe()`，
+>   内部按 5 分钟节流主动跑一次 native 强制全量自检（`integrity.dat` 验签 + 全部受保护文件哈希 +
+>   native 自身 `.text` 段比对 + 反调试检测）。
+>   **对现场无影响**：后台线程执行、命中 native 内部 15~60 秒随机缓存时是微秒级、
+>   未命中约 9 毫秒且发生在"每件一次"的低频路径上；**失败只记日志，不抛异常、不改握手、不阻断生产**
+>   （遵守"门禁不得加严"的项目红线）。
+>
+> ### 改进
+>
+> - **混淆日志隔离（P0）**：`Mapping.log`（改名对照表）+ `Confuser.log` 从 `bin\Obfuscated\` 移到
+>   `bin\Internal\`。此前只要有人"整目录拷贝 `bin\Obfuscated` 到现场"，3700+ 条改名对照就等于
+>   直接送给逆向者，第一层混淆当场归零——现在发布目录里一个日志都不会有。
+> - **`integrity.dat` 在签名之后重算（第 7 步）**：签名会改文件字节（PE 证书表），原清单哈希立刻失效，
+>   必须用同一把私钥重算并 `-Verify` 复核；顺序红线：`guard native 就位 → 签名 → 算哈希`。
+> - **SQLite interop 纳入保护清单**：`x64\x86\SQLite.Interop.dll` 此前不在清单内（可被替换而不被发现），
+>   现与 native 一起进清单（受保护文件 13 → 15；清单实测 15 条哈希 + header + VERSION + SIG）。
+> - **库模型 Description 去协议细节（仅删重复份，非删信息）**：改
+>   `Kaleidoscope/Models/CameraConfig.cs` 与 `PlcConfig.cs` 共 14 处——把"协议号=索引+40000"
+>   "协议 40007/40008""0=复位/1=OK/2=NG""T1[CR] / RT 帧格式""IV4 约定 0=OK/1=NG"等
+>   **协议编号与指令帧**移走，保留"字段用途 / 取值范围 / 0=未配置"这类与协议无关的说明，
+>   并把协议细节指向权威出处（"见协议文档""见相机手册"）。
+>   **为什么不是"为 IrisVision 删文案"**：协议编号在库里本来就有第二份（`Demo/MainForm.cs`
+>   的地址说明 Label 与 `ConfigEditor` 界面都写着"协议号=索引+40000"），删的是**重复那一份**，
+>   界面照旧看得到；协议编号的权威归属是协议文档/相机手册，公共配置模型不是它的位置。
+>   **对其它宿主零代码适配**（逐项核查 RFIDPostPro / CureLine / Sinan / YoloDetector /
+>   ProductionStatistics / AgingTestSystem / HJVision / AIris）：无任何宿主对这些 Description
+>   文本做断言；不涉及 API / 序列化字段名 / 默认值；各宿主界面自己的 Label 不受影响。
+>   详见库 `CHANGELOG.md` V2.11.6 的"跨宿主影响"一节。
+>
+> ### 三、发布前通讯验证补强（V3.0.22 第二轮，用户实测诉求："非常担心混淆把功能混坏"）
+
+> **触发**：加固完成后用户要求"详细测 release 包的每一个功能，尤其是通讯、两个 PLC、MES"。
+> **核查结论**：查下来发现一个**此前被忽略的测试盲区**——现有 e2e 对 S7-300/MES 中转
+> **只测了故障路径**（指向不可达 IP → 验退避重连不拖累生产），
+> 也就是"上位机真连上 S7-300 之后，DB1 里到底写了什么"**从来没被端到端验证过**。
+> 而这正是现场最关键的一段：MES 只读 DB1，写错一个字节 = 现场永远收不到/收错数据。
+> V2.18.7（4 个布尔按位写）/ V2.18.8（Result 大端 REAL）/ V2.18.9（条码 S7 String[18]）/ 
+> V2.18.11（新件清零）连续四个版本都在修这一段，每一条都是**现场事故**，却没有一条有自动化回归。
+
+#### 新增
+
+- **S7-300 / MES 真实链路专项（`run-e2e-obf.ps1 -S7Live`，61 条断言）**：
+  用 `python-snap7`（真实 S7 协议栈）起一台 **mock S7-300** + 一台站在 MES 视角的取数器，
+  与生产流程**同时跑**（有相机/扫码枪才会有件结算，单独起 S7 mock 是空转——首版踩过这个坑）。
+  覆盖：ISO-TCP 建连 / 条码区 = S7 `String[18]`（maxLen=18 + actLen + ASCII）/
+  判定区 = **大端** REAL（OK=1.0 → `3F 80 00 00`，NG=2.0 → `40 00 00 00`）/
+  三拍握手（MES 置 COMPLETE → 上位机清 Read_ready）/ **位隔离**（MES_heartbeat(D4200.1)
+  不被上位机抹掉——V2.18.7 现场事故）/ 心跳翻转 / 新件清零（DB1 = 本件 SN + Result=0.0）/
+  DB1 无越界告警。
+- **混淆版 vs Debug 差分比对（`run-e2e-obf.ps1 -Diff`，8 项判定）**：
+  单跑混淆产物全绿，只能证明"能通过既定断言"；若混淆把行为改成**另一个同样能通过断言的值**，
+  单跑发现不了。差分让两边在**同一 mock 环境**跑同一流程，逐项比对相机指令序列/触发次数/
+  MES 取件/归档路径与层级/报表内容/18 条关键日志锚点。比对前**归一化随机量**
+  （SN 秒级时间戳、归档毫秒时间戳、日志耗时）——不归一化会把随机量差异误报成行为差异
+  （首版报了 4 处假差异）。任一项不一致 → 退出码 1 → **发布阻断**。
+- **NG 判定路径（`run-e2e-obf.ps1 -NG`）**：下相机返 NG（`RT,00001,NG,01,NG`），
+  验证结果寄存器写 2 / 整件汇总 NG 优先不可回退 / 归档落 NG 目录 / S7 Result=2.0。
+- **发布链新增第 8.5 步「混淆产物端到端通讯门禁」**：
+  IL 探针只能证明"方法没被写坏"，**证明不了"逻辑还是对的"**——V2.18.10 的事故形态正是
+  "IL 全合法但协议行为全错"。新门禁用 mock 全链路真跑一遍混淆产物（汇川三通道 + 扫码枪 +
+  双相机 + S7-300/MES + NG 路径），**失败即中止打包**。离线/无 python 的机器可用
+  `-SkipE2E` 跳过（**正式发布前请务必补跑**）。
+
+#### 实测结果（本次）
+
+| 验证对象 | 结果 |
+| --- | --- |
+| 混淆产物 `bin\Obfuscated`（OK 路径 + S7-300/MES） | 60/60 通过 |
+| 混淆产物 `bin\Obfuscated`（NG 路径 + S7-300/MES） | 61/61 通过 |
+| **release zip 解压独立测**（现场真正部署的东西） | 60/60（OK）+ 61/61（NG）通过 |
+| Debug 对照组（同 mock 环境） | 61/61 通过 |
+| **混淆版 vs Debug 差分**（OK 路径） | 8 项判定全一致 |
+| **混淆版 vs Debug 差分**（NG 路径） | 8 项判定全一致 |
+| 原有 e2e 回归（默认 / `-S7` 故障专项） | 45/45、50/50 通过（无回归） |
+| 完整发布链九步（含新门禁） | 全通，产物 `IrisVision_3.0.22_release.zip` |
+
+#### 修掉的测试脚本缺陷（顺带）
+
+1. **配置模板被隔离逻辑误删**：`isolate_app_state` 会把 `app\Config` 整体搬走，
+   而模板默认路径正是 `app\Config\appconfig.json`（用 `--app bin\Debug` 做对照组时
+   模板就在被隔离目录里）→ `FileNotFoundError`。改为**隔离之前先拷模板**。
+2. **准备阶段异常不恢复产物目录**：隔离之后、进入主 try 之前的任何异常会让
+   `Config/Logs/MainSetting` 永久留在备份里（现场配置/报表库"人间蒸发"）。
+   改为外层 try/except 兜底恢复。
+3. **mock MES 客户端偶发掉线**：snap7 客户端长时间高频读写后可能被服务端断开
+   （`S7ConnectionError: Not connected`）——**那是 mock 侧问题不是产品问题**，
+   但会让断言假失败。已加"读失败即重连"。
+4. **断言值写死**：`ok_count`/OK 目录图数在 OK 模式下应为 2（原写成 1），
+   NG 模式才是 1。已按模式分别计算期望值。
+
+
+>
+> 本次改动的库 = `ThirdParty/kaleidoscope`（git submodule），它是 **10 个项目共用**的公共库
+> （本机核查：IrisVision / RFIDPostPro / AgingTestSystem / AIris / CureLine / HJVision /
+> HJVision-WPF / ProductionStatistics / Sinan / YoloDetector，其中 6 个以子模块方式引用）。
+> 库内改动分两类，**风险等级完全不同**：
+>
+> | 类别 | 具体内容 | 对其它宿主的影响 |
+> | --- | --- | --- |
+> | **纯新增**（无风险） | native 新增导出序号 25~30（协议语义层）；`KxNative.cs` 新增委托/字段/方法；`Kaleidoscope.Security.csproj` 新增 2 个 `Compile Include` | **零行为影响**：既有 24 个 native 导出的实现**一行未改**（`git diff` 无删除行），新序号追加在末尾不占旧序号；`IsLoaded` / `LoadError` 语义不变；只多两个 public 类，无同名冲突（已核查 AgingTestSystem 等） |
+> | **文案修正**（零代码适配） | 公共模型 14 处 `[Description]` 去掉重复的协议编号/指令帧 | 无断言、无 API/序列化/默认值变更；仅设置界面 tooltip 与设备描述导出表少掉重复文案，界面协议说明由宿主自己的 Label 提供 |
+>
+> **库版本号**：按 AGENTS 红线定为 **V2.11.6**（远程最新为 V2.11.5）。**尚未提交**——
+> 按流程须先 `fetch` + rebase 到 `origin/main` 确认远程未推进，再先提交推送子模块、最后提交主仓。
+> **其它宿主 pull 到 V2.11.6 后的义务**：若自己的 AGENTS/CHANGELOG 写了"库 Vx.y.z"需同步号；
+> 若把**已编译的旧版 `KxSecurityNative.dll`** 提交进仓库且不重编，托管层会判定
+> `PlcAvailable=false`——**不影响其任何既有功能**（不调用这组新导出），要用新能力才需跟着重编 native。
+> - **注册表路径不再有完整明文**：`LicenseRuntime.RegRoot` 由 `const` 改为 `static readonly` +
+>   运行期拼接（`const` 会被编译期折叠成单个字面量，发布产物里能直接搜到
+>   `Software\IrisVision\License`——明文扫描实测命中，现已消除）。
+> - **协议号换算不再留在托管**：`PlcService` 日志里的"协议 40002"改为调 native 换算
+>   （`ProtocolAudit.ProtocolNo`），基准常量随之离开托管程序集。
+>
+> ### 踩坑（改发布链前必读）
+>
+> 1. **ConfuserEx 加 `anti debug` / `anti dump` 会与 IL 健康探针冲突**：4 项保护基础上加这两项后，
+>    混淆产物本身能正常加载，但探针在"JIT 完 `IrisVision.exe`（4532 个方法）→ 再加载
+>    `Kaleidoscope.Core.dll`"这一步抛 `BadImageFormatException`（The module was expected to contain
+>    an assembly manifest），发布链中止。两项保护会往程序集注入运行期反调试/反 dump 检测，
+>    与"逐程序集强制 JIT"的验证方式互相干扰，且存在现场误判导致软件起不来的风险——
+>    **本版明确保持 ConfuserEx 1.6.0 的 4 项白名单不变**（anti tamper / constants / ctrl flow /
+>    anti ildasm）；将来要加必须先做"探针 + 冒烟 + e2e"全套隔离验证。
+> 2. **签名必须在"guard native 就位"之后、"算清单哈希"之前**：签名改文件字节；
+>    若签名排在清单之后，清单哈希与文件对不上，native/托管完整性校验恒失败 → 软件被锁成未激活。
+> 3. **重算清单必须显式带上 `KxSecurityNative.dll`**：第 5 步 `harden-release` 会自动把 native 补进
+>    它自己那份清单，但第 7 步重算会**覆盖**之——不显式带上就把 native 漏出保护范围
+>    （漏了 = 攻击者可直接替换 native 绕过完整性校验）。本版由发布包自检兜底（发现未覆盖即中止）。
+> 4. **native 侧型号打包必须按 UTF-8 封送**：托管侧原先用 ANSI 封送（中文系统上是 GBK），
+>    native 按 UTF-8 严格解码失败 → 型号寄存器全 0 → PLC 侧读不到型号。
+>    现托管改 UTF-8 封送、native 对非法 UTF-8 按 `'?'` 逐字节兜底（宁可内容脏一点也不丢内容）。
+> 5. **ConfuserEx `resources` 保护不可用于本工程**：加密 `.resources` 后 WinForms 的
+>    `ResourceManager` 读不到设计器资源（界面直接崩），本版明确不启用；`rename` 同样不启用
+>    （改名已由 Obfuscar 做过，反射/BAML 契约不允许二次改名）。
+>
+> ### 验证
+>
+> - 发布链 9 步全绿：条目 16 个、清单覆盖 OK、11 个二进制已签名、敏感明文 0 命中、
+>   `integrity.dat` 15 条（含 native + 2 个 interop）验签复核通过、IL 探针 `BAD_METHODS=0`、
+>   两轮冒烟（自绘标题栏最大化/还原、授权核加载、PLC 从站监听、上电初始化）通过。
+> - 回归：1805 条用例全绿 + UI 交互层全绿 + 冒烟两轮全绿（44.3s）。
+> - 混淆产物中文残留：exe 38 段/279 字符（设置界面运维说明，保留）、Core.dll 341 段/2332 字符
+>   （通用配置说明，协议细节已清除）、Stores/Security/Hsl 0 段。
+
 ## V3.0.21（2026-12-26）现场日志驱动的握手加固 + 新件醒目横幅 + 库升级 V2.11.5（ConfuserEx 第二层 + 独立完整性密钥 + 清单 VERSION）
 
 > **来源**：① 2026-12-25 现场两日运行日志分析（`C:\Users\Administrator\Desktop\log`，24 日 1605 行、

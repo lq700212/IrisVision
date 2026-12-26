@@ -17,6 +17,15 @@
 #        # 同时跑 S7 中转故障专项（退避重连 + 生产不中断）
 #        powershell -ExecutionPolicy Bypass -File ".opencode\skills\irisvision-test\scripts\run-e2e-obf.ps1" -S7
 #
+#        # S7-300/MES 真实链路专项（mock S7-300 + mock MES，验 DB1 写入与三拍握手）
+#        powershell -ExecutionPolicy Bypass -File ".opencode\skills\irisvision-test\scripts\run-e2e-obf.ps1" -S7Live
+#
+#        # NG 判定路径（下相机返 NG，验结果码 2 / 归档 NG 目录 / S7 Result=2.0）
+#        powershell -ExecutionPolicy Bypass -File ".opencode\skills\irisvision-test\scripts\run-e2e-obf.ps1" -NG
+#
+#        # 差分比对：混淆版 vs Debug 版逐项对照（发布前最硬的一道）
+#        powershell -ExecutionPolicy Bypass -File ".opencode\skills\irisvision-test\scripts\run-e2e-obf.ps1" -Diff -S7Live
+#
 #        # 对照验证 Debug 版（排查是 mock 问题还是混淆问题）
 #        powershell -ExecutionPolicy Bypass -File ".opencode\skills\irisvision-test\scripts\run-e2e-obf.ps1" -Debug
 #
@@ -27,7 +36,10 @@
 # ============================================================================
 param(
     [switch]$Debug,   # 改测 bin\Debug（开发期对照）
-    [switch]$S7,      # 追加 S7 中转故障专项
+    [switch]$S7,      # 追加 S7 中转故障专项（指向不可达 IP，验退避重连）
+    [switch]$S7Live,  # 追加 S7-300/MES 真实链路专项（mock S7-300 + mock MES，验 DB1 写入与三拍握手）
+    [switch]$NG,      # 追加 NG 判定路径（下相机返 NG）
+    [switch]$Diff,    # 追加「混淆版 vs Debug」差分比对（同一 mock 环境逐项对照）
     [switch]$Keep,    # 保留测试工作目录
     [string]$App = "" # 显式指定被测目录（优先于 -Debug）
 )
@@ -161,9 +173,52 @@ $templateCopy = Join-Path $env:TEMP ("IrisVision_e2e_template_" + $PID + ".json"
 Copy-Item -LiteralPath $template -Destination $templateCopy -Force
 $pyArgs = @($script, "--app", $appDir, "--template", $templateCopy)
 if ($S7) { $pyArgs += "--s7" }
+if ($S7Live) { $pyArgs += "--s7-live" }
+if ($NG) { $pyArgs += "--ng" }
 if ($Keep) { $pyArgs += "--keep" }
+
+# ── 前置检查 4：S7Live 需要 python-snap7（S7 协议模拟器）──
+if ($S7Live) {
+    & $pyExe -c "import snap7" 2>$null
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host ""
+        Write-Host "[FATAL] -S7Live 需要 python-snap7（S7-300 协议模拟器）：pip install python-snap7"
+        Remove-Item -LiteralPath $templateCopy -Force -ErrorAction SilentlyContinue
+        exit 2
+    }
+    Write-Host "python-snap7：已安装（S7-300 mock 可用）"
+}
 
 & $pyExe @pyArgs
 $e2eExit = $LASTEXITCODE
 Remove-Item -LiteralPath $templateCopy -Force -ErrorAction SilentlyContinue
-exit $e2eExit
+if ($e2eExit -ne 0) {
+    exit $e2eExit
+}
+
+# ── 差分比对（-Diff）：混淆版 vs Debug 版逐项对照 ──
+# 为什么要这一层：单跑混淆产物全绿，只能证明"能通过既定断言"；
+# 若混淆把某个行为改成了**另一个同样能通过断言的值**，单跑发现不了。
+# 差分让两边在**同一 mock 环境**跑同一流程，逐项比对可观测行为
+# （相机指令序列/触发次数/MES 取件/归档路径/报表内容/关键日志锚点）。
+if ($Diff) {
+    Write-Host ""
+    Write-Host "=== 差分比对：混淆版 vs Debug 版 ==="
+    $diffScript = Join-Path $PSScriptRoot "e2e-diff.py"
+    if (-not (Test-Path $diffScript)) {
+        Write-Host "[FATAL] 缺少 e2e-diff.py：$diffScript"
+        exit 2
+    }
+    $diffArgs = @($diffScript)
+    if ($S7Live) { $diffArgs += "--s7-live" }
+    if ($NG) { $diffArgs += "--ng" }
+    if ($Keep) { $diffArgs += "--keep" }
+    & $pyExe @diffArgs
+    $diffExit = $LASTEXITCODE
+    if ($diffExit -ne 0) {
+        Write-Host ""
+        Write-Host "[DIFF-FAIL] 混淆版行为与 Debug 版不一致 —— 这是发布阻断项"
+        exit 1
+    }
+}
+exit 0
