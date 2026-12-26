@@ -97,7 +97,7 @@ $Modules = [ordered]@{
     }
     'auth' = @{
         Desc   = '软件授权 / 账号密码 / 登录框'
-        Runner = @('TestSecurity', 'TestSoftActivation', 'TestUserSystem', 'TestLicenseCommsGate')
+        Runner = @('TestSecurity', 'TestSoftActivation', 'TestUserSystem', 'TestLicenseCommsGate', 'TestLicenseDocWording')
         Ui     = @('TestActivationForm', 'TestLoginFormLayout')
     }
     'config' = @{

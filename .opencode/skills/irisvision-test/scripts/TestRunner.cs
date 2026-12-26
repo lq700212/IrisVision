@@ -222,6 +222,7 @@ internal static class TestRunner
         if (Want("TestPlcMasterWriteTrace")) TestPlcMasterWriteTrace(); // ㊶ V3.0.13 PLC 主站写入追踪（BeforeWrite 事件 → 值变化日志）
         if (Want("TestProtocolAudit"))      TestProtocolAudit();      // ㊷ V3.0.22 协议语义下沉 native（换算/打包/结果码/握手判定/审计封印）+ 完整性巡检探针
         if (Want("TestLicenseCommsGate"))   TestLicenseCommsGate();   // ㊱ V3.0.25 授权管控增强（未激活 → 停止与相机/汇川 PLC/S7-300/扫码枪通讯）
+        if (Want("TestLicenseDocWording"))  TestLicenseDocWording();  // ㊱-b V3.1.0 授权口径订正（一机一码/离线可做/升级方式决定掉不掉授权）
         if (Want("TestI18n"))               TestI18n();               // ⑧ 放最后（改全局语言状态）
     }
 
@@ -381,6 +382,80 @@ internal static class TestRunner
             !mainText.Contains("生产检测不受影响"));
         Check("MainForm 有未激活提示（现场知道设备为什么不连）",
             mainText.Contains("已停止与相机 / PLC / 扫码枪通讯"));
+    }
+
+    // ───────────────────────── ㊱-b V3.1.0 授权口径订正（一机一码 / 离线可做 / 升级方式） ─────────────────────────
+    // 【验什么】V3.1.0 把 V3.0.25 的歧义措辞改对，并补上黑盒实测出的三条事实。
+    //   这些是**文档/界面文案层**的约定，但它们直接决定现场会不会误操作
+    //   （比如"我这边激活过了"→ 以为可以拷到现场用；或整目录替换升级 → 掉授权停产）。
+    //   文案最容易随改动回退，所以用源码/文档锚点断言守住。
+    // 【为什么这类断言值得做】V3.0.25 只改了 CHANGELOG，README / docs / mockup / 代码注释里
+    //   仍留着「未激活不拦生产」这类**事实错误**的旧说法——"文档写错"在软件工程里
+    //   同样是缺陷，而且会直接导致现场停产事故。
+    // 【不碰设备】纯文本断言。
+    private static void TestLicenseDocWording()
+    {
+        Group("㊱-b V3.1.0 授权口径订正（一机一码 / 判定离线可做 / 升级方式决定掉不掉授权）");
+
+        string repoRoot = Path.GetFullPath(Path.Combine(
+            AppDomain.CurrentDomain.BaseDirectory, @"..\..\.."));
+
+        // ① 界面文案：激活窗口必须说清"一机一码、换机要重新报码"
+        string actText = File.ReadAllText(Path.Combine(repoRoot, @"IrisVision\Views\ActivationForm.cs"), Encoding.UTF8);
+        Check("激活窗口提示讲清『一机一码』（现场最常见误解：拷到别的电脑就能用）",
+            actText.Contains("一机一码") && actText.Contains("换机"));
+        Check("激活窗口中英双语都覆盖了『一机一码』口径",
+            actText.Contains("One code per PC"));
+
+        // ② 旧口径残留：这些说法在 V3.0.25 之后全是错的，逐个文件守住
+        //    【为什么扫这些文件】V3.0.25 只改了 CHANGELOG，这几处都漏了（实测踩到）。
+        //    【口径范围】docs/IrisVision.md 的**第八部分是历史版本事实存档**（各版本当时的行为），
+        //    那里出现旧说法是正确的、不该篡改 → 只扫"现行口径"部分（第八部分之前）。
+        string[] docFiles = new string[]
+        {
+            @"README.md",
+            @"docs\IrisVision.md",
+            @"docs\ui_design_mockups.html",
+        };
+        foreach (string rel in docFiles)
+        {
+            string full = Path.Combine(repoRoot, rel);
+            string text = File.Exists(full) ? File.ReadAllText(full, Encoding.UTF8) : "";
+            if (rel.EndsWith("IrisVision.md", StringComparison.OrdinalIgnoreCase))
+            {
+                int cut = text.IndexOf("# 第八部分 版本", StringComparison.Ordinal);
+                if (cut > 0) text = text.Substring(0, cut);
+            }
+            Check(rel + " 不再出现旧口径『不拦生产』",
+                !text.Contains("不拦生产"));
+            Check(rel + " 不再出现旧口径『无启动闸』",
+                !text.Contains("无启动闸"));
+            // "现场设备都已激活" 这类把"要激活的对象"说成现场设备的措辞 → 歧义
+            Check(rel + " 不再出现歧义措辞『每台现场设备都已激活』",
+                !text.Contains("每台现场设备都已激活"));
+        }
+
+        // ③ 代码注释里的旧口径（MainForm 两处 / AppConfig 用词）
+        string mainText = File.ReadAllText(Path.Combine(repoRoot, @"IrisVision\Views\MainForm.cs"), Encoding.UTF8);
+        Check("MainForm 注释不再写『不拦生产』（V3.0.25 后是错的）",
+            !mainText.Contains("不拦生产"));
+        Check("MainForm 注释不再写『生产检测照常』（V3.0.25 后是错的）",
+            !mainText.Contains("生产检测照常"));
+
+        // ④ 新口径必须在位（正向断言：改了文案得同时把正确说法写出来）
+        string chg = File.ReadAllText(Path.Combine(repoRoot, @"CHANGELOG.md"), Encoding.UTF8);
+        Check("CHANGELOG 写明『覆盖解压』是保授权的升级方式（现场照着做）",
+            chg.Contains("覆盖解压"));
+        Check("CHANGELOG 写明整目录替换会掉授权（这是最危险的现场操作）",
+            chg.Contains("整目录替换"));
+        Check("CHANGELOG 写明版本回滚会被判死（升级前必知）",
+            chg.Contains("版本回退") || chg.Contains("版本回滚"));
+
+        string readme = File.ReadAllText(Path.Combine(repoRoot, @"README.md"), Encoding.UTF8);
+        Check("README 写明一机一码（换机必须重新报码）",
+            readme.Contains("一机一码"));
+        Check("README 写明判定离线可做、不依赖现场设备在线",
+            readme.Contains("离线") || readme.Contains("不联网"));
     }
 
     // ───────────────────────── ㊷ V3.0.22 协议语义下沉 native + 协议审计 ─────────────────────────

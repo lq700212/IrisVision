@@ -3667,6 +3667,8 @@ internal static class UiProbe
                 BindingFlags.NonPublic | BindingFlags.Instance).GetValue(frm);
             var lbl = (Label)fl.GetField("lblStatus",
                 BindingFlags.NonPublic | BindingFlags.Instance).GetValue(frm);
+            var hint = (Label)fl.GetField("lblHint",
+                BindingFlags.NonPublic | BindingFlags.Instance).GetValue(frm);
 
             // 指纹采集在受限环境可能失败：失败时窗口显示空值并禁用激活，也是合法分支（不能判失败）
             Check("设备ID为空或8位hex", string.IsNullOrEmpty(txtId.Text)
@@ -3678,6 +3680,13 @@ internal static class UiProbe
             Check("设备码框只读", txtCode.ReadOnly);
             Check("激活码框可输", !txtAct.ReadOnly);
             Check("状态行非空且激活口径", lbl.Text != null && lbl.Text.StartsWith("激活状态"));
+            // 【V3.1.0】提示必须讲清"一机一码、换机要重新报码"——现场最常见的误解就是
+            //   "公司那台激活过、拷到现场就能用"。这是**界面层**断言（不是源码断言）：
+            //   真窗体上的文案才是现场看到的。
+            Check("激活窗提示讲清『一机一码』（换机必须重新报码）",
+                hint != null && hint.Text.Contains("一机一码"));
+            Check("激活窗提示非空（现场要知道下一步怎么做）",
+                hint != null && !string.IsNullOrWhiteSpace(hint.Text));
             Check("激活窗全程不崩", true);
         }
         finally

@@ -6,11 +6,11 @@
 它派两台基恩士相机切程序开拍，每张图一个 OK/NG 徽标落进大屏窗口矩阵，
 判定立刻写回 PLC 放行，图片按 SN 全量归档。**
 
-![version](https://img.shields.io/badge/version-V3.0.25-blue)
+![version](https://img.shields.io/badge/version-V3.1.0-blue)
 ![framework](https://img.shields.io/badge/-.NET%20Framework%204.7.2%20WinForms-5C2D91?logo=dotnet)
 ![language](https://img.shields.io/badge/language-C%23%207.3-239120?logo=csharp)
 ![platform](https://img.shields.io/badge/platform-Windows-0078D6?logo=windows)
-![tests](https://img.shields.io/badge/tests-1785%20regression%20%2B%20795%20UI-passing)
+![tests](https://img.shields.io/badge/tests-1931%20regression%20%2B%20797%20UI-passing)
 
 Windows 桌面程序，第三方 DLL 随仓库 `libs/` 与 `ThirdParty/kaleidoscope` 子模块拷贝——
 **离线可编译，不依赖 NuGet**（首次拉代码先执行 `git submodule update --init`）。
@@ -140,7 +140,10 @@ powershell -ExecutionPolicy Bypass -File ".\IrisVision\tools\Create-DesktopShort
 - 首次启动自动生成 `Config/appconfig.json` 默认配置（两台相机 + 一台 TCP 扫码枪兜底），无需手工初始化。
 - **授权**：设备码形如 `IRIS-XXXXXXXX-XXXXXXXX-XXXX`，报给厂商用
   `ThirdParty/kaleidoscope/Tools/LicenseIssuer`（签发工具，私钥不入库）生成激活码；
-  程序内主界面【设置】→【软件授权】粘贴即可。未激活只置灰【系统配置】，**不拦生产**。
+  程序内主界面【设置】→【软件授权】粘贴即可。
+  **设备码一机一码**（绑本机硬件指纹：MachineGuid + 主板/磁盘/CPU 序列号）——
+  每台跑软件的电脑都要各报一次码，换电脑必须重新报，旧码在新机器上直接判"指纹不符"。
+  **授权判定纯本地、离线可做**：不联网、不依赖现场设备在线，PLC/相机/扫码枪在不在场都不影响激活。
   授权核自库 V2.10.10 起为原生 `KxSecurityNative.dll`（x64），**必须与 `IrisVision.exe` 同目录部署**
   （构建/发布脚本已自动带上；缺失会按未激活锁定）。
 
@@ -275,12 +278,22 @@ PLC 写 40001=1（扫码请求）
 > （anti tamper + constants + ctrl flow，不改名）；`integrity.dat` 改用**独立完整性密钥**（`tools/IntegrityKey/`，
 > 与激活码私钥分离）并带 `VERSION` 行。详见 `CHANGELOG.md` V3.0.21。
 >
+> **V3.1.0 授权口径修订（文档/界面文案修正，不改行为）**：
+> 把 V3.0.25 的歧义措辞改对，并补上黑盒实测出的三条事实——
+> ① **要激活的是"跑本软件的每一台电脑"，不是现场设备**（PLC/相机/扫码枪没有"激活"这回事）；
+> ② 授权**一机一码**（绑本机硬件指纹），**现场设备在不在场、在不在线完全不影响激活**
+> （判定纯本地：读本机 ini + 验签 + 比对本机指纹，不联网）；
+> ③ **升级掉不掉授权取决于升级方式**：覆盖解压（保留 `MainSetting`）→ 授权延续；
+> 整目录替换 / 卸载重装 → 掉授权 → 停产。**现场升级必须用「覆盖解压」**。
+> 另：版本水位只增不减，**回滚旧版会被判死**（需清 `MaxVersion` 水位）。
+> 详见 `CHANGELOG.md` V3.1.0。
+>
 > **V3.0.25 授权管控增强（未激活即停止现场通讯）+ 协议规则收口到 native**：
 > ① **授权门禁加严**：未激活 / 试用到期 / 指纹不符 / 完整性校验失败 →
 > **上位机不与任何现场设备通讯**（汇川 PLC 不再监听 502、基恩士相机不建连、S7-300 不写 DB1、扫码枪不连），
 > 产线无法生产。统一放行口 `LicenseRuntime.CommsAllowed`；**【设置】与【软件授权】永不置灰**（防死锁）；
 > **激活后自动恢复通讯、无需重启**（实测约 1 秒）。
-> **⚠️ 升级前必须确认现场设备都已激活，否则升级即停产**（详见 `CHANGELOG.md` V3.0.25「现场影响」）。
+> **⚠️ 升级前必须确认每一台运行本软件的电脑都已激活，否则升级即停产**（详见 `CHANGELOG.md` V3.0.25「现场影响」）。
 > ② **协议规则收口**：型号寄存器的托管兜底副本收进 `Services/PlcModelPackFallback.cs`
 > 并整个文件 `#if DEBUG` → Release 产物里**不存在第二份协议规则**；native 不可用时型号区清 0（fail-safe）。
 > ③ **已知未做**：S7-300 侧条码（`String[18]`）与大端 REAL 编解码仍在托管（native 只覆盖 PLC 侧六项）。
@@ -451,10 +464,17 @@ IP / 编号 / 目录只在 `CameraConfig.DefaultCameras()` 与 `appconfig.json` 
 - 设备码 `IRIS-XXXXXXXX-XXXXXXXX-XXXX`（产品前缀 + CPU 指纹 + 30 天档挑战 + 校验和），
   报给厂商用 `ThirdParty/kaleidoscope/Tools/LicenseIssuer` 签发激活码；主程序只内置公钥，
   私钥只存在厂商电脑（DPAPI 保护、不入库），**数学上无法伪造**。
+- **一机一码**：设备码绑的是**本机硬件指纹**（MachineGuid + 主板/磁盘/CPU 序列号 → SHA256 前 4 字节）。
+  每台跑软件的电脑都要**各自报一次码**；把已激活的整个文件夹拷到另一台电脑，
+  激活记录里的指纹与新机器对不上 → 直接判「设备指纹不符」并**停止通讯**，不会误放行。
+- **判定纯本地、离线可做**：读本机 `MainSetting\LicenseState.ini` + 验签 + 比对本机指纹，
+  **不联网、不碰任何现场设备**——PLC / 相机 / 扫码枪在不在场、在线与否都不影响激活。
 - 门禁判定在原生核 `KxSecurityNative.dll`（x64，与 exe 同目录）；托管层 `LicenseGate` 只是薄封装，
   原生核里包含验签、指纹、状态机与防回拨水位，反编译托管程序集看不到授权逻辑。
-- 入口：【设置】→【软件授权】（人人可开，无需登录）。未激活每小时提醒一次、只置灰
-  【系统配置】菜单项，**不拦生产**；激活后关窗即解灰，无需重启。
+- 入口：【设置】→【软件授权】（人人可开，无需登录）。
+  **未激活 = 停止与现场设备通讯**（V3.0.25 起：汇川 PLC 不监听 502、相机不建连、S7-300 不写 DB1、扫码枪不连），
+  产线无法生产；激活后**自动恢复通讯、无需重启**（实测约 1 秒）。
+  **【设置】按钮与【软件授权】菜单项永不置灰**（否则进不去授权窗口 = 死锁）。
 
 ## 发布（代码混淆，一键出部署包）
 

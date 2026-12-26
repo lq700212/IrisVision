@@ -181,7 +181,10 @@ namespace IrisVision.Views
             this.txtActivationCode.TabIndex = 0;
             //
             // lblHint
-            // 灰色小字说明：两行，讲清"设备码报厂商→拿激活码→粘这里点激活"
+            // 灰色小字说明：两行，讲清"一机一码（每台电脑不同、换机要重新报码）→ 报厂商换激活码 → 粘这里点激活"
+            // 【V3.1.0】文案改成"一机一码"口径：现场最常见的误解是"公司那台激活过、拷到现场就能用"，
+            //   但设备码绑的是本机硬件指纹，换机必然要重新报码 —— 界面必须把这点说清楚。
+            //   运行时真正的文案由 ActivationForm.ApplyLanguage() 按 I18n 覆写（这里只是设计器默认值）。
             //
             this.lblHint.Font = new System.Drawing.Font("Microsoft YaHei", 9F);
             this.lblHint.ForeColor = System.Drawing.Color.Gray;
@@ -189,7 +192,7 @@ namespace IrisVision.Views
             this.lblHint.Name = "lblHint";
             this.lblHint.Size = new System.Drawing.Size(348, 36);
             this.lblHint.TabIndex = 6;
-            this.lblHint.Text = "把设备码报给厂商换激活码，粘贴到上面点激活。设备码在本机 30 天内有效。";
+            this.lblHint.Text = "设备码一机一码：每台电脑都不同，换机需重新报码。30 天内有效。";
             //
             // btnActivate
             // 蓝色主按钮"激活"：回车触发（Form.AcceptButton），逻辑在 BtnActivate_Click

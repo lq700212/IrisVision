@@ -201,7 +201,8 @@ namespace IrisVision.Views
         // 授权计时器（V2.17.0 引入；V2.18.4 判定源换成 ECDsa LicenseGate，节奏不变）：
         // Windows.Forms.Timer，1 小时一格，在 UI 线程重算授权状态：
         // 试用到期/未激活/指纹不符 → 置灰【设置】→【系统配置】菜单项并提醒一次；
-        // 不阻断启动、不拦生产（PLC/相机/扫码照跑）；
+        // 【V3.0.25 口径反转】不再只是"置灰一个菜单项、检测照跑"——未激活会**停止与现场设备通讯**
+        // （汇川 PLC 不监听 502 / 相机不建连 / S7-300 不写 DB1 / 扫码枪不连），产线无法生产。
         // 【设置】按钮与【软件授权】菜单项永不置灰（置灰了就进不去授权=死锁）。
         private System.Windows.Forms.Timer _licenseTimer;
 
@@ -755,8 +756,10 @@ namespace IrisVision.Views
 
             // ③'' 软件授权（V2.17.0 引入；V2.18.4 换 ECDsa LicenseGate 体系）：
             // 初始化产品身份（IRIS 0x4952）+ 后台预热设备指纹（WMI 几百毫秒，不能卡 UI）+
-            // 启动一小时定时器。启动阶段不弹窗、不阻断——未激活只是把【设置】→【系统配置】
-            // 菜单项置灰，生产检测照常；弹窗提醒发生在每小时巡检和用户点【设置】→【软件授权】时。
+            // 启动一小时定时器。启动阶段不弹窗（开机不打扰操作员），但**通讯闸是 fail-closed**：
+            // 判定出来之前设备通讯一律暂缓（宁可晚连几秒，也不给未判定开口子），
+            // 判定为无效则**停止与现场设备通讯**（V3.0.25 起，产线无法生产）。
+            // 弹窗提醒发生在每小时巡检和用户点【设置】→【软件授权】时。
             LicenseRuntime.Initialize();
             LicenseRuntime.WarmupAsync();
             _licenseTimer = new System.Windows.Forms.Timer(this.components);

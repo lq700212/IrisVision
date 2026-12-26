@@ -66,8 +66,12 @@ namespace IrisVision.Views
             lblDeviceCode.Text = I18n.T("设备码:", "Device Code:");
             lblActCode.Text = I18n.T("激活码:", "Activation Code:");
             lblHint.Text = I18n.T(
-                "把设备码报给厂商换激活码，粘贴到上面点激活。设备码在本机 30 天内有效。",
-                "Send the device code to the vendor, paste the activation code above and click Activate. The device code stays valid for 30 days.");
+                // 【V3.1.0】文案改为讲清"一机一码"——现场最常见的误解是"我在公司激活过、
+                // 拷到现场就能用"，但设备码绑的是**本机硬件指纹**（MachineGuid + 主板/磁盘/CPU 序列号），
+                // 换一台电脑指纹就不同、旧码直接判"指纹不符" → 必须重新报码。
+                // 所以这里必须明说"每台电脑都不同、换机要重新报码"。
+                "设备码一机一码：每台电脑都不同，换机需重新报码。30 天内有效。",
+                "One code per PC: each machine has its own device code; re-submit it when replacing the PC. Valid for 30 days.");
             btnActivate.Text = I18n.T("激活", "Activate");
             btnClose.Text = I18n.T("关闭", "Close");
             // 英文标签长（"Activation Code:" 约 95px，中文标签位宽 61 装不下），

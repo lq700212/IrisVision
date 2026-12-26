@@ -2353,7 +2353,7 @@ html[data-motion="off"] *::after{animation:none!important;transition:none!import
                data-w="1440" data-h="900" data-states="default"
                data-galaxy="Cards,Forms,Notifications,Tooltips"
                data-desc="设备码 + 激活码两件事。已激活时以大状态卡收口，未激活时激活输入框是第一焦点。"
-               data-points="设备码可一键复制，客户报码不用手抄|激活成功关窗即重查，不用重启|未激活只灰系统配置，不拦生产">
+               data-points="设备码可一键复制，客户报码不用手抄|激活成功关窗即重查，不用重启|一机一码：换机必须重新报码|未激活即停止现场通讯，产线无法生产">
         <div class="app">
           <header class="app-bar">
             <div class="app-logo">IV</div>
@@ -2370,7 +2370,7 @@ html[data-motion="off"] *::after{animation:none!important;transition:none!import
               <div class="ah-v">永久授权 · 已激活</div>
               <div class="ah-d">授权产品：光阑视界 IrisVision（0x4952） · 绑定本机设备指纹 · 激活于 2026-11-28</div>
               <div class="row" style="gap:16px;margin-top:6px;font-size:10.5px;opacity:.92">
-                <span>● 启动无闸</span><span>● 不拦生产</span><span>● 无点数 / 到期限制</span><span>● 换机需重新签发</span>
+                <span>● 一机一码</span><span>● 未激活即停通讯</span><span>● 无点数 / 到期限制</span><span>● 换机需重新签发</span>
               </div>
             </div>
 
@@ -2420,8 +2420,9 @@ html[data-motion="off"] *::after{animation:none!important;transition:none!import
                   <div class="card-h"><span class="ci"></span><b>常见问题</b></div>
                   <div class="hintline" style="line-height:1.95;margin-top:6px">
                     <b style="color:var(--fg)">换了电脑怎么办？</b><br>把新设备码报给厂商，重新签发一个激活码；旧码不能在新机器使用。<br><br>
-                    <b style="color:var(--fg)">重装系统会掉授权吗？</b><br>不会。设备指纹取硬件序列，系统重装后设备码不变。<br><br>
-                    <b style="color:var(--fg)">未激活会影响生产吗？</b><br>不会。仅【系统配置】置灰并每小时提醒一次，PLC / 相机 / 扫码枪照常运行。<br><br>
+                    <b style="color:var(--fg)">重装系统会掉授权吗？</b><br>指纹取硬件序列（MachineGuid + 主板/磁盘/CPU），重装系统设备码通常不变；换硬件（换主板/换系统盘）会变，需重新签发。<br><br>
+                    <b style="color:var(--fg)">未激活会影响生产吗？</b><br><b style="color:var(--ng)">会。</b>未激活时上位机<b>停止与现场设备通讯</b>（PLC 不监听 502、相机不建连、S7-300 不写 DB1、扫码枪不连），产线无法生产；激活后自动恢复、无需重启。<br><br>
+                    <b style="color:var(--fg)">现场设备不在线能激活吗？</b><br>能。授权判定纯本地（读本机激活记录 + 验签 + 比对本机指纹），不联网、不依赖现场设备。<br><br>
                     <b style="color:var(--fg)">激活码能转发给别人吗？</b><br>不能。激活码绑定本机设备指纹，一码一机；换机必须重新签发。<br><br>
                     <b style="color:var(--fg)">授权状态存在哪？</b><br>MainSetting\LicenseState.ini（不入库）+ 注册表防回拨水位，主程序只内置公钥。
                   </div>
