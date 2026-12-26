@@ -6,7 +6,7 @@
 它派两台基恩士相机切程序开拍，每张图一个 OK/NG 徽标落进大屏窗口矩阵，
 判定立刻写回 PLC 放行，图片按 SN 全量归档。**
 
-![version](https://img.shields.io/badge/version-V3.0.23-blue)
+![version](https://img.shields.io/badge/version-V3.0.25-blue)
 ![framework](https://img.shields.io/badge/-.NET%20Framework%204.7.2%20WinForms-5C2D91?logo=dotnet)
 ![language](https://img.shields.io/badge/language-C%23%207.3-239120?logo=csharp)
 ![platform](https://img.shields.io/badge/platform-Windows-0078D6?logo=windows)
@@ -274,6 +274,16 @@ PLC 写 40001=1（扫码请求）
 > （托管侧 `IntegrityGuard` 独立验签 + `.text` 全段比对），发布链改**七步**并加 ConfuserEx 1.6.0 第二层
 > （anti tamper + constants + ctrl flow，不改名）；`integrity.dat` 改用**独立完整性密钥**（`tools/IntegrityKey/`，
 > 与激活码私钥分离）并带 `VERSION` 行。详见 `CHANGELOG.md` V3.0.21。
+>
+> **V3.0.25 授权管控增强（未激活即停止现场通讯）+ 协议规则收口到 native**：
+> ① **授权门禁加严**：未激活 / 试用到期 / 指纹不符 / 完整性校验失败 →
+> **上位机不与任何现场设备通讯**（汇川 PLC 不再监听 502、基恩士相机不建连、S7-300 不写 DB1、扫码枪不连），
+> 产线无法生产。统一放行口 `LicenseRuntime.CommsAllowed`；**【设置】与【软件授权】永不置灰**（防死锁）；
+> **激活后自动恢复通讯、无需重启**（实测约 1 秒）。
+> **⚠️ 升级前必须确认现场设备都已激活，否则升级即停产**（详见 `CHANGELOG.md` V3.0.25「现场影响」）。
+> ② **协议规则收口**：型号寄存器的托管兜底副本收进 `Services/PlcModelPackFallback.cs`
+> 并整个文件 `#if DEBUG` → Release 产物里**不存在第二份协议规则**；native 不可用时型号区清 0（fail-safe）。
+> ③ **已知未做**：S7-300 侧条码（`String[18]`）与大端 REAL 编解码仍在托管（native 只覆盖 PLC 侧六项）。
 >
 > **V3.0.23 完整性校验按项目隔离（项目专属完整性密钥 + `IRISVISION-INTEGRITY-V1` 清单头）**：
 > `integrity.dat` 的签名私钥此前与 RFIDPostPro 等项目**共用同一把**（任一方泄露 → 全部失守），

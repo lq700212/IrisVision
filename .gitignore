@@ -61,3 +61,7 @@ packages/
 
 # CodeGraph 代码索引（本地生成的索引产物，不入库）
 .codegraph/
+
+# Python 字节码缓存（py_compile / 导入时生成，纯产物，不入库）
+__pycache__/
+*.pyc

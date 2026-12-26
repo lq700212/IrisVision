@@ -2320,6 +2320,30 @@ SubDirs 为空时用模型默认含 `{相机}` 的四层 `{年月日}/{SN}/{相�
 
 > 本部分保留原 `通讯接入.md` 的版本演进记录，最新在前。
 
+- V3.0.25（2026-12-26，授权管控增强：未激活即停止现场通讯 + 协议规则收口到 native）：
+  - **改动一 · 授权管控（行为反转，⚠️ 现场必读）**：未激活 / 试用到期 / 指纹不符 / 完整性校验失败 →
+    **上位机不与任何现场设备通讯**（汇川 PLC 不再监听 502、基恩士相机不建连、S7-300 不写 DB1、扫码枪不连），
+    产线无法生产。统一放行口 = `LicenseRuntime.CommsAllowed`（= 既有 `IsAllowed`）；
+    五道闸 = `PlcService.EnsureConnected` / `KeyenceIV4Camera.EnsureConnected` /
+    `S7RelayService.EnsureConnected` / `ScannerTcpService.Worker` / `ConnectionMonitor.Tick`
+    （最后一道负责**主动断开已连设备** —— 授权可能在运行中失效）。**死锁防护不动**：
+    【设置】与【软件授权】永不置灰。**激活后自动恢复通讯，无需重启**（实测约 1 秒）。
+  - **⚠️ 现场影响**：升级前必须确认**每台现场设备都已激活**，否则升级后直接停产。
+    现象定位：设备连不上时看主界面左下状态栏或日志 `[授权] 通讯闸` 那几行。
+    旧文案「生产检测不受影响」已删除（现在是错的）。
+  - **改动二 · 协议规则收口**：型号寄存器的托管兜底副本移到 `Services/PlcModelPackFallback.cs`
+    并**整个文件 `#if DEBUG`** → Release 编译期产出零类型，**发布产物里不存在第二份协议规则**
+    （物理级收口）。Release 下 native 不可用 → 型号序号与型号区**一起清 0**（fail-safe，宁停线不产错货）。
+  - **验证**：黑盒实测（启动真实 exe、`KX_DEV_LICENSE=0` 模拟未激活）：未激活组 **502 端口监听数 = 0**、
+    无 PLC 建站日志、相机**一个报文都没发**；对照组监听数 = 1 且 1 秒内自动恢复。
+    产物级断言：Release 版 exe 字节扫描确认不含 `PlcModelPackFallback`、含 `PackAsciiToRegisters`。
+    回归新增 `TestLicenseCommsGate`（行为 5 条 + 源码锚点 5 条，隔离临时 ini 与测试注册表根）。
+  - **已知未做**：S7-300 侧条码（`String[18]`）与大端 REAL 编解码**仍在托管**
+    （`Utils/S7SignalCodec.cs`）—— native 只覆盖 PLC 侧六项，S7 侧下沉待做（需改共享库 + 10 宿主评估）。
+  - **发布链配套**：e2e 门禁新增「授权注入」（`E2eLicenseTool.cs`）—— 用厂商签发私钥**现场签激活码**
+    写进被测目录的 `MainSetting\LicenseState.ini`，否则未激活的被测程序会拒绝一切通讯、
+    e2e 三通道全挂。**绝不用"测试后门"**（宿主里的放行开关在混淆后的发布版里同样存在）。
+    注入记录写在被测目录里，测完随 `MainSetting` 一起被还原 → 不污染发布目录。
 - V3.0.23（2026-12-26，完整性校验按项目隔离：项目专属完整性密钥 + `IRISVISION-INTEGRITY-V1` 清单头）：
   - **问题**：完整性签名私钥此前与 RFIDPostPro 等项目**共用同一把**（任一方泄露 → 全部共用项目一起失守），清单首行也共用 `RFIDPOSTPRO-INTEGRITY-V1`（排障易误判拿错版本）。
   - **改动**：生成**本项目专属**完整性密钥对（私钥 `tools\IntegrityKey\*.key`，DPAPI 保护、gitignore 排除、只在厂商电脑；公钥 `tools\IntegrityKey\integrity-pubkey.txt` 入库）；库升级 **V2.11.7**（完整性 header 与公钥改为**构建期注入**，托管侧生成 `KxIntegrityConfig.cs`、native 侧经 `build-native.ps1` 编译，**两侧同源**）；清单首行改 `IRISVISION-INTEGRITY-V1`；发布链断言改造（构建前 3 条 + 构建后 2 条"真正固化进程序集的值"校验）。

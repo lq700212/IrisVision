@@ -62,7 +62,13 @@ namespace IrisVision.Utils
 
         /// <summary>
         /// 型号字符串 → 寄存器数组（每寄存器 2 个 ASCII 字符、高字节在前、尾部补 0）。
-        /// native 不可用时返回 false，由调用方走托管兜底（并已记 Warn）。
+        /// 规则在 native 内（KxSecurityNative 序号 26 `KxLicPlcPackModel`），托管只转发。
+        /// native 不可用时返回 false（不抛异常）。
+        /// 【V3.0.24 托管兜底收口】调用方的处置已分叉：
+        ///   • Debug 构建 → 走同口径托管兜底（`PlcModelPackFallback`，Release 下不存在）；
+        ///   • **Release（发布版）→ 没有任何托管兜底**，由 `PlcService.WriteProductModel`
+        ///     把型号序号与型号区**一起清 0**（fail-safe：宁可让 PLC 读到空型号停线，
+        ///     也不按上一个型号继续生产出错的货）。
         /// </summary>
         public static bool TryPackModel(string model, int registerCount, out ushort[] registers)
         {

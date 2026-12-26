@@ -207,6 +207,16 @@ namespace IrisVision.Services
         public bool EnsureConnected()
         {
             if (_disposed) return false;
+            // 【V3.0.25 授权管控增强】未激活 → 不与汇川 PLC 通讯。
+            // 放在最前面（早于 "_listening && _network != null 就 return true" 的早退分支）：
+            //   ① 未激活时**不新建**从站监听（根本不听 502 端口，PLC 主站连不上）；
+            //   ② 已连接后授权失效（试用到期/指纹变化/每小时巡检翻面）时，把已建立的
+            //      从站网络**真的断开** —— 否则"授权已失效但连接还在"等于管控形同虚设。
+            if (!LicenseRuntime.CommsAllowed)
+            {
+                DisconnectForLicense();
+                return false;
+            }
             lock (_lock)
             {
                 if (_listening && _network != null) return true;
@@ -303,6 +313,39 @@ namespace IrisVision.Services
                     }
                     return false;
                 }
+            }
+        }
+
+        /// <summary>
+        /// 【V3.0.25 新增】因授权无效而断开与汇川 PLC 的通讯（**不销毁服务，只断连接**）。
+        ///
+        /// 【为什么"断开"不能省】
+        ///   授权可能在软件运行期间失效（试用到期、设备指纹变化、完整性校验翻面），
+        ///   若只拦"新建连接"，已建立的从站监听会一直挂着 —— PLC 侧照样能读写寄存器、
+        ///   上位机照样在写结果，等于"授权已失效但管控没生效"。所以必须把连接真的断掉，
+        ///   PLC 主站会感知到断连并重试，但本端已不再监听 → 连不进来。
+        ///
+        /// 【为什么复用 V2.14.23 那套清理顺序】
+        ///   释放网络必须调 _network.Dispose()（NModbus 会停 TcpListener 并逐个关闭已连入的
+        ///   master TCP 会话）；只 Stop listener 的话已 accept 的 master socket 会残留，
+        ///   PLC 主站会以为连接还活着、不重连新从站。这套顺序在 EnsureConnected 里已踩过坑，
+        ///   这里照抄，不要简化。
+        /// </summary>
+        public void DisconnectForLicense()
+        {
+            lock (_lock)
+            {
+                bool wasActive = _listening || _network != null || _listener != null;
+                if (!wasActive) return;   // 已经是断开态：不重复清理、不重复打日志（每 2 秒会被调一次）
+                try { _cts?.Cancel(); } catch { }
+                try { _network?.Dispose(); } catch { }
+                try { _listener?.Stop(); } catch { }
+                StopMasterPoll();
+                CancelScanAudit();   // V3.0.10：停掉待执行的延迟回读复查，防它落到重建后的新从站
+                _cts = null; _listener = null; _network = null; _slave = null; _dataStore = null;
+                _listening = false;
+                SetConnected(false);   // 触发连接状态边沿事件 → 标题栏 PLC 灯转红
+                LogHelper.Warn("授权无效：已断开与汇川 PLC 的通讯（从站监听已停止，PLC 主站将无法连入）");
             }
         }
 
@@ -581,26 +624,42 @@ namespace IrisVision.Services
         ///   ② 型号 ASCII 字符串 → `ProductModelAddress` 起（默认索引 8 = 协议 40008，连续
         ///      ProductModelLen 个寄存器），编码规则见 `PackAsciiToRegisters`（V2.15.17 抽公共）。
         /// 型号为空时序号与型号区都写 0（PLC 读到空型号），不崩。
+        ///
+        /// 【V3.0.24 改动：native 打包失败时序号与型号区一起清 0】
+        ///   打包规则只在 native；native 不可用（发布包缺 dll / 被隔离 / 被篡改 → 守卫失败）
+        ///   时，Release 版没有托管兜底，只能"不写型号"。此时**必须把序号也清 0**：
+        ///   若只清型号区、序号仍写真实值，PLC 侧会看到"序号=2（U171-A）但型号字符串是空的"
+        ///   这种半截状态 —— 现场按序号查到的型号与实际读到的名字对不上，比彻底清 0 更难排查，
+        ///   而且 PLC 可能仍按序号选型继续跑。清 0 = 明确"上位机没给型号"，让 PLC 侧能拒绝生产。
         /// </summary>
         /// <param name="model">产品型号（如 "Z121-A"），超长自动截断</param>
-        /// <returns>从站就绪(true)/未就绪(false)</returns>
+        /// <returns>true=已写入；false=从站未就绪，或 native 协议层不可用（型号区已清 0）</returns>
         public bool WriteProductModel(string model)
         {
             lock (_lock)
             {
                 if (_dataStore?.HoldingRegisters == null) return false;
 
+                // ② 型号 ASCII（协议 40008 起）：寄存器数钳位 1~20 防异常配置，打包走公共方法
+                int len = Math.Max(1, Math.Min(20, _cfg.ProductModelLen));
+                ushort[] regs;
+                bool packed = TryPackAsciiToRegisters(model, len, out regs);
+                if (!packed)
+                {
+                    // native 不可用：型号区写全 0（= 明确"未配置"），且下面的序号也一并清 0。
+                    regs = new ushort[len];
+                }
+
                 // ① 型号序号（协议 40007）：查"型号→序号"映射，命中写序号、未命中写 0
                 int modelIndex = ResolveModelIndex(model);
+                if (!packed) modelIndex = 0;   // 打包失败 → 序号一起清 0（避免半截状态）
                 if (_cfg.ProductModelIndexAddress > 0)
                     WriteLocal(_cfg.ProductModelIndexAddress, (ushort)modelIndex);
 
-                // ② 型号 ASCII（协议 40008 起）：寄存器数钳位 1~20 防异常配置，打包走公共方法
-                int len = Math.Max(1, Math.Min(20, _cfg.ProductModelLen));
-                WriteLocalMulti(_cfg.ProductModelAddress, PackAsciiToRegisters(model, len));
+                WriteLocalMulti(_cfg.ProductModelAddress, regs);
                 // V3.0.22：型号下发留痕（native 审计封印；型号字符串本身不进日志）
                 ProtocolAudit.AuditModelWrite(len);
-                return true;
+                return packed;
             }
         }
 
@@ -612,31 +671,64 @@ namespace IrisVision.Services
         ///
         /// 【V3.0.22 协议下沉】打包**规则**已下沉到 native（KxSecurityNative 序号 26
         /// `KxLicPlcPackModel`）：协议细节不再留在托管程序集里，脱壳也读不到，
-        /// 改托管代码也改不动打包规则。native 不可用（未发布版/加载失败）时走下面的
-        /// 托管兜底并记一次 Warn——**兜底只为现场不停线**，正常发布版永远走 native。
+        /// 改托管代码也改不动打包规则。
+        ///
+        /// 【V3.0.24 托管兜底收口（本次改动）】之前 native 不可用时还有一份**托管兜底副本**
+        /// （发布版也带着它）→ "协议规则只在 native"这条承诺打折：逆向者读托管 IL 就能看懂
+        /// 型号打包规则。现在：
+        ///   • **Release（发布版）**：**没有任何托管兜底** —— 本方法在 native 不可用时返回全 0，
+        ///     由调用方（WriteProductModel）把型号序号与型号区**一起清 0**。
+        ///     编译期就剔除，发布产物里根本不存在这份规则（物理级收口，不是靠约定）。
+        ///   • **Debug（开发版）**：保留同口径兜底（见 `PlcModelPackFallback`，该文件整体
+        ///     被 `#if DEBUG` 包住，Release 编译产出零个类型），保证开发机没编译出
+        ///     `KxSecurityNative.dll` 时仍能写型号、不卡住开发链路。
+        ///   两条路径的口径**逐字节一致**，由回归用例（TestRunner ㊷ 组）持续比对守着。
+        ///
+        /// 【native 不可用 = 部署事故，按 fail-safe 处理】
+        ///   典型成因：发布包缺 `KxSecurityNative.dll`、被安全软件隔离、或被篡改导致守卫失败。
+        ///   此时**宁可让 PLC 明确读到"没有型号"（停线）**，也不要按上一个型号继续生产出错的货
+        ///   —— 所以是"清 0"而不是"保持旧值"。
         /// </summary>
         /// <param name="text">待写入的字符串（null 安全，按空串处理=全 0）</param>
         /// <param name="regCount">目标寄存器个数（调用方已钳位）</param>
+        /// <returns>寄存器数组；native 不可用且为 Release 构建时返回全 0（= 明确"未配置"）</returns>
         private static ushort[] PackAsciiToRegisters(string text, int regCount)
         {
-            ushort[] nativeRegs;
-            if (ProtocolAudit.TryPackModel(text, regCount, out nativeRegs))
-            {
-                return nativeRegs;
-            }
-            LogHelper.Warn("[协议] native 型号打包不可用，本次走托管兜底（发布版不应出现）");
-            ushort[] regs = new ushort[regCount];
-            byte[] bytes = Encoding.ASCII.GetBytes(text ?? "");
-            int charCount = Math.Min(bytes.Length, regCount * 2);
-            for (int i = 0; i < charCount; i++)
-            {
-                ushort v = bytes[i]; // 单字节 ASCII，直接放进高字节；低字节留 0x00
-                if (i % 2 == 0)
-                    regs[i / 2] = (ushort)(v << 8); // 高字节=前一字符
-                else
-                    regs[i / 2] |= v;                // 低字节=后一字符
-            }
-            return regs;
+            ushort[] regs;
+            if (TryPackAsciiToRegisters(text, regCount, out regs)) return regs;
+            return new ushort[Math.Max(0, regCount)];
+        }
+
+        /// <summary>
+        /// 【V3.0.24】按协议把字符串打包成寄存器数组，并**明确告知是否打包成功**。
+        /// 规则只在 native（KxSecurityNative 序号 26 `KxLicPlcPackModel`）；
+        /// Debug 构建另有同口径的托管兜底（`PlcModelPackFallback`，Release 下不存在）。
+        /// </summary>
+        /// <param name="text">待写入的字符串（null 安全，按空串处理=全 0）</param>
+        /// <param name="regCount">目标寄存器个数（调用方已钳位 1~20）</param>
+        /// <param name="registers">打包结果；失败时为 null（由调用方决定写什么）</param>
+        /// <returns>true=打包成功；false=native 不可用（Release 下调用方须按"未配置"处理）</returns>
+        private static bool TryPackAsciiToRegisters(string text, int regCount, out ushort[] registers)
+        {
+            registers = null;
+            if (ProtocolAudit.TryPackModel(text, regCount, out registers)) return true;
+
+#if DEBUG
+            // Debug 开发兜底：native 没就绪时（本地还没编译出 KxSecurityNative.dll 等）
+            // 用同口径的托管实现顶上，保证研发自用版本不会卡在"PLC 读不到型号"。
+            // 【这段代码在 Release 编译期被完全剔除 —— 发布产物里不存在第二份协议规则。】
+            LogHelper.Warn("[协议] native 型号打包不可用，Debug 构建走托管兜底");
+            registers = PlcModelPackFallback.Pack(text, regCount);
+            return true;
+#else
+            // Release 发布版：**不写任何托管协议规则**。此处只报最严重级别的错，
+            // 具体"写什么"由调用方决定（本工程选择：型号序号与型号区一起清 0）。
+            LogHelper.Error("[协议] native 型号打包不可用（发布版无托管兜底，型号规则只在 native）：" +
+                            "请检查发布包内 KxSecurityNative.dll 是否齐全/被改/被安全软件隔离。" +
+                            "本次不写型号，PLC 侧会读到空型号（宁停线也不按旧型号生产错货）。");
+            registers = null;
+            return false;
+#endif
         }
 
         /// <summary>

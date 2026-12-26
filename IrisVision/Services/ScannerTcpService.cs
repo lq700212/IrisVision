@@ -120,6 +120,18 @@ namespace IrisVision.Services
         {
             while (!_disposed)
             {
+                // 【V3.0.25 授权管控增强】未激活 → 不与扫码枪通讯。
+                // 放在循环开头（而不是 Open 里）：Open 只起线程、线程常驻，
+                // 若在 Open 里拦，激活后线程永远不会起来、必须重启软件才能恢复通讯；
+                // 放这里则"未激活 → 不连、已连则断开、激活后自动连回"，与其它设备一致。
+                // 开销说明：native 内部有 15~60 秒随机窗口缓存，本查询绝大多数命中缓存（微秒级）。
+                if (!LicenseRuntime.CommsAllowed)
+                {
+                    DisconnectForLicense();
+                    Thread.Sleep(200);
+                    continue;
+                }
+
                 NetworkStream stream;
                 lock (_lock)
                 {
@@ -148,6 +160,25 @@ namespace IrisVision.Services
 
                 // 阻塞读流：直到断流/超时/Dispose。返回后下一轮循环自动重连。
                 ReadLoop(stream);
+            }
+        }
+
+        /// <summary>
+        /// 【V3.0.25 新增】因授权无效而断开与扫码枪的通讯（不销毁服务，只断连接）。
+        /// 边沿日志：只在"确实从已连接断开"时记一条（Worker 每 200ms 会调一次，无条件打会刷屏）。
+        /// </summary>
+        private void DisconnectForLicense()
+        {
+            lock (_lock)
+            {
+                bool wasActive = _tcp != null || _stream != null;
+                if (!wasActive) return;   // 已断开：不重复清理、不重复打日志
+                try { _stream?.Dispose(); } catch { }
+                _stream = null;
+                try { _tcp?.Close(); } catch { }
+                _tcp = null;
+                SetConnected(false);   // 触发连接状态边沿事件 → 标题栏扫码枪灯转红
+                LogHelper.Warn($"授权无效：已断开与扫码枪的通讯 {_cfg.IpAddress}:{_cfg.Port}");
             }
         }
 

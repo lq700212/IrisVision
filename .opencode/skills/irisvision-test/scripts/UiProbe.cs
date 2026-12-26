@@ -103,10 +103,37 @@ internal static class UiProbe
     }
 
     [STAThread]
+    /// <summary>
+    /// 【V3.0.25 新增】测试进程启动前的授权环境准备（与 TestRunner 同一口径）。
+    /// <para><b>为什么必须有</b>：Debug 构建的"90 天自动授权兜底"是**懒生效**的 ——
+    /// 库内 `ApplyDebugTrialLicense()` 只在 `LicenseGate.Refresh()` 里被调用。
+    /// V3.0.25 起各通讯建连入口都加了授权闸（未激活 → 不建连），测试进程启动时
+    /// 一次 Refresh 都没跑过 → 闸门会把需要建站的探针拦掉。</para>
+    /// <para><b>隔离红线</b>：Refresh 会写状态文件与注册表，必须先把
+    /// `StateIniPathOverride` / `RegRootOverride` 指向临时目录 + 测试专用注册表根，
+    /// <b>绝不碰真实的 LicenseState.ini 与真实注册表根</b>。</para>
+    /// </summary>
+    private static void PrepareTestLicenseEnvironment()
+    {
+        try
+        {
+            string tmp = Path.Combine(Path.GetTempPath(), "irisv_uiprobe_lic_" + Guid.NewGuid().ToString("N").Substring(0, 8));
+            Directory.CreateDirectory(tmp);
+            LicenseGate.StateIniPathOverride = Path.Combine(tmp, "LicenseState.ini");
+            LicenseGate.RegRootOverride = @"Software\IrisVisionTest\LicenseUiProbe";
+            LicenseRuntime.Refresh();
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine("[WARN] 探针授权环境准备失败（可能影响建站类探针）：" + ex.Message);
+        }
+    }
+
     private static int Main(string[] args)
     {
         Console.OutputEncoding = Encoding.UTF8;
         ParseOnlyArg(args);
+        PrepareTestLicenseEnvironment();
         var sw = System.Diagnostics.Stopwatch.StartNew();
         try { RunAll(); }
         catch (Exception ex)

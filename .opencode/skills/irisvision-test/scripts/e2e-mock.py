@@ -853,6 +853,63 @@ def kill_stale_processes():
 
 
 # ─────────────────────────── 产物目录隔离（备份/恢复） ───────────────────────────
+def find_issuer_key():
+    """找激活码签发私钥（厂商内部文件，绝不入库、绝不进发布包）。
+
+    优先 <仓库根>/ThirdParty/kaleidoscope/Tools/LicenseIssuer/bin/{Debug,Release} 下的
+    私钥文件（**扩展名是 .dat**，DPAPI 保护格式；不同版本可能是 .key，两个都探）。
+    退化到 %USERPROFILE%/.irisvision/ 下的同名文件。
+    **排除含 integrity 的** —— 那是完整性签名私钥，签不出激活码，用错会直接验签失败。
+    """
+    repo = Path(__file__).resolve().parents[4]
+    cands = []
+    for cfg in ("Debug", "Release"):
+        d = repo / "ThirdParty" / "kaleidoscope" / "Tools" / "LicenseIssuer" / "bin" / cfg
+        if d.is_dir():
+            for pat in ("*.dat", "*.key"):
+                cands += [p for p in sorted(d.glob(pat))
+                          if "integrity" not in p.name.lower()]
+    home = Path(os.environ.get("USERPROFILE", ".")) / ".irisvision"
+    if home.is_dir():
+        for pat in ("*.dat", "*.key"):
+            cands += [p for p in sorted(home.glob(pat))
+                      if "integrity" not in p.name.lower()]
+    return cands[0] if cands else None
+
+
+def inject_license(app, tool):
+    """【V3.0.25】用厂商签发私钥现场签一个激活码 → 写 app\\MainSetting\\LicenseState.ini。
+
+    为什么必须有：V3.0.25 起**未激活的软件不与任何现场设备通讯**（汇川 PLC 不监听 502、
+    相机不建连、S7-300 不写 DB1、扫码枪不连）→ 被测程序会拒绝一切通讯，e2e 的三通道
+    握手全部失败。这里走的是**与现场完全相同的真实签名判定路径**（不是"测试后门"：
+    宿主代码里没有任何测试放行开关/环境变量，那种后门在混淆后的发布版里同样存在）。
+
+    返回 True=注入成功；False=跳过/失败（调用方要给出明确提示，避免误导性的断言失败）。
+    """
+    if not tool or not os.path.isfile(tool):
+        log("[授权注入] 跳过：未提供授权注入工具（--license-tool）")
+        return False
+    key = find_issuer_key()
+    if key is None:
+        log("[授权注入] 跳过：找不到激活码签发私钥"
+            "（ThirdParty\\kaleidoscope\\Tools\\LicenseIssuer\\bin\\*.key）")
+        return False
+    try:
+        r = subprocess.run([str(tool), str(app), str(key)],
+                           capture_output=True, text=True, timeout=120)
+    except Exception as ex:
+        log(f"[授权注入] 调用工具失败：{ex}")
+        return False
+    out = (r.stdout or "").strip()
+    err = (r.stderr or "").strip()
+    if r.returncode != 0:
+        log(f"[授权注入] 失败：{err or out}")
+        return False
+    log(f"[授权注入] {out}")
+    return True
+
+
 def isolate_app_state(app, work, restore):
     """
     把产物目录的运行时状态（Config/Logs/MainSetting）整体移进工作目录，
@@ -977,6 +1034,10 @@ def main():
                              "归档落 NG 目录 / S7 Result=2.0）")
     parser.add_argument("--no-restore", action="store_true",
                         help="不备份/恢复产物目录原有 Config/Logs/MainSetting（仅干净测试副本可用）")
+    parser.add_argument("--license-tool", default="",
+                        help="授权注入工具路径（E2eLicenseTool.exe）：用厂商签发私钥现场签一个"
+                             "激活码写进被测目录的 LicenseState.ini。V3.0.25 起未激活的软件"
+                             "不与任何现场设备通讯 → 不注入则被测程序拒绝一切通讯、e2e 必挂")
     parser.add_argument("--keep", action="store_true", help="保留工作目录（默认删除，便于事后排查）")
     args = parser.parse_args()
 
@@ -1037,6 +1098,18 @@ def main():
             srv.start()
         time.sleep(0.5)
 
+        # ── V3.0.25 授权注入（必须在启动被测程序之前）──────────────────────────────
+        # 未激活的软件**不与任何现场设备通讯**（V3.0.25 起）：汇川 PLC 不监听 502、
+        # 相机不建连、S7-300 不写 DB1、扫码枪不连 → 被测程序会拒绝一切通讯，e2e 必挂。
+        # 这里用厂商签发私钥**现场签一个激活码**写进被测目录的 LicenseState.ini，
+        # 让被测程序走与现场完全相同的真实判定路径放行（不是"测试后门"）。
+        # 激活记录写在被测目录的 MainSetting 里 → 测完随 MainSetting 一起被还原/删除，
+        # 不污染发布目录。
+        if not inject_license(app, args.license_tool):
+            log("[授权注入] 未生效：被测程序会因未激活拒绝一切通讯（V3.0.25 起），e2e 必然失败")
+            log("  → 授权注入是 e2e 的前置条件，请检查上面 [授权注入] 行的具体原因")
+            log("     （没有 --license-tool / 找不到签发私钥 / 工具编译失败 / 激活被守卫拒绝）")
+            return 3
         log(f"启动被测程序 {app.name}\\{EXE_NAME}")
         proc = subprocess.Popen([str(app / EXE_NAME)], cwd=str(app))
         try:

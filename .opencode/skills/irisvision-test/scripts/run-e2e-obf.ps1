@@ -177,6 +177,84 @@ if ($S7Live) { $pyArgs += "--s7-live" }
 if ($NG) { $pyArgs += "--ng" }
 if ($Keep) { $pyArgs += "--keep" }
 
+# ── 【V3.0.25 新增】授权注入工具（e2e 专用）────────────────────────────────────────
+# 【为什么必须有这一步】V3.0.25 起，未激活的软件**不与任何现场设备通讯**
+#   （汇川 PLC 不监听 502、相机不建连、S7-300 不写 DB1、扫码枪不连）。
+#   而 e2e 跑的是 **Release 混淆产物** —— Release 没有 Debug 构建的"90 天自动授权兜底"
+#   （那是 #if DEBUG 编译进去的），于是被测程序会因"未激活"拒绝一切通讯 → e2e 三通道全挂。
+# 【怎么解决】用**厂商的激活码签发私钥**现场签一个激活码、写进被测目录的 LicenseState.ini
+#   → 被测程序读到有效授权 → 通讯放行 → e2e 才能真正验通讯链路。
+#   **绝不用"测试后门"**（宿主里的测试放行开关/环境变量在混淆后的发布版里同样存在，
+#   等于把管控门禁变成可绕过的假门禁）。这里走的是与现场完全相同的真实签名判定路径。
+# 【工具的运行时依赖】原生授权核 KxSecurityNative.dll 只在**进程 BaseDirectory** 找，
+#   且只有 x64（32 位进程加载必失败）→ 工具编成 x64、且把 native 与未混淆的
+#   Kaleidoscope.Security.dll 拷到工具同一目录。
+$licenseTool = ""
+$licenseToolDir = Join-Path $env:TEMP ("IrisVision_e2e_lic_" + $PID)
+try {
+    # ★ 用 $PSScriptRoot（本脚本的脚本目录变量名）而不是 $scriptDir ——
+    #   写错变量名不会立刻报错：Join-Path $null "..." 只是返回怪路径，
+    #   异常又被 catch 吞掉 → 表现是「工具没编出来、--license-tool 没传给 python、
+    #   被测程序因未激活拒绝一切通讯」，根因离现场很远（本次真实踩过）。
+    $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..\..\..")).Path
+    $cscPath = "D:\Program Files\Microsoft Visual Studio\18\Enterprise\MSBuild\Current\Bin\Roslyn\csc.exe"
+    $fullCodec = Join-Path $repoRoot "ThirdParty\kaleidoscope\Kaleidoscope\Security\LicenseCodec.Full.cs"
+    $fullIssuer = Join-Path $repoRoot "ThirdParty\kaleidoscope\Kaleidoscope\Security\LicenseIssuerCore.cs"
+    # ★ 用 **Debug 版** 的库程序集与原生核，不是 Release：
+    #   Release 版的 IntegrityGuard 要求目录里有 integrity.dat（缺清单 → 拒绝激活），
+    #   而本工具运行在临时目录里、没有清单 → 激活必被守卫拒绝。
+    #   Debug 版（#if DEBUG）无清单时跳过校验，且**签名验证逻辑与 Release 完全同源**
+    #   （验签 / 产品隔离 / 指纹 / 挑战都在 native 里，Debug 版一样跑）——
+    #   我们要的就是"一份真实签名的激活记录落进被测目录的 ini"，由被测程序（Release）去放行。
+    $secDll = Join-Path $repoRoot "ThirdParty\kaleidoscope\Kaleidoscope.Security\bin\Debug\Kaleidoscope.Security.dll"
+    $nativeDll = Join-Path $repoRoot "ThirdParty\kaleidoscope\native\KxSecurityNative\bin\Debug\KxSecurityNative.dll"
+    # Kaleidoscope.Security 依赖 Kaleidoscope.Core（日志层等）→ 工具目录要一并放，否则 FileNotFoundException
+    $coreDll = Join-Path $repoRoot "ThirdParty\kaleidoscope\Kaleidoscope.Core\bin\Debug\Kaleidoscope.Core.dll"
+    if ((Test-Path -LiteralPath $cscPath) -and (Test-Path -LiteralPath $fullCodec) -and
+        (Test-Path -LiteralPath $fullIssuer) -and (Test-Path -LiteralPath $secDll) -and
+        (Test-Path -LiteralPath $nativeDll) -and (Test-Path -LiteralPath $coreDll)) {
+        New-Item -ItemType Directory -Path $licenseToolDir -Force | Out-Null
+        $licenseTool = Join-Path $licenseToolDir "E2eLicenseTool.exe"
+        # 两步编译（照 tests.ps1 的先例）：
+        #   ① 先把「签发/编解码全量实现」编成独立 dll（LicenseCodec.Full.cs + LicenseIssuerCore.cs）——
+        #      它们与 Kaleidoscope.Security.dll 里的精简版 LicenseCodec **同名**，
+        #      必须用 extern alias（KxFull）隔离，否则 CS0430 类型歧义。
+        #   ② 再编 exe，/r:KxFull=<那个 dll>。
+        # /platform:x64 必须：原生授权核只有 x64，32 位进程加载它必失败
+        # （与宿主 exe 的 Prefer32Bit=false 同一原因）。
+        $kxFullDll = Join-Path $licenseToolDir "cc_e2e_kxfull.dll"
+        & $cscPath /nologo /target:library /platform:x64 /codepage:65001 "/out:$kxFullDll" `
+            /r:System.dll /r:System.Core.dll /r:System.Security.dll `
+            $fullCodec $fullIssuer 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $kxFullDll)) {
+            Write-Host "[授权注入] 全量实现 dll 编译失败 → 无法现场签发激活码"
+            $licenseTool = ""
+        }
+        else {
+            & $cscPath /nologo /target:exe /platform:x64 /codepage:65001 "/out:$licenseTool" `
+                /r:System.dll /r:System.Core.dll /r:System.Security.dll `
+                "/r:KxFull=$kxFullDll" "/r:$secDll" `
+                (Join-Path $PSScriptRoot "E2eLicenseTool.cs") 2>&1 | Out-Null
+        }
+        if ($licenseTool -ne "" -and $LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $licenseTool)) {
+            Copy-Item -LiteralPath $secDll -Destination (Join-Path $licenseToolDir "Kaleidoscope.Security.dll") -Force
+            Copy-Item -LiteralPath $nativeDll -Destination (Join-Path $licenseToolDir "KxSecurityNative.dll") -Force
+            Copy-Item -LiteralPath $coreDll -Destination (Join-Path $licenseToolDir "Kaleidoscope.Core.dll") -Force
+            $pyArgs += @("--license-tool", $licenseTool)
+            Write-Host "[授权注入] 工具就绪（现场签发激活码 → 写被测目录 LicenseState.ini）"
+        }
+        else {
+            Write-Host "[授权注入] 工具编译失败 → e2e 会因未激活拒绝通讯而失败（V3.0.25 起）"
+        }
+    }
+    else {
+        Write-Host "[授权注入] 依赖缺失（csc/库源码/Security.dll/native）→ 无法现场签发激活码"
+    }
+}
+catch {
+    Write-Host ("[授权注入] 准备失败（这会导致 e2e 因未激活拒绝通讯而失败）：" + $_.Exception.ToString())
+}
+
 # ── 前置检查 4：S7Live 需要 python-snap7（S7 协议模拟器）──
 if ($S7Live) {
     & $pyExe -c "import snap7" 2>$null
@@ -192,6 +270,8 @@ if ($S7Live) {
 & $pyExe @pyArgs
 $e2eExit = $LASTEXITCODE
 Remove-Item -LiteralPath $templateCopy -Force -ErrorAction SilentlyContinue
+# 清理授权注入工具的临时目录（里面是现编的 exe/dll + 厂商私钥的引用，不留残余）
+if ($licenseToolDir -ne "") { Remove-Item -LiteralPath $licenseToolDir -Recurse -Force -ErrorAction SilentlyContinue }
 if ($e2eExit -ne 0) {
     exit $e2eExit
 }

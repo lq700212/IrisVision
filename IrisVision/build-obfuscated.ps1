@@ -309,6 +309,29 @@ try {
         throw ("固化进程序集的完整性公钥与仓库公钥文件不一致（长度 {0} vs {1}）。`n  发布版会因验签失败被判未激活，禁止继续！" -f $mPub.Groups[1].Value.Length, $PubKeyB64.Length)
     }
     Write-Host ("  完整性隔离配置已固化进程序集：header={0}，公钥长度={1}" -f $mHdr.Groups[1].Value, $mPub.Groups[1].Value.Length)
+
+    # ---- 【V3.0.24 物理级断言】发布版 exe 里不得存在托管协议兜底类型 ----
+    # 【为什么要在产物级查】"型号打包规则只在 native"这条承诺，Release 版的物理载体就是
+    #   "发出去的包里没有第二份托管规则"。源码断言（TestRunner ㊷ 组 ⑦）只保证"现在没写错"，
+    #   这里保证"**发出去的包**里真的没有" —— 两者都要有，缺一就是纸面承诺。
+    #   （若有人把兜底挪回 PlcService.cs 或去掉 #if DEBUG，源码断言会红；本断言则保证
+    #    就算源码断言被绕过，实际产物也拦得住。）
+    # 【怎么查】.NET 元数据里的类型名是 UTF-8 明文，未混淆的 Release 版 exe 里可直接搜到。
+    #   同时**反向断言** "PackAsciiToRegisters" 存在 —— 证明扫描本身有效，
+    #   防止"扫描逻辑坏了导致永远通过"这种假绿（这是本工程 V3.0.23 踩过的坑类别）。
+    $releaseExe = Join-Path $ReleaseDir "IrisVision.exe"
+    $latin1 = [Text.Encoding]::GetEncoding(28591)   # ISO-8859-1：逐字节映射，不会因非 ASCII 抛异常
+    $releaseText = $latin1.GetString([IO.File]::ReadAllBytes($releaseExe))
+    if ($releaseText.Contains("PlcModelPackFallback")) {
+        throw ("发布版 exe 里仍存在托管协议兜底类型 PlcModelPackFallback！`n" +
+               "  型号打包规则会随包发布（反编译即可读懂），违背「协议规则只在 native」的承诺。`n" +
+               "  查 Services\PlcModelPackFallback.cs 的 #if DEBUG 是否被去掉。")
+    }
+    if (-not $releaseText.Contains("PackAsciiToRegisters")) {
+        throw ("发布版 exe 里连 PackAsciiToRegisters 都搜不到 —— 扫描逻辑可能已失效`n" +
+               "  （该类型名在未混淆元数据里应为明文）。为避免「扫描恒通过」的假绿，此处必须中止。")
+    }
+    Write-Host "  物理断言通过：发布版 exe 不含托管协议兜底类型（型号打包规则只在 native）"
 } finally { Pop-Location }
 
 Write-Host "[2/9] 第一层：库统一混淆入口（Obfuscar 2.2.50，5 模块同批改名）..." -ForegroundColor Cyan

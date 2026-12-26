@@ -2961,6 +2961,16 @@ namespace IrisVision.Views
                 if (IsDisposed || Disposing) return;
                 bool allowed = LicenseRuntime.Refresh();
                 _menuSettingsEnabled = allowed;   // V2.18.16：置灰落点从常驻按钮改为"系统配置"菜单项
+                // 【V3.0.25】未激活 → 与现场设备的通讯已被停止（相机 / 汇川 PLC / S7-300 / 扫码枪）。
+                // 启动后给状态栏留一条明确提示：**不弹窗**（开机时不打扰操作员），
+                // 但一定要让现场看得见"设备连不上"是授权原因，而不是设备/网络坏了。
+                if (!allowed)
+                {
+                    ShowStatusMessage(
+                        I18n.T("未激活：已停止与相机 / PLC / 扫码枪通讯，请从【设置】→【软件授权】激活",
+                               "Not activated: device communication stopped. Please activate via Settings -> Activation"),
+                        AppTheme.ResolveForeColor(Color.Red));
+                }
             }
             catch { /* 重查永不拖垮主窗 */ }
         }
@@ -2969,7 +2979,11 @@ namespace IrisVision.Views
         /// 授权巡检（V2.17.0 引入，1 小时一次；V2.18.4 判定源换 ECDsa LicenseGate）。
         /// 先 Refresh 重算全链（验签/产品隔离/指纹/挑战/到期/回拨水位），再按
         /// IsProductionAllowed 置灰或解灰【系统配置】菜单项；不可用时弹窗提醒一次。
-        /// 生产检测不受影响（PLC/相机/扫码照跑），【设置】按钮与【软件授权】永不置灰。
+        /// 【V3.0.25 授权管控增强：口径反转】未激活时不再只是"置灰一个菜单项、检测照跑"——
+        /// 现在会**停止与现场设备（汇川 PLC / 基恩士相机 / S7-300 中转 / 扫码枪）的通讯**，
+        /// 未激活期间上位机不向现场发任何报文。现场升级前务必确认设备已激活，
+        /// 否则升级后会直接停产（详见 CHANGELOG V3.0.25「现场影响」）。
+        /// 【设置】按钮与【软件授权】菜单项**永不置灰**（否则进不去授权窗口 = 死锁）。
         /// Forms.Timer 在 UI 线程触发，可直接操作控件/弹窗，无需 Invoke。
         /// </summary>
         private void LicenseTimer_Tick(object sender, EventArgs e)
@@ -2981,12 +2995,24 @@ namespace IrisVision.Views
                 _menuSettingsEnabled = allowed;   // V2.18.16：落点改为"系统配置"菜单项
                 if (allowed) return;
 
+                // 【V3.0.25】未激活 → 现场设备通讯已被停止：状态栏留一条明确提示
+                //（操作员第一眼能看出"设备连不上"是授权原因，不是设备坏了）。
+                ShowStatusMessage(
+                    I18n.T("未激活：已停止与相机 / PLC / 扫码枪通讯，请从【设置】→【软件授权】激活",
+                           "Not activated: device communication stopped. Please activate via Settings -> Activation"),
+                    AppTheme.ResolveForeColor(Color.Red));
+
                 string reason = LicenseRuntime.LastReason;
                 string detail = string.IsNullOrEmpty(reason) ? "" : ("\n" + reason);
                 MessageBox.Show(
                     I18n.T(
-                        "软件授权不可用，请联系厂商（主界面【设置】→【软件授权】）。生产检测不受影响。" + detail,
-                        "Software license unavailable, please contact the vendor (Settings -> Activation). Production is not affected." + detail),
+                        "软件授权不可用：**已停止与现场设备（相机 / PLC / 扫码枪）的通讯**，产线无法生产。\n" +
+                        "请从主界面【设置】→【软件授权】完成激活，激活后会自动恢复通讯、无需重启软件。\n" +
+                        "如需现场支持请联系厂商。" + detail,
+                        "Software license unavailable: communication with field devices (camera / PLC / scanner) " +
+                        "has been STOPPED, so the line cannot run.\n" +
+                        "Please activate via Settings -> Activation; communication resumes automatically, no restart needed.\n" +
+                        "Contact the vendor for on-site support." + detail),
                     I18n.T("软件授权", "Software Activation"),
                     MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
@@ -3005,7 +3031,9 @@ namespace IrisVision.Views
         /// 不再因 dev 身份跳去开发者模式；操作员（Operator）提示无权限。
         /// 开发者专属的调试入口独立为【设置】→【软件调试】（见 OpenDeveloperMode）。</para>
         /// <para>未激活置灰说明：未激活/试用到期/指纹不符时授权巡检把"系统配置"菜单项置灰
-        /// （_menuSettingsEnabled=false），生产检测不受影响；【设置】入口与【软件授权】永不置灰。</para>
+        /// （_menuSettingsEnabled=false）；【设置】入口与【软件授权】永不置灰（否则进不去授权=死锁）。
+        /// <b>【V3.0.25 口径反转】</b>未激活时不再只是"置灰一个菜单项" —— 现在会
+        /// <b>停止与现场设备（相机 / 汇川 PLC / S7-300 / 扫码枪）的通讯</b>，产线无法生产。</para>
         /// </summary>
         private void OpenSettings()
         {

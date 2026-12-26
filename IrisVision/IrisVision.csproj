@@ -309,6 +309,10 @@
     <Compile Include="Models\AppConfig.cs" />
     <Compile Include="Models\WindowData.cs" />
     <Compile Include="Services\PlcService.cs" />
+    <!-- 【V3.0.24】型号寄存器打包的托管兜底：**整个文件被 #if DEBUG 包住**，
+         Release 编译期产出零个类型 → 发布产物里不存在第二份协议规则（规则只在 native）。
+         Debug 下保留同口径实现，保证研发机没编译出 KxSecurityNative.dll 时仍能写型号。 -->
+    <Compile Include="Services\PlcModelPackFallback.cs" />
     <Compile Include="Services\KeyenceIV4Camera.cs" />
     <Compile Include="Services\ImageStore.cs" />
     <Compile Include="Services\ScannerService.cs" />

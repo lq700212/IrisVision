@@ -1088,6 +1088,19 @@ namespace IrisVision.Services
             lock (_lock)
             {
                 if (_disposed) return false;
+                // 【V3.0.25 授权管控增强】未激活 → 不与 S7-300 通讯（MES 中转链路）。
+                // 放在 "已连接就 return true" 之前：未激活时既不新建连接，
+                // 也会把已建立的连接真的关掉（否则授权已失效、DB1 还在被写，等于管控没生效）。
+                if (!LicenseRuntime.CommsAllowed)
+                {
+                    if (_s7 != null || _connected)
+                    {
+                        ClosePlcNoLock();
+                        _connected = false;
+                        LogHelper.Warn("授权无效：已断开与 S7-300 的通讯（MES 中转停止写入 DB1）");
+                    }
+                    return false;
+                }
                 if (_s7 != null && _connected) return true;
 
                 // 退避未到：本轮直接跳过（不打日志，防刷屏）

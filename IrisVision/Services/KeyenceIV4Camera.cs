@@ -673,6 +673,15 @@ namespace IrisVision.Services
         public bool EnsureConnected()
         {
             if (_disposed) return false; // 已释放：后台心跳/重连直接放弃
+            // 【V3.0.25 授权管控增强】未激活 → 不与相机通讯。
+            // 放在最前面（早于"已连接就 return true"的早退分支）：
+            //   ① 未激活时**不新建** TCP 连接（连相机 IP 的报文一个都不发）；
+            //   ② 已连接后授权失效时把连接真的断开 —— 否则"授权失效但连接还在"等于管控形同虚设。
+            if (!LicenseRuntime.CommsAllowed)
+            {
+                DisconnectForLicense();
+                return false;
+            }
             // 整体串行化：杜绝并发 Close/重建 _tcp 时对旧引用 EndConnect 造成空引用
             lock (_lock)
             {
@@ -717,6 +726,33 @@ namespace IrisVision.Services
                     }
                     return false;
                 }
+            }
+        }
+
+        /// <summary>
+        /// 【V3.0.25 新增】因授权无效而断开与相机的通讯（不销毁服务，只断连接）。
+        ///
+        /// 【为什么必须有"断开"】
+        ///   授权可能在运行期间失效（试用到期/指纹变化）。若只拦"新建连接"，
+        ///   已建立的 TCP 连接会一直挂着 —— 相机侧仍能收到 T2/PW 等指令，等于管控没生效。
+        ///   断开后相机侧也会感知到连接消失（下次触发会失败）。
+        ///
+        /// 【边沿日志】只在"确实从已连接断开"时记一条 —— 本方法每 2 秒会被心跳调一次，
+        ///   无条件打日志会刷屏。
+        /// </summary>
+        public void DisconnectForLicense()
+        {
+            lock (_lock)
+            {
+                bool wasActive = _tcp != null || _stream != null;
+                if (!wasActive) return;   // 已断开：不重复清理、不重复打日志
+                try { _stream?.Dispose(); } catch { }
+                _stream = null;
+                try { _tcp?.Close(); } catch { }
+                _tcp = null;
+                _lastProgramNo = -1;   // 连接断过，程序缓存不可信（下次连上必须重发 PW）
+                SetConnected(false);   // 触发连接状态边沿事件 → 标题栏相机灯转红
+                LogHelper.Warn($"授权无效：已断开与相机的通讯 {_cfg.IpAddress}:{_cfg.CommandPort}");
             }
         }
 

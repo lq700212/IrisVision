@@ -142,6 +142,7 @@ internal static class TestRunner
     private static int Main(string[] args)
     {
         ParseOnlyArg(args);
+        PrepareTestLicenseEnvironment();
         var sw = System.Diagnostics.Stopwatch.StartNew();
         try { RunAll(); }
         catch (Exception ex)
@@ -220,7 +221,166 @@ internal static class TestRunner
         if (Want("TestCameraChannelDecouple")) TestCameraChannelDecouple(); // ㊵ V3.0.12 相机通道握手即释放/跨相机并行/同相机挂起/出图提速
         if (Want("TestPlcMasterWriteTrace")) TestPlcMasterWriteTrace(); // ㊶ V3.0.13 PLC 主站写入追踪（BeforeWrite 事件 → 值变化日志）
         if (Want("TestProtocolAudit"))      TestProtocolAudit();      // ㊷ V3.0.22 协议语义下沉 native（换算/打包/结果码/握手判定/审计封印）+ 完整性巡检探针
+        if (Want("TestLicenseCommsGate"))   TestLicenseCommsGate();   // ㊱ V3.0.25 授权管控增强（未激活 → 停止与相机/汇川 PLC/S7-300/扫码枪通讯）
         if (Want("TestI18n"))               TestI18n();               // ⑧ 放最后（改全局语言状态）
+    }
+
+    // ───────────────────────── ㊱ V3.0.25 授权管控增强：未激活 → 停止现场通讯 ─────────────────────────
+    /// <summary>
+    /// 【V3.0.25 新增】测试进程启动前的授权环境准备。
+    ///
+    /// 【为什么必须有这一步（V3.0.25 引入的真实回归）】
+    ///   Debug 构建的"90 天自动授权兜底"是**懒生效**的：库内 `ApplyDebugTrialLicense()` 只在
+    ///   `LicenseGate.Refresh()` 里被调用，置位的 `mDebugTrialApplied` 才会让
+    ///   `IsProductionAllowed()` 直接返回 true。
+    ///   而 V3.0.25 起 PLC/相机/S7/扫码枪的建连入口都加了授权闸（未激活 → 不建连），
+    ///   **测试进程启动时一次 Refresh 都没跑过 → 闸门把"真建站"类用例拦掉了**
+    ///   （实测：㊶ 组「真建站成功」FAIL）。
+    ///
+    /// 【隔离红线（绝不能省）】
+    ///   这一步会调 `LicenseRuntime.Refresh()`，它会**写状态文件与注册表**。所以必须先把
+    ///   `LicenseGate.StateIniPathOverride` / `RegRootOverride` 指向**临时目录 + 测试专用注册表根**，
+    ///   **绝不碰真实的 `MainSetting\LicenseState.ini` 与真实注册表根**（AGENTS.md 回归锁）。
+    ///   本方法只做"准备"，各测试组自己的隔离（如 ㊱ 组）仍各自覆盖并在 finally 恢复。
+    /// </summary>
+    private static void PrepareTestLicenseEnvironment()
+    {
+        try
+        {
+            string tmp = Path.Combine(Path.GetTempPath(), "irisv_testlic_" + Guid.NewGuid().ToString("N").Substring(0, 8));
+            Directory.CreateDirectory(tmp);
+            LicenseGate.StateIniPathOverride = Path.Combine(tmp, "LicenseState.ini");
+            LicenseGate.RegRootOverride = @"Software\IrisVisionTest\LicenseRunner";
+            // 跑一次 Refresh：Debug 构建的自动授权兜底在这里生效 → 通讯闸放行 → 建站类用例可跑。
+            // （Release 构建的测试进程没有兜底，会被判未激活 —— 那才是真实发布态，
+            //   但本工程的回归流程固定跑 Debug，故此处只保证 Debug 路径可用。）
+            LicenseRuntime.Refresh();
+            Console.WriteLine("[授权环境] CurrentState=" + LicenseGate.CurrentState
+                + "  LastReason=" + LicenseGate.LastReason
+                + "  IsProductionAllowed=" + LicenseGate.IsProductionAllowed());
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine("[WARN] 测试授权环境准备失败（可能影响建站类用例）：" + ex.Message);
+        }
+    }
+
+    // ───────────────────────── ㊱ V3.0.25 授权管控增强：未激活 → 停止现场通讯 ─────────────────────────
+    // 【验什么】V3.0.25 把授权门禁从"只置灰菜单项"改成"未激活即停止与现场设备通讯"，
+    //   涉及汇川 PLC（从站监听 502）、基恩士相机（TCP）、S7-300 中转（MES 上报）、扫码枪（TCP）。
+    //   本组用例会：
+    //   ① 行为：用**隔离的**授权状态（临时 ini + 临时注册表根 + 关掉 Debug 兜底）模拟"未激活"，
+    //      断言通讯闸确实关闭、阻断原因非空；
+    //   ② 源码锚点：四个通讯入口 + 心跳调度器都必须有闸，且都有"已连接要主动断开"的实现
+    //      （只拦新建连接是不够的：授权运行期间失效时旧连接还在 = 管控没生效）；
+    //   ③ 旧口径防回退：主界面不得再出现"生产检测不受影响"这句错误文案。
+    // 【隔离红线】绝不用真实 LicenseState.ini / 真实注册表根（AGENTS.md 回归锁）。
+    /// <summary>
+    /// 【V3.0.25 新增】需要"真建站"的用例在开始前调用：确保授权闸是放行的。
+    /// <para><b>为什么需要</b>：V3.0.25 起各通讯建连入口（PlcService/相机/S7/扫码枪）
+    /// 都有授权闸，未激活就不建连。而测试进程里的授权状态会被授权类用例临时改动
+    /// （如 ㉑ 组会关掉 Debug 兜底来验"未激活不放行"），库的 `mDebugTrialApplied`
+    /// 是全局 static 标志、只能靠再 Refresh 一次恢复。
+    /// 本方法把这个"恢复"做成显式调用，避免以后新增用例时踩同一个坑
+    /// （实测踩过：`-Module plc` 单跑全绿、全量跑却 FAIL，根因就是这里）。</para>
+    /// <para><b>隔离</b>：沿用 <see cref="PrepareTestLicenseEnvironment"/> 建立的临时状态文件
+    /// 与测试专用注册表根，绝不碰真实授权记录。</para>
+    /// </summary>
+    private static void EnsureCommsAllowedForTests()
+    {
+        try
+        {
+            LicenseRuntime.Refresh();
+            if (!LicenseRuntime.CommsAllowed)
+            {
+                Console.WriteLine("[WARN] 授权闸未放行（LastReason=" + LicenseRuntime.LastReason
+                    + "）—— 真建站类用例可能失败；请检查前面的授权用例是否恢复了兜底状态。");
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine("[WARN] 恢复授权放行状态失败：" + ex.Message);
+        }
+    }
+
+    private static void TestLicenseCommsGate()
+    {
+        Group("㊱ V3.0.25 授权管控增强（未激活 → 停止与相机 / 汇川 PLC / S7-300 / 扫码枪通讯）");
+
+        // ── ① 行为：隔离授权状态模拟"未激活" ──
+        string tmp = Path.Combine(Path.GetTempPath(), "irisv_gate_" + Guid.NewGuid().ToString("N").Substring(0, 8));
+        string oldIni = LicenseGate.StateIniPathOverride;
+        string oldReg = LicenseGate.RegRootOverride;
+        string oldEnv = Environment.GetEnvironmentVariable("KX_DEV_LICENSE");
+        try
+        {
+            Directory.CreateDirectory(tmp);
+            // 隔离点：状态文件进临时目录、注册表根换成测试专用根（绝不碰真实授权记录）
+            LicenseGate.StateIniPathOverride = Path.Combine(tmp, "LicenseState.ini");
+            LicenseGate.RegRootOverride = @"Software\IrisVisionTest\LicenseGate";
+            // 关掉 Debug 构建的 90 天自动授权兜底 → 模拟真实的"未激活"现场
+            Environment.SetEnvironmentVariable("KX_DEV_LICENSE", "0");
+
+            bool allowed = LicenseRuntime.Refresh();
+            Check("未激活：授权不放行（兜底已关 + 无激活记录）", !allowed);
+            Check("未激活：通讯闸关闭（CommsAllowed=false）", !LicenseRuntime.CommsAllowed);
+            Check("未激活：通讯阻断原因非空（现场能看到为什么）",
+                !string.IsNullOrEmpty(LicenseRuntime.CommsBlockReason));
+            Check("判定完成后 LicenseDetermined=true", LicenseRuntime.LicenseDetermined);
+            // 放行时（这里是未激活）阻断原因必须能说清楚是"未激活"而不是空串
+            Check("阻断原因包含可读信息（非空白）",
+                !string.IsNullOrWhiteSpace(LicenseRuntime.CommsBlockReason));
+        }
+        finally
+        {
+            try { LicenseGate.StateIniPathOverride = oldIni; } catch { }
+            try { LicenseGate.RegRootOverride = oldReg; } catch { }
+            try
+            {
+                if (oldEnv == null) Environment.SetEnvironmentVariable("KX_DEV_LICENSE", null);
+                else Environment.SetEnvironmentVariable("KX_DEV_LICENSE", oldEnv);
+            } catch { }
+            try { if (Directory.Exists(tmp)) Directory.Delete(tmp, true); } catch { }
+            // 恢复现场真实授权状态（本组刚把 native 的 ini/注册表指向临时路径，这里同步回来）
+            try { LicenseRuntime.Refresh(); } catch { }
+        }
+
+        // ── ② 源码锚点：五个通讯相关文件都必须有闸 + 主动断开 ──
+        string repoRoot = Path.GetFullPath(Path.Combine(
+            AppDomain.CurrentDomain.BaseDirectory, @"..\..\.."));
+        string[] files = new string[]
+        {
+            @"IrisVision\Services\PlcService.cs",
+            @"IrisVision\Services\KeyenceIV4Camera.cs",
+            @"IrisVision\Services\S7RelayService.cs",
+            @"IrisVision\Services\ScannerTcpService.cs",
+            @"IrisVision\Services\ConnectionMonitor.cs",
+        };
+        int withGate = 0;
+        foreach (string rel in files)
+        {
+            string full = Path.Combine(repoRoot, rel);
+            string text = File.Exists(full) ? File.ReadAllText(full, Encoding.UTF8) : "";
+            if (text.Contains("LicenseRuntime.CommsAllowed")) withGate++;
+            else Check("通讯入口缺少授权闸：" + rel, false);
+        }
+        Check("五个通讯入口（汇川 PLC / 相机 / S7-300 / 扫码枪 / 心跳调度）都有授权闸",
+            withGate == files.Length);
+
+        // 「已连接要主动断开」——只拦新建连接是不够的（授权运行中失效时旧连接还在）
+        string plcText = File.ReadAllText(Path.Combine(repoRoot, @"IrisVision\Services\PlcService.cs"), Encoding.UTF8);
+        string camText = File.ReadAllText(Path.Combine(repoRoot, @"IrisVision\Services\KeyenceIV4Camera.cs"), Encoding.UTF8);
+        Check("PlcService 有 DisconnectForLicense（授权失效时真的断链）",
+            plcText.Contains("public void DisconnectForLicense"));
+        Check("KeyenceIV4Camera 有 DisconnectForLicense（授权失效时真的断链）",
+            camText.Contains("public void DisconnectForLicense"));
+
+        // ── ③ 旧口径防回退：主界面不得再说"生产检测不受影响" ──
+        string mainText = File.ReadAllText(Path.Combine(repoRoot, @"IrisVision\Views\MainForm.cs"), Encoding.UTF8);
+        Check("MainForm 不再出现旧口径文案『生产检测不受影响』",
+            !mainText.Contains("生产检测不受影响"));
+        Check("MainForm 有未激活提示（现场知道设备为什么不连）",
+            mainText.Contains("已停止与相机 / PLC / 扫码枪通讯"));
     }
 
     // ───────────────────────── ㊷ V3.0.22 协议语义下沉 native + 协议审计 ─────────────────────────
@@ -243,19 +403,31 @@ internal static class TestRunner
         Eq("协议号(索引0)=40000", 40000, ProtocolAudit.ProtocolNo(0));
         Eq("协议号(索引7)=40007", 40007, ProtocolAudit.ProtocolNo(7));
 
-        // ② 型号打包：native 结果必须与宿主既有实现逐字节一致
-        string[] models = new string[] { "Z121", "U171-A", "AB20260820001", "", "X" };
+        // ② 型号打包：native 结果必须与【Debug 托管兜底本体】逐字节一致
+        //    【V3.0.24 修正一条"假对比"】原实现拿 `PlcService.PackAsciiToRegisters` 当参照，
+        //    但那个方法内部**也走 native** → 等于"native 比 native"，无论托管规则怎么改都会通过，
+        //    根本验不到等价性（等于没有守门）。现在参照对象改成托管兜底**本体**
+        //    （PlcModelPackFallback.Pack；该类型只在 Debug 编译存在，Release 下反射找不到 → 跳过逐字节比对）。
+        Type fbType = Type.GetType("IrisVision.Services.PlcModelPackFallback, IrisVision");
+        MethodInfo fbPack = fbType == null ? null
+            : fbType.GetMethod("Pack", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+        Check("Debug 构建存在托管兜底类型（Release 编译下应不存在 → 反射找不到才对）", fbPack != null);
+
+        string[] models = new string[] { "Z121", "U171-A", "AB20260820001", "", "X", "中A" };
         foreach (string model in models)
         {
             for (int regCount = 1; regCount <= 6; regCount++)
             {
                 ushort[] nativeRegs;
                 bool ok = ProtocolAudit.TryPackModel(model, regCount, out nativeRegs);
-                ushort[] legacy = (ushort[])InvokePrivateStatic(typeof(PlcService), "PackAsciiToRegisters", model, regCount);
                 Check("型号[" + model + "/" + regCount + "] native 打包成功", ok && nativeRegs != null);
-                Check("型号[" + model + "/" + regCount + "] native 与既有实现逐字节一致",
-                    nativeRegs != null && legacy != null && nativeRegs.Length == legacy.Length &&
-                    Enumerable.Range(0, legacy.Length).All(i => nativeRegs[i] == legacy[i]));
+                if (fbPack != null)
+                {
+                    var fb = (ushort[])fbPack.Invoke(null, new object[] { model, regCount });
+                    Check("型号[" + model + "/" + regCount + "] native 与 Debug 托管兜底逐字节一致",
+                        nativeRegs != null && fb != null && nativeRegs.Length == fb.Length &&
+                        Enumerable.Range(0, fb.Length).All(i => nativeRegs[i] == fb[i]));
+                }
             }
         }
 
@@ -293,6 +465,37 @@ internal static class TestRunner
         string reason = "";
         bool probeOk = IntegrityProbe.SelfCheck(out reason);
         Check("完整性巡检探针能给出结论", probeOk || !string.IsNullOrEmpty(reason));
+
+        // ⑦ 【V3.0.24 防回退】托管兜底必须被彻底收口到 Debug —— 源码级四条断言。
+        //    【为什么要有】"协议规则只在 native"这条承诺靠的是**物理剔除**，不是靠约定；
+        //    只要有人把兜底挪回主文件、或把 #if DEBUG 去掉，发布版又会带上一份协议规则，
+        //    而这种回退在运行时**完全看不出来**（行为一致），只有源码/产物级断言拦得住。
+        //    （产物级断言在发布链 build-obfuscated.ps1 里：扫 Release 版 exe 的类型名。）
+        string repoRoot = Path.GetFullPath(Path.Combine(
+            AppDomain.CurrentDomain.BaseDirectory, @"..\..\.."));
+        string plcSvcPath = Path.Combine(repoRoot, @"IrisVision\Services\PlcService.cs");
+        string fbPath = Path.Combine(repoRoot, @"IrisVision\Services\PlcModelPackFallback.cs");
+        string csprojPath2 = Path.Combine(repoRoot, @"IrisVision\IrisVision.csproj");
+        Check("源码锚点：PlcService.cs 可读", File.Exists(plcSvcPath));
+        Check("源码锚点：PlcModelPackFallback.cs 可读", File.Exists(fbPath));
+
+        string plcSvcText = File.Exists(plcSvcPath) ? File.ReadAllText(plcSvcPath, Encoding.UTF8) : "";
+        // ① 主文件里**不得**再有手工 ASCII 打包（Encoding.ASCII.GetBytes）
+        Check("PlcService.cs 已无托管手工打包（Encoding.ASCII.GetBytes）",
+            !plcSvcText.Contains("Encoding.ASCII.GetBytes"));
+        // ② 主文件里必须保留 DEBUG 分支与兜底调用点（Debug 仍能写型号）
+        Check("PlcService.cs 保留 #if DEBUG 分支与托管兜底调用点",
+            plcSvcText.Contains("#if DEBUG") && plcSvcText.Contains("PlcModelPackFallback.Pack"));
+        // ③ 兜底文件整体被 #if DEBUG 包住（首行 #if DEBUG、末行 #endif）
+        string fbText = File.Exists(fbPath) ? File.ReadAllText(fbPath, Encoding.UTF8) : "";
+        string[] fbLines = fbText.Replace("\r\n", "\n").Split('\n')
+            .Select(l => l.Trim()).Where(l => l.Length > 0).ToArray();
+        Check("PlcModelPackFallback.cs 整体被 #if DEBUG 包住（首行 #if DEBUG / 末行 #endif）",
+            fbLines.Length >= 2 && fbLines[0] == "#if DEBUG" && fbLines[fbLines.Length - 1] == "#endif");
+        // ④ csproj 必须注册该文件（老式 csproj 不显式注册 = 文件不参与编译 = 兜底失效）
+        string csprojText2 = File.Exists(csprojPath2) ? File.ReadAllText(csprojPath2, Encoding.UTF8) : "";
+        Check("IrisVision.csproj 已注册 PlcModelPackFallback.cs",
+            csprojText2.Contains("PlcModelPackFallback.cs"));
     }
 
     // ───────────────────────── ① ASCII 寄存器打包（V2.15.17）─────────────────────────
@@ -341,6 +544,8 @@ internal static class TestRunner
     private static void TestPlcSlaveRoundTrip()
     {
         Group("② PLC 从站读写往返（WriteProductModel/结果寄存器/上电清零）");
+        // 【V3.0.25】真建站要过授权闸 → 先确保授权放行（详见 EnsureCommsAllowedForTests 注释）
+        EnsureCommsAllowedForTests();
         var cfg = new PlcConfig();   // 默认：扫码请求=1 结果=4 序号=7 型号=8/5
         var svc = new PlcService(cfg);
         var tSvc = typeof(PlcService);
@@ -4198,6 +4403,13 @@ internal static class TestRunner
             Environment.SetEnvironmentVariable("KX_DEV_LICENSE", oldEnv);
             try { Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(testReg, false); } catch { }
             try { Directory.Delete(stateDir, true); } catch { }
+            // 【V3.0.25 必须补这一步】本组把 KX_DEV_LICENSE 置 0（关掉 Debug 的 90 天自动授权兜底）
+            // 并调了 LicenseRuntime.Refresh() —— 库内 mDebugTrialApplied（static）是**全局**标志，
+            // Refresh 会把它清成 false，且**没有任何公开接口能直接改回来**。
+            // 不在这里再 Refresh 一次的话：本组之后的所有组都处于"未激活"状态，
+            // 而 V3.0.25 起通讯建连入口都有授权闸 → 需要真建站的用例（② / ㊶）会假失败。
+            // （实测踩过：-Module plc 单跑全绿、全量跑却 FAIL，根因就是这里。）
+            try { LicenseRuntime.Refresh(); } catch { }
         }
     }
 
@@ -7600,6 +7812,9 @@ internal static class TestRunner
     private static void TestPlcMasterWriteTrace()
     {
         Group("㊶ V3.0.13 PLC 主站写入追踪（主站每次写保持寄存器都记值变化：地址/协议号/写前→写入/语义名）");
+
+        // 【V3.0.25】真建站要过授权闸 → 先确保授权放行（详见 EnsureCommsAllowedForTests 注释）
+        EnsureCommsAllowedForTests();
 
         // ── 源码锚点（不依赖建站成败）──
         string repoRoot = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, @"..\..\.."));

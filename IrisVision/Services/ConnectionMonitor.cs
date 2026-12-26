@@ -76,6 +76,25 @@ namespace IrisVision.Services
         {
             if (_disposed) return;
 
+            // ===== 【V3.0.25 授权管控增强】未激活 → 不与现场设备通讯 =====
+            // 这里做两件事：
+            //   ① 主动断开**已经连上**的设备 —— 授权可能在软件运行期间失效
+            //      （试用到期 / 设备指纹变化 / 完整性校验翻面），只拦"新建连接"是不够的；
+            //   ② 直接 return：不再做心跳探测、不再发起重连 —— 未激活期间一个报文都不发。
+            // 【为什么放在这里】本类是唯一"每 2 秒跑一次、且能同时看到全部设备"的调度点，
+            //   放这里一处即可覆盖 PLC + 全部相机；扫码枪有自己的后台线程（同类闸），
+            //   S7-300 走自己的写线程（同类闸）。
+            // 【为什么各服务里还要再放一道闸】本处只覆盖"心跳路径"，
+            //   但协调器/开发者模式/热更重建也会直接调各服务的 EnsureConnected 建连，
+            //   所以每个服务的 EnsureConnected 开头也有同一道闸（两道闸互为补充，缺一不可）。
+            if (!LicenseRuntime.CommsAllowed)
+            {
+                LicenseRuntime.NoteCommsGateTransition();
+                TryDisconnectAllForLicense();
+                return;
+            }
+            LicenseRuntime.NoteCommsGateTransition();
+
             // ===== 每台相机各自心跳/重连 =====
             for (int i = 0; i < _cameras.Count; i++)
             {
@@ -105,6 +124,20 @@ namespace IrisVision.Services
         }
 
         // ===== 边沿日志：事件只在"状态变化"时触发，刚好对应一次明确的断连/恢复 =====
+
+        /// <summary>
+        /// 【V3.0.25 新增】因授权无效，把所有已连接的现场设备断开。
+        /// 各服务自己的"确保断开"入口都是幂等的（已断开就直接返回，不重复清理/不重复打日志），
+        /// 所以这里每 2 秒调一次也不会刷屏。
+        /// </summary>
+        private void TryDisconnectAllForLicense()
+        {
+            try { _plc.DisconnectForLicense(); } catch { }
+            for (int i = 0; i < _cameras.Count; i++)
+            {
+                try { _cameras[i].DisconnectForLicense(); } catch { }
+            }
+        }
 
         private void OnPlcConnectionChanged(object sender, bool connected)
         {
