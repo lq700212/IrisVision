@@ -338,6 +338,8 @@ namespace IrisVision.Services
         //   _idleSinceUtc 在收到任何请求（BeginScanChannel/BeginCameraChannel）时清为 default，
         //   空闲时第一次进入即记起点，之后每满 60s 打一条。
         private DateTime _idleSinceUtc;
+        // 上一次打空闲心跳的时刻（V3.1.2 起也用于算"本段实际间隔"：心跳速率的分母）。
+        // 它只在本方法内被圈定（起点 / 每次满 60s 打日志时），别拿它当"空闲起点"用（那是 _idleSinceUtc）。
         private DateTime _lastIdleLogUtc;
         private const int IdleLogIntervalSec = 60;   // 空闲心跳间隔（秒）；改小会刷屏，改大则失去"活着"证据密度
         private bool _pieceSummaryLogged;       // 整件汇总已打（防每拍结束重复打，BeginScanChannel 复位）
@@ -363,7 +365,9 @@ namespace IrisVision.Services
         // 【盲区B：空闲心跳不含轮询证据】只打"未收到任何请求"分不清"轮询活着但真没请求"与
         //   "轮询走的是降频慢速档（PLC 断线时 SlowPollMs=1000ms）/被拖慢"。本段空闲期内
         //   PollNewRequest 实际执行到"无请求"分支的次数（= 轮询拍数），随心跳一起打出后清零：
-        //   60s 正常约 600 次（PollMs=100ms），明显偏少说明线程被卡过或走了慢速档。
+        //   60s 正常约 600 拍（PollMs=100ms，≈10 次/秒），明显偏少说明线程被卡过或走了慢速档。
+        //   【V3.1.2 口径】它是"每一段"的拍数（打日志即清零），算速率时只能除以"本段间隔"
+        //   （_lastIdleLogUtc 到本次，约 60s），不能除以空闲累计秒数（那会越除越小到 0.0）。
         private long _idlePollCount;
 
         // ── FTP 取图信号加速（V2.13.6 恢复事件驱动）──
@@ -963,14 +967,19 @@ namespace IrisVision.Services
                 _idlePollCount++;           // V3.0.8 盲区B：本拍确实执行到了"无请求"分支
                 if ((nowUtc - _lastIdleLogUtc).TotalSeconds >= IdleLogIntervalSec)
                 {
+                    // 【V3.1.2 修复】速率的分母必须是"本段实际间隔秒数"（上次打心跳→本次，约 60s），
+                    // 不能用下面的 idleSec（自空闲起点起的累计秒数）：分子 _idlePollCount 每段报完清零，
+                    // 分母若一直累计不清零，速率会随空闲时长越除越小（60s≈9.0 → 120s≈4.5 → … → 0.0 次/秒），
+                    // 把"轮询正常"误报成"轮询卡死/降频"，这条诊断信息就废了。
+                    double segmentSec = (nowUtc - _lastIdleLogUtc).TotalSeconds;
                     _lastIdleLogUtc = nowUtc;
                     double idleSec = (nowUtc - _idleSinceUtc).TotalSeconds;
                     long polls = _idlePollCount;
                     _idlePollCount = 0;     // 本条报的是"上一段"的轮询次数，报完重新统计
-                    // 理论轮询次数 = idleSec / PollMs。正常应接近 1.0；明显偏低说明轮询被降频
-                    // （PLC 断线时 PositionTimer 会切 SlowPollMs=1000ms）或某次回调执行超时被跳过。
+                    // 理论轮询次数 = segmentSec / PollMs。正常（PollMs=100ms）应接近 10 次/秒；
+                    // 明显偏低说明轮询被降频（PLC 断线时 PositionTimer 会切 SlowPollMs=1000ms）或某次回调执行超时被跳过。
                     LogHelper.Info($"【件轨迹】#{_pieceSeq} 空闲等待中：已连续 {idleSec:F0}s 未收到任何 PLC 请求"
-                        + $"（本段轮询 {polls} 拍，约 {polls / Math.Max(1.0, idleSec):F1} 次/秒；"
+                        + $"（本段轮询 {polls} 拍，约 {polls / Math.Max(1.0, segmentSec):F1} 次/秒；"
                         + "上位机轮询正常，PLC 未发扫码/拍照请求）"
                         + (_pieceSummaryLogged
                             ? $"，本件 {_pieceExpectedKeys.Count} 点位已全部完成，等 PLC 侧放行/发下一件"

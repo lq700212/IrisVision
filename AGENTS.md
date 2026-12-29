@@ -969,13 +969,18 @@ ProductModelIndexAddress/ProductModelAddress/ProductModelLen/ModelIndexes`）+ �
   **两条受理路径读到请求前都补 `NotePlcReadHealth(true,null)`**，轮询末尾按 `readFail == null` 维持失败态；
   未配请求地址的相机返回 `true + 0` 不算失败（别误报）。② **盲区 B = 心跳不含轮询证据**——
   现打 `本段轮询 N 拍，约 X.X 次/秒`（`_idlePollCount` 计数、报完清零），正常 `PollMs=100ms` 约
-  600 拍/60s ≈ 1.0 次/秒，明显偏少 = 走了 `SlowPollMs=1000ms` 慢速档或被拖住，"没请求"不可信。
+  600 拍/60s ≈ **10 次/秒**（V3.1.2 订正笔误），明显偏少 = 走了 `SlowPollMs=1000ms` 慢速档或被拖住，"没请求"不可信。
+  **【V3.1.2 修复】速率分母必须是"本段实际间隔"（`segmentSec = (nowUtc - _lastIdleLogUtc).TotalSeconds`，约 60s），
+  且在刷新 `_lastIdleLogUtc = nowUtc` 之前取**——旧实现除的是空闲累计 `idleSec`（分子每段清零、分母只增不减），
+  导致日志速率 `9.0 → 4.5 → 3.0 → … → 0.0 次/秒` 越除越小（2026-12-28 现场日志实锤）；"已连续 Xs"才该用累计 `idleSec`。
+  回归：TestRunner ㊲ 组行为断言真实调 `PollNewRequest` 跑两段（第二段空闲约 240s 速率仍 8~12 次/秒）+ 源码防回退两条。
   ③ **盲区 C = 相机发送前排空残留应答静默**——`KeyenceIV4Camera` 排空循环里累加 `staleTotal` +
   前 80 字符摘要（CR/LF→`␍`/`␊`、不可打印→`.`），**仅在 `staleTotal > 0` 时**打 `Warn`
   "排空相机残留应答 N 字节（…属串位迹象）"，无残留零噪音、排空循环与时序不变。
   **三条都是只读观测**：边沿方法体内不得出现 `WriteCameraResult`/`WriteScanResult`/`Begin*Channel`
-  （㊲ 组按方法体切片断言）。回归锚点 = TestRunner ㊲ 组 **46 条**（含 V3.0.8 盲区 A 行为 6 条 +
-  源码契约 8 条；V3.0.18 新增 7 条：单调 NG 账本行为 4 + 源码锚点 3）+ `run-all.ps1 -Module plc`。
+  （㊲ 组按方法体切片断言）。回归锚点 = TestRunner ㊲ 组 **53 条**（含 V3.0.8 盲区 A 行为 6 条 +
+  源码契约 8 条；V3.0.18 新增 7 条：单调 NG 账本行为 4 + 源码锚点 3；V3.1.2 新增 7 条：
+  空闲心跳速率行为 5 + 源码防回退 2）+ `run-all.ps1 -Module plc`。
   **V3.0.13 补最后一层盲区 = PLC 主站写入原始事件**（`PlcService` 订阅 `_dataStore.HoldingRegisters.BeforeWrite`
   += `OnMasterHoldingWrite`）：主站每次写保持寄存器（FC6 单写 / FC16 多写）在 NModbus 从站线程**当场同步回调**，
   不受协调器 100ms 轮询采样限制（PLC 写 1 后毫秒级又写 0 的窄脉冲也能抓到）；只记"值变化"（同值重复写跳过防刷屏），
@@ -1427,7 +1432,7 @@ powershell -ExecutionPolicy Bypass -File ".opencode\skills\irisvision-test\scrip
   `PadPainter`〕的圆外像素 = 该位置渐变且带方向性** / `StyleTabControls` 幂等 + 字体增大自动增高 /
   源码防回退：`ShowBottomDivider` 恒 false、宿主不再出现 `PadPainter =`/透明守卫/自绘切片、
   库仍走自动发现、NumericUpDown 不在原生主题白名单）**、
-  **件轨迹日志（V3.0.7 打底 + V3.0.8 补盲区 + V3.0.16 返回值，共 39 条）：`DescribeCode` 四档 / 真实调
+  **件轨迹日志（V3.0.7 打底 + V3.0.8 补盲区 + V3.0.16 返回值 + V3.1.2 空闲心跳速率修复，共 46 条）：`DescribeCode` 四档 / 真实调
   `LogPieceProgress` 验"1/2 不报完成 →
   跳过(3) 已收拍数=应检数仍缺点位时告警且不报完成（数个数必误判）→ 凑满才报完成 →
   汇总只打一次" / **V3.0.16 返回值 4 条（未凑满/跳过(3) 返回 false、凑满返回 true、同拍重发返回 false）**
@@ -1438,6 +1443,10 @@ powershell -ExecutionPolicy Bypass -File ".opencode\skills\irisvision-test\scrip
   源码契约 8 条（`NotePlcReadHealth(true,null)` ≥2 处 / 读失败留痕带通道 / 边沿方法体无 PLC 写入与
   通道受理 / 心跳带"本段轮询…次/秒" / `_idlePollCount = 0` ≥2 处 / 相机文件可读 /
   `排空相机残留应答`+`串位迹象` / `staleTotal > 0` 守门）**、
+  **V3.1.2 空闲心跳速率行为 5 条（真实反射调 `PollNewRequest` 走空闲分支：产出心跳日志 / 第一段
+  60s 速率 8~12 次/秒 / 第二段空闲累计约 240s 时速率仍 8~12 次/秒〔旧实现≈2.4〕/ "已连续"秒数仍
+  累计约 240s / 字段齐备）+ 源码防回退 2 条（分母必须是 `polls / Math.Max(1.0, segmentSec)`、
+  `segmentSec` 必须在刷新 `_lastIdleLogUtc` 之前取）**、
   **V3.0.9/V3.0.16 扫码结果 40004（㊳ 组 57 条）：V3.0.18 新增 7 条（`_scanResultClearLock` 字段 + 三处入锁源码锚点 + MainForm 失败分支提示/不登记清 0）；行为 37 条——释放分支
   40004 保留 1、`_scanResultWritten` 同步保留、通道释放为 `ChNone`、日志含"扫码结果保留 1 …
   整件检测完成时清零 0；下一件受理时也会兜底清 0"；`BeginScanChannel` 场景 A〔同协调器〕与场景 B

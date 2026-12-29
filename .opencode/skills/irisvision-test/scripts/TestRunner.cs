@@ -6421,6 +6421,30 @@ internal static class TestRunner
             whitelistBody.Length > 0 && !whitelistBody.Contains("NumericUpDown"));
     }
 
+    /// <summary>
+    /// 从空闲心跳日志行解析"约 X.X 次/秒"的数值（解析不到返回 -1）。V3.1.2 盲区B 行为断言用：
+    /// 直接读生产代码打出来的最终日志文本，不做任何公式复算，避免"测试自己算自己"。
+    /// </summary>
+    private static double ParseHeartbeatRate(string line)
+    {
+        if (string.IsNullOrEmpty(line)) return -1;
+        var m = Regex.Match(line, @"约\s*([0-9]+(?:\.[0-9]+)?)\s*次/秒");
+        if (!m.Success) return -1;
+        return double.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>
+    /// 从空闲心跳日志行解析"已连续 Xs"的秒数（解析不到返回 -1）。V3.1.2 盲区B 行为断言用：
+    /// 用来确认修速率分母时没顺手把"已连续空闲多久"改成段秒（它仍应是空闲累计时长）。
+    /// </summary>
+    private static double ParseHeartbeatIdleSeconds(string line)
+    {
+        if (string.IsNullOrEmpty(line)) return -1;
+        var m = Regex.Match(line, @"已连续\s*([0-9]+)s");
+        if (!m.Success) return -1;
+        return double.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
+    }
+
     // ───────────── ㊲ V3.0.7 件轨迹日志族（现场"检测完不放行"排查用）─────────────
     /// <summary>
     /// 件轨迹日志族（V3.0.7 打底 + V3.0.8 补盲区 A/B/C）：把"一件从扫码到整件完成"打成一条可 grep 的时间线，
@@ -6597,6 +6621,80 @@ internal static class TestRunner
             {
                 Kaleidoscope.Utils.LogHelper.LogAction = null;   // 必须复位：后续用例还要落盘
             }
+
+            // ══ ②-c V3.1.2 盲区B 行为：空闲心跳的轮询速率必须按"本段间隔"算 ══════════════
+            // 旧实现分子是"本段 60s 的拍数"（报完清零）、分母却是"自空闲起点起的累计秒数"，
+            // 速率随空闲时长 9.0 → 4.5 → 3.0 → … → 0.0 次/秒越除越小（2026-12-28 现场日志实锤）。
+            // 这里真实反射调用 PollNewRequest（_plc 配真实 PlcService 但未建站 → 读不到数据区，
+            // 正好走空闲心跳分支），连续模拟两个 60s 段：第二段空闲累计已约 4 分钟，
+            // 速率仍必须≈10 次/秒（旧实现只会报约 2.4）。
+            Kaleidoscope.Utils.LogHelper.LogAction = (lv, msg) => captured.Add(msg);
+            try
+            {
+                var fPlc = coordType.GetField("_plc", NF);
+                var fDrained = coordType.GetField("_drained", NF);
+                var fIdleSince = coordType.GetField("_idleSinceUtc", NF);
+                var fIdleLogAt = coordType.GetField("_lastIdleLogUtc", NF);
+                var fIdlePolls = coordType.GetField("_idlePollCount", NF);
+                var fFailSince2 = coordType.GetField("_plcReadFailSinceUtc", NF);
+                var fFailLogAt2 = coordType.GetField("_lastPlcReadFailLogUtc", NF);
+                var fFailWhat2 = coordType.GetField("_plcReadFailWhat", NF);
+                bool hbFields = fPlc != null && fDrained != null && fIdleSince != null
+                    && fIdleLogAt != null && fIdlePolls != null
+                    && fFailSince2 != null && fFailLogAt2 != null && fFailWhat2 != null;
+                Check("盲区B：空闲心跳字段齐备（_plc/_drained/空闲起点/上次打点/拍数）", hbFields);
+                if (hbFields)
+                {
+                    var plcStub = new PlcService(new PlcConfig());   // 未建站：读请求恒失败 → 走空闲分支
+                    fPlc.SetValue(coord, plcStub);
+                    fDrained.SetValue(coord, true);
+                    // 清掉盲区 A 小节留下的失败边沿状态，避免互相干扰
+                    fFailSince2.SetValue(coord, default(DateTime));
+                    fFailLogAt2.SetValue(coord, default(DateTime));
+                    fFailWhat2.SetValue(coord, null);
+
+                    // 第一段：已空闲 180s，距上次打心跳 60s，本段 600 拍（+本拍=601）→ ≈10.0 次/秒
+                    captured.Clear();
+                    fIdleSince.SetValue(coord, DateTime.UtcNow.AddSeconds(-180));
+                    fIdleLogAt.SetValue(coord, DateTime.UtcNow.AddSeconds(-60));
+                    fIdlePolls.SetValue(coord, 600L);
+                    InvokePrivateInstance(coord, "PollNewRequest");
+                    string hb1 = captured.FirstOrDefault(s => s.Contains("空闲等待中") && s.Contains("本段轮询"));
+                    Check("盲区B：PollNewRequest 空闲分支真实产出心跳日志（带已连续秒数与本段拍数）",
+                        hb1 != null && hb1.Contains("已连续 180s") && hb1.Contains("本段轮询 601 拍"));
+                    double rate1 = ParseHeartbeatRate(hb1);
+                    Check("盲区B：第一段 60s 段速率 ≈10 次/秒（实际 " + rate1.ToString("F1") + "）",
+                        rate1 >= 8.0 && rate1 <= 12.0);
+
+                    // 第二段：再等 60s（空闲累计约 240s），本段 580 拍（+本拍=581）→ 仍应 ≈9.7 次/秒。
+                    // ★ 旧实现这里分母是累计 240s → 581/240 ≈ 2.4 次/秒（越等越小，直到 0.0）。
+                    captured.Clear();
+                    fIdleSince.SetValue(coord, DateTime.UtcNow.AddSeconds(-240));
+                    fIdleLogAt.SetValue(coord, DateTime.UtcNow.AddSeconds(-60));
+                    fIdlePolls.SetValue(coord, 580L);
+                    InvokePrivateInstance(coord, "PollNewRequest");
+                    string hb2 = captured.FirstOrDefault(s => s.Contains("空闲等待中") && s.Contains("本段轮询"));
+                    double idleSec2 = ParseHeartbeatIdleSeconds(hb2);
+                    Check("盲区B：第二段心跳“已连续”秒数仍是累计空闲时长（约 240s，不被清零）",
+                        hb2 != null && idleSec2 >= 235 && idleSec2 <= 245);
+                    double rate2 = ParseHeartbeatRate(hb2);
+                    Check("★ 盲区B：第二段（空闲 4 分钟）速率仍约 10 次/秒，不随空闲时长衰减（旧实现≈2.4）",
+                        rate2 >= 8.0 && rate2 <= 12.0);
+
+                    // 恢复现场：把 _plc 放回 null、清失败边沿、清空闲状态，避免影响后面用例与 Dispose
+                    fPlc.SetValue(coord, null);
+                    fFailSince2.SetValue(coord, default(DateTime));
+                    fFailLogAt2.SetValue(coord, default(DateTime));
+                    fFailWhat2.SetValue(coord, null);
+                    fIdleSince.SetValue(coord, default(DateTime));
+                    fIdleLogAt.SetValue(coord, default(DateTime));
+                    fIdlePolls.SetValue(coord, 0L);
+                }
+            }
+            finally
+            {
+                Kaleidoscope.Utils.LogHelper.LogAction = null;   // 必须复位：后续用例还要落盘
+            }
         }
         finally
         {
@@ -6671,6 +6769,14 @@ internal static class TestRunner
         Check("盲区B：空闲心跳带本段轮询拍数与频率（证明轮询线程活着且未降频）",
             coordSrc.Contains("本段轮询 {polls} 拍，约")
             && coordSrc.Contains("次/秒"));
+        Check("★ 盲区B V3.1.2：速率分母按“本段间隔”算（polls / segmentSec），不得再用累计 idleSec",
+            coordSrc.Contains("polls / Math.Max(1.0, segmentSec)")
+            && !coordSrc.Contains("polls / Math.Max(1.0, idleSec)"));
+        int segCalcAt = coordSrc.IndexOf("double segmentSec = (nowUtc - _lastIdleLogUtc).TotalSeconds;", StringComparison.Ordinal);
+        int segTouchAt = segCalcAt >= 0
+            ? coordSrc.IndexOf("_lastIdleLogUtc = nowUtc;", segCalcAt, StringComparison.Ordinal) : -1;
+        Check("★ 盲区B V3.1.2：segmentSec 在刷新 _lastIdleLogUtc 之前取（否则间隔恒 0）",
+            segCalcAt >= 0 && segTouchAt > segCalcAt);
         Check("盲区B：心跳报完清零、下一段重新统计（_idlePollCount = 0 ≥2 处）",
             Regex.Matches(coordSrc, @"_idlePollCount\s*=\s*0\s*;").Count >= 2);
 
